@@ -1,6 +1,7 @@
 package dev.warpterminal.mobile
 
 import android.content.ContextWrapper
+import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.DataOutputStream
@@ -21,7 +22,21 @@ class UmlSessionTest {
     @Test fun offlineInstallBootNetworkDockerAndPoweroff() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("uml") == "true")
         assertTrue("UML needs ARM64 Android 11+ and a 4 or 16 KiB page size", umlSupported())
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        // ADB reverse terminates on Android loopback, exposed by umnetx over TCP at 10.0.2.3.
+        // Scope the opt-in relay to this fresh test disk. Debian HTTPS and APT stay direct.
+        val proxy = InstrumentationRegistry.getArguments().getString("dockerRelayPort")?.let {
+            val port = it.toInt()
+            require(port in 1024..65535)
+            "HTTPS_PROXY=http://10.0.2.3:$port NO_PROXY=deb.debian.org "
+        }.orEmpty()
+        val stages = listOf("kernel", "files", "dns", "https", "apt", "daemon", "pull", "run")
+        var stage = "boot"
+        fun record(label: String) {
+            stage = label
+            instrumentation.sendStatus(2, Bundle().apply { putString("umlStage", label) })
+        }
         val temp = Files.createTempDirectory(context.filesDir.toPath(), "vm").toFile()
         val isolated = object : ContextWrapper(context) {
             override fun getFilesDir(): File = temp
@@ -30,10 +45,12 @@ class UmlSessionTest {
         val runtime = UmlEnvironment(isolated)
         val reader = Executors.newSingleThreadExecutor()
         try {
+            record("install")
             runtime.install { _, _ -> }
             assertTrue(runtime.installed())
             val downloads = File(runtime.home, "Downloads").apply { mkdirs() }
             File(downloads, "host").writeText("exchange")
+            record("boot")
             runtime.beginSession()
             val process = runtime.spawn()
             try {
@@ -47,28 +64,39 @@ class UmlSessionTest {
                         for (line in lines) {
                             if (!sent && line.contains("Mobile Terminal UML Debian.")) {
                                 sent = true
+                                record("exchange")
                                 // Separate the marker from the prompt and any partial progress line.
                                 // Echoing the command itself must never look like a completed test.
-                                val command = ("cp /host/Downloads/host /host/guest && mobile-terminal-verify " +
+                                val command = ("cp /host/Downloads/host /host/guest && ${proxy}mobile-terminal-verify " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
                                 sink.writeInt(command.size)
                                 sink.write(command)
                                 sink.flush()
                             }
-                            if (line.contains("Hello from Docker!")) docker = true
+                            if (line.startsWith("UML-CHECK ")) {
+                                val name = line.removePrefix("UML-CHECK ")
+                                if (name in stages) record(name)
+                            }
+                            if (line.contains("Hello from Docker!")) {
+                                docker = true
+                                record("container-output")
+                            }
                             if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
                                 passed = line == "UML-TEST-OK" && docker
+                                if (passed) record("shutdown")
                                 runtime.request(UmlAction.SHUTDOWN)
                             }
                         }
                     }
                     passed && remounted
                 }
-                assertTrue(verified.get(20, TimeUnit.MINUTES))
+                val success = verified.get(20, TimeUnit.MINUTES)
+                assertTrue("UML verification failed during $stage", success)
                 assertTrue(process.waitFor(30, TimeUnit.SECONDS))
                 assertEquals(0, process.exitValue())
                 assertEquals("exchange", File(runtime.home, "guest").readText())
+                record("verified")
             } finally {
                 if (process.isAlive) {
                     runtime.request(UmlAction.SHUTDOWN)

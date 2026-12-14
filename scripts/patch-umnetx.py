@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add private Xwayland routing and runtime log paths to the pinned umnetx source."""
+"""Adapt the pinned umnetx relay for Android, Xwayland and idle connections."""
 
 from pathlib import Path
 import sys
@@ -8,6 +8,22 @@ import sys
 source_path = Path(sys.argv[1])
 source = source_path.read_text(encoding="utf-8")
 replacements = (
+    # EOF is permanently readable and POLLHUP fires even with events=0. Leave
+    # these sockets out of poll until the guest drains the queue or closes.
+    (
+        '            if (kv.second.fd < 0)\n                continue;\n            struct pollfd pfd = {',
+        '            if (kv.second.fd < 0 || kv.second.host_eof ||\n'
+        '                kv.second.pending.size() >= 512 * 1024)\n'
+        '                continue;\n            struct pollfd pfd = {',
+    ),
+    (
+        '            if (hc.fd >= 0 && hc.syn_sent && hc.pending.size() < 512 * 1024)\n'
+        '                tcp_relay_activity(hc);\n\n            hc.last = time(nullptr);',
+        '            if (hc.fd >= 0 && hc.syn_sent && !hc.host_eof && hc.pending.size() < 512 * 1024)\n'
+        '                tcp_relay_activity(hc);\n\n'
+        '            // Age out half-closed flows while retaining idle X11 sessions.\n'
+        '            if (!hc.host_eof) hc.last = time(nullptr);',
+    ),
     (
         '        c.fd = socket(AF_INET, SOCK_STREAM, 0);',
         """        // Only the virtual gateway display is special. Never bind an Android TCP port.

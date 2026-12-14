@@ -1,5 +1,41 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta2 · 荣耀 MagicPad3 Pro 13.3，2026-12-15
+
+本轮通过 USB ADB 在 YLP-W00（SM8850P、ARM64、Android 17 / API 37、4 KiB 页、SELinux Enforcing、PC 模式）安装 `dev.warpterminal.mobile.beta`，从版本 18 覆盖安装到 19。测试使用独立的 beta 数据目录，保留原有正式版和预览版数据。没有发布 Release。
+
+### 真机仪器测试
+
+`bash scripts/test-device --uml --docker-via-adb` 使用全新临时盘，耗时 107.333 秒，结果 `OK (1 test)`。依次收到 `install`、`boot`、`exchange`、`kernel`、`files`、`dns`、`https`、`apt`、`daemon`、`pull`、`run`、`container-output`、`shutdown`、`verified`。通过条件包括容器实际输出 `Hello from Docker!`、根盘打印 `Root remounted read-only.`、进程退出码 0 和宿主回读到客体复制的文件。
+
+平板和 UML 客体直连 `registry-1.docker.io` 超时，认证端点也超时。构建机访问仓库 API 返回预期的 HTTP 401。本次通过 `adb reverse` 临时转发 Docker Hub HTTPS，Docker 保持 TLS 校验。Debian HTTPS 与 APT 直连。测试结束复查 `adb reverse --list` 为空。**设备网络直连 Docker Hub 仍未通过**，转发测试只证明该路径下能够从仓库拉取并运行容器。
+
+### 持久盘和真机界面
+
+以下结果来自独立的持久盘与 ADB 驱动的实际界面操作。图形交互单独验证。
+
+| 项目 | 实测结果 |
+|---|---|
+| 启动 | 选择 UML 和默认 2 GiB，冷启动保留选择。内核 `7.2.0-rc4-g32e5e10b81d8-dirty` 以 `SECCOMP` 模式启动，PID 1 为 `umarm-init`，`MemTotal` 为 2,052,012 kB。16 GiB 稀疏 ext4 实占约 1.9 GiB。 |
+| 文件与网络 | hostfs 双向回读通过。修复 devtmpfs 的描述符链接后，`cat <(printf fd-ok)` 成功。Debian HTTPS 返回 200，APT 获取 15.6 MB，退出码 0。 |
+| Docker | 使用临时转发拉取 `hello-world:latest`，摘要 `sha256:8c1bdbe92e92a6c632bd8ece95b3547a40c7607df1e44fd91f649a030a4abdd1`。撤掉转发，关机再启动，未请求时无 Docker 套接字。点击程序坞的 Docker 后，Docker 20.10.24+dfsg1 arm64 使用 overlay2 和 cgroup v2。`docker run --rm --pull=never hello-world` 输出 `Hello from Docker!` 并返回 0。 |
+| 会话 | 隐藏最后一个窗口后服务保持前台，系统报告 `isForeground=true`。重连 Bash 后 `docker ps` 正常。运行时禁用内存调整，设置中正常关闭 UML 后恢复可调。 |
+| Chromium 156 | 通过 TAWC Xwayland 打开 `https://deb.debian.org/debian/`，核实标题、正文、目录链接。点击 `dists/` 后跳转到对应目录，内容更新。 |
+| Electron 45.7.0 | 显示 arm64 和中文提示。输入英文和数字，切换到 Chromium 再切回后文字保留。两个应用均可通过「关闭图形应用」正常关闭，使用软件合成并保留渲染进程沙箱。 |
+| 独立 EGL/GLES | UML 请求 Android 绘制三色画面，宿主报告 Qualcomm Adreno (TM) 840、驱动 0842.53。`glReadPixels` 与 `PixelCopy` 的 RGB 校验均通过，结果回到 UML 控制台。此项仅覆盖独立示例，未提供通用客体 GPU 驱动。 |
+
+### 测试盘恢复与关机复查
+
+本轮在新建的 beta1 测试盘运行期间手动替换了 `/umarm-init`，PID 1 仍持有旧 inode，正常关机时根盘无法只读重挂载。停止服务、同步数据并在客体内紧急只读重挂载后关机。保留原盘备份，在离线副本上用 `e2fsck` 修复孤立 inode 165，复查通过后以稀疏文件写回。比对完整 SHA-256 一致后启用该副本。Beta2 冷启动未见 ext4 错误，容器缓存及图形功能正常。通过设置正常关机后，在最终磁盘的另一份离线副本上运行 `e2fsck -fn`，五阶段均通过，`dumpe2fs` 报告 `clean`。常规 APK 更新保留已有盘，未加入自动替换客体脚本的逻辑。
+
+### 主机回归和构建产物
+
+- `bash scripts/test-host` 通过 2 个 Rust 测试、Bash 与 UML PTY 回归、umnetx 回归和 18 个 JVM 单元测试。原 umnetx 在 X11 连接收到 EOF 后持续轮询，主机复现时 0.8 秒消耗 0.78 秒 CPU。修复后数据和 FIN 正常交付，同一测试显示 0.00 秒 CPU。真机关闭窗口后进程进入休眠，3 秒内 CPU 时间无整秒增长。另验临时转发拒绝非白名单域名、非 443 端口和普通 HTTP 请求。
+- 共享 Gradle 缓存时，另一套 WSL 的守护进程无法切换到当前工程目录。主机和设备测试脚本均使用 `--no-daemon`，追加 `:app:testDebugUnitTest --rerun` 复查，18 项均通过。模拟 ADB 启动失败时，转发脚本也会移除本次分配的端口。
+- WSL2 分阶段构建，复用 0.2.15 原生依赖缓存及上一轮两种页大小的 UML 内核与 stub。重新编译 umnetx 和控制台，更新离线磁盘模板，执行 Gradle clean 构建。压缩镜像 803,769,973 字节，SHA-256 为 `dac17c990309db66c4ec7855740cbaef2f1f3671b93a34e84211c6db2661724f`。
+- 调试 APK 858,927,220 字节，v2 签名校验通过。Windows、WSL2 和平板已安装的 `base.apk` SHA-256 均为 `5bd41571bbbf32d262434b029fc64ea3910ae9b7c86628ccc16efce683bda1ed`。
+- 本轮没有重跑模拟器或 tawcroot 全量回归。16 KiB 页真机、两环境完整往返切换、系统文件选择器双向交换及其他内存预设仍待验证。
+
 ## 0.3.0-beta1 · ARM64 UML，2026-12-15
 
 从 `v0.2.15` 的 `5291821abeb7287fea67279cef3cdc858ae2a643` 创建 `beta`。使用独立包 `dev.warpterminal.mobile.beta`，版本号 18。未发布 Release。下列结果只适用于标明的测试环境。
@@ -33,7 +69,7 @@
 
 ### ARM64 Android 真机
 
-Windows 与 WSL 的 `adb devices` 均无授权设备，`scripts/test-device --uml` 在设备检测处停止。没有可报告的 beta 实测机型和 Android 版本。待验证 Android 的应用 UID 和 SELinux 下启动、4/16 KiB 设备兼容性、首次选择和切换、前台通知、系统文件选择器、TAWC 窗口交互、应用重建、Chromium 和 Electron 以及独立 Adreno GLES 双重像素回读。下方 v0.2.15 的设备结果不计入 beta。
+beta1 构建当天的首次检查中，Windows 与 WSL 的 `adb devices` 均无授权设备，`scripts/test-device --uml` 在设备检测处停止。后续真机结果及待验证项见上方 beta2 记录。下方 v0.2.15 的设备结果不计入 beta。
 
 ## v0.2.15 程序坞、设置与图形窗口
 

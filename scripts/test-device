@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
+if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml ]] || [[ $# -eq 2 && ${2:-} != --docker-via-adb ]]; then
+    echo 'Usage: scripts/test-device [--uml [--docker-via-adb]]' >&2
+    exit 2
+fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
 abi="$("$adb" shell getprop ro.product.cpu.abi)"
 if [[ "${abi//$'\r'/}" != arm64-v8a ]]; then
@@ -17,21 +21,26 @@ export WARP_TERMUX_DIR="$cache/termux"
 export ANDROID_HOME="$sdk"
 gradle_args=()
 if [[ $package == *.preview ]]; then gradle_args+=(-PwarpIsolatedTest=true); fi
-run_gradle "${gradle_args[@]}" :app:assembleDebugAndroidTest
+run_gradle --no-daemon "${gradle_args[@]}" :app:assembleDebugAndroidTest
 "$adb" shell getprop ro.product.model
 "$adb" shell getprop ro.build.version.release
 "$adb" install -r "$(apk_path)"
 "$adb" install -r -t "$root/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+runner=("$adb" shell am instrument -w -r)
 args=()
 if [[ ${1:-} == --uml ]]; then
     args=(-e uml true -e class dev.warpterminal.mobile.UmlSessionTest)
+    if [[ ${2:-} == --docker-via-adb ]]; then
+        runner=(python3 "$root/scripts/test-uml-docker-relay.py" "$adb")
+    fi
 fi
-"$adb" shell am instrument -w -r "${args[@]}" "$package.test/androidx.test.runner.AndroidJUnitRunner" |
+"${runner[@]}" "${args[@]}" "$package.test/androidx.test.runner.AndroidJUnitRunner" |
     tee "$artifacts/device-test.txt"
 if grep -Eq 'Process crashed|INSTRUMENTATION_FAILED|FAILURES!!!' "$artifacts/device-test.txt"; then
     exit 1
 fi
 if [[ ${1:-} == --uml ]]; then
+    grep -Fq 'umlStage=verified' "$artifacts/device-test.txt"
     grep -Fq 'OK (1 test)' "$artifacts/device-test.txt"
 else
     grep -q 'OK (' "$artifacts/device-test.txt"

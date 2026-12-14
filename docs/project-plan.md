@@ -4,8 +4,8 @@
 
 1. ARM64 Android 11 以上首次选择环境，重启保留选择。每个 Debian 写入不同的标记，保存并关闭窗口后切换再切回，检查会话和文件。测试镜像中断、校验失败、重试以及 APK 更新保留旧盘。
 2. 确认独立内核、PID 1 和 16 GiB 稀疏 ext4。验证默认 2 GiB，关机后可改成 1 或 4 GiB。用系统选择器在 `/host` 与 Android 文档间双向传送同名、中文名及二进制文件。
-3. 运行 `mobile-terminal-verify` 检查 DNS、HTTPS、APT、Docker Hub 拉取和容器实际输出。验证未请求时服务未启动、关闭最后窗口后通知可重连、通知关机以及下次启动磁盘一致性。
-4. 用 Mousepad 验证输入、保存确认与窗口重绑，xeyes 验证指针。Chromium 加载网页，Electron 示例接收输入。单独验证 Adreno、GLES 和 Android 表面像素。模拟器与真机结果分别写入[验收记录](verification.md)。
+3. 运行 `mobile-terminal-verify` 检查 DNS、HTTPS、APT、Docker Hub 拉取和容器实际输出。分别记录设备直连和可选 ADB 转发拉取的结果。撤掉转发并重启后，用 `docker run --rm --pull=never hello-world` 验证持久缓存。验证未请求时服务未启动、关闭最后窗口后通知可重连、通知关机以及下次启动磁盘一致性。
+4. 用 Mousepad 验证输入、保存确认与窗口重绑，xeyes 验证指针。Chromium 加载网页，Electron 示例接收输入。关闭窗口后检查 umnetx 是否在半关闭连接上持续占用 CPU。单独验证 Adreno、GLES 和 Android 表面像素。模拟器与真机结果分别写入[验收记录](verification.md)。
 
 ## 图形标签扩展
 

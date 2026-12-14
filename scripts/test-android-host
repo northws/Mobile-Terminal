@@ -9,4 +9,5 @@ checkout termux https://github.com/termux/termux-app.git "$TERMUX_REV"
 export WARP_TERMUX_DIR="$cache/termux"
 export WARP_TAWC_DIR="$cache/tawc"
 export ANDROID_HOME="$sdk"
-run_gradle :app:testDebugUnitTest
+# WSL distributions can share a Gradle cache but have different project paths.
+run_gradle --no-daemon :app:testDebugUnitTest

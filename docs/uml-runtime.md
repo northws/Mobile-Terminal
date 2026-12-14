@@ -6,7 +6,7 @@
 
 Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so` 和 `libumlconsole.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件是独立的静态可执行程序。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均使用单核配置。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
 
-`ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。控制台默认是客体 root。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
+`ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。镜像不运行 udev，PID 1 在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。控制台默认是客体 root。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
 
 ## 持久化、会话与文件
 
@@ -15,6 +15,8 @@ Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16
 - `hostfs=` 指向 `files/uml/shared`。`exchange` 只挂载到 `/host`，`/root/Downloads` 链接到 `/host/Downloads`。Android 使用系统选择器和既有的目录描述符校验。客体根磁盘、运行缓存和 tawcroot 主目录都不在这个挂载目录中。
 - `control` 单独挂载到 `/mnt/mobile-terminal-control`。Android 创建固定名称的空请求文件，PID 1 的后台循环按白名单启动服务或应用。主目录和交换目录的文件不会被当成指令，同名重复请求可合并。没有开放控制端口。关机请求先向 dockerd、containerd 和剩余客体进程发送 TERM，再执行 `sync`。根盘只读重挂载成功才会关机。若仍有文件被占用，客体每秒重试一次，最多重试 30 次，然后恢复控制台和控制目录。释放占用后可再次请求关机。关闭控制台仅隐藏，服务持续显示前台通知，Android 13 以上需允许通知。
 - 选择其他环境时，先保存并关闭图形窗口、结束活动终端程序。确认后应用关闭空闲的 tawcroot 会话或请求 UML 关机，等原环境退出后才写入新默认值。切换时两份 Debian 和主目录均保留。
+
+已有盘升级时请先正常关机并备份。APK 更新会更新宿主的 umnetx，客体内的 `/umarm-init` 和 `mobile-terminal-verify` 随初始磁盘安装。不要在客体运行中直接替换 PID 1 正在读取的脚本。旧 inode 可能会保持打开，导致 ext4 无法只读重挂载。
 
 ## 网络与 Docker
 
@@ -35,6 +37,12 @@ docker run --rm hello-world
 ```
 
 `mobile-terminal-verify` 串行执行这些检查并核对 `Hello from Docker!`。两个服务的日志在客体 `/var/log/mobile-terminal-{containerd,dockerd}.log`。Android 侧禁用 umnetx 的跟踪和网络日志。
+
+### 诊断 Docker Hub 连接
+
+若 `umlStage=pull` 失败，先分别在 Android 和客体中检查 `https://registry-1.docker.io/v2/` 与 `https://auth.docker.io/` 的 DNS、TCP 和 TLS。未登录访问 Registry 的 `/v2/` 返回 HTTP 401 表示已连接到认证入口。Debian HTTPS 可用只能说明相应站点可达。
+
+`bash scripts/test-device --uml --docker-via-adb` 在构建机回环地址启动临时 HTTP CONNECT 服务。`adb reverse` 分配设备端口，客体通过 umnetx 的 `10.0.2.3` TCP 映射访问 Android 回环地址。测试只为临时盘的验证命令设置 `HTTPS_PROXY` 和 `NO_PROXY`，Debian HTTPS 和 APT 保持直连。服务仅允许 `scripts/test-uml-docker-relay.py` 中列出的 Docker Hub 认证、仓库和镜像下载地址的 443 端口。Docker 继续验证服务端证书。测试结束后脚本移除本次映射，可用 `adb reverse --list` 复核。此选项不改变 APK 的默认网络行为或系统代理。
 
 ## 显示和硬件验证
 
