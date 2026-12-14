@@ -32,11 +32,11 @@ internal const val DEBIAN_USER = "Debian"
 internal const val DEBIAN_HOME = "/home/Debian"
 internal const val LEGACY_DEBIAN_HOME = "/home/warp"
 
-internal class LinuxEnvironment(private val context: Context) {
+internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
     private val packageInstallation = Mutex()
     private val base = File(context.filesDir, "linux")
     private val rootfs = File(base, "rootfs")
-    val home = File(base, "home")
+    override val home = File(base, "home")
     private val runnerDir = File(base, "runner")
     private val candidate = File(base, "installing")
     private val staged = File(candidate, ".warp-staged")
@@ -62,7 +62,7 @@ internal class LinuxEnvironment(private val context: Context) {
         }
     }.getOrNull()
 
-    fun installed(): Boolean = marker.isFile && File(rootfs, "usr/bin/bash").isFile
+    override fun installed(): Boolean = marker.isFile && File(rootfs, "usr/bin/bash").isFile
 
     fun sudoInstalled(): Boolean = File(rootfs, "usr/bin/sudo").canExecute() &&
         File(rootfs, "etc/sudoers.d/90-mobile-terminal").isFile
@@ -74,7 +74,7 @@ internal class LinuxEnvironment(private val context: Context) {
     }
 
     @Synchronized
-    fun prepareRunner() {
+    override fun prepareRunner() {
         if (!Build.SUPPORTED_ABIS.contains("arm64-v8a") || !tawcroot.canExecute()) {
             throw IOException("需要包含 tawcroot 的 ARM64 Android 安装包")
         }
@@ -94,7 +94,7 @@ internal class LinuxEnvironment(private val context: Context) {
         version.writeText(signature)
     }
 
-    suspend fun install(progress: (String, Float?) -> Unit) = withContext(Dispatchers.IO) {
+    override suspend fun install(progress: (String, Float?) -> Unit) = withContext(Dispatchers.IO) {
         prepareRunner()
         if (installed()) {
             prepareAccount(rootfs)
@@ -153,7 +153,7 @@ internal class LinuxEnvironment(private val context: Context) {
         }
     }
 
-    fun spawn(directory: String = DEBIAN_HOME): Process = guest(
+    override fun spawn(directory: String): Process = guest(
         rootfs, "/usr/bin/env", "WARP_START_DIRECTORY=$directory",
         "WARP_PATH_APPEND=$DEBIAN_HOME/.local/bin:$DEBIAN_HOME/.opencode/bin",
         "/opt/warp/warp-android-backend", asDebian = true, graphics = true, allowX11Override = true,

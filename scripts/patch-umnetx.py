@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Add private Xwayland routing and runtime log paths to the pinned umnetx source."""
+
+from pathlib import Path
+import sys
+
+
+source_path = Path(sys.argv[1])
+source = source_path.read_text(encoding="utf-8")
+replacements = (
+    (
+        '        c.fd = socket(AF_INET, SOCK_STREAM, 0);',
+        """        // Only the virtual gateway display is special. Never bind an Android TCP port.
+        const bool x11 = dst_ip == g_gw_ip && dport == 6000;
+        struct sockaddr_un display = {};
+        if (x11) {
+            const char *path = getenv("UMNETX_X11_PATH");
+            if (!path || !*path || strlen(path) >= sizeof(display.sun_path)) {
+                tcp_reset(src_mac, dst_ip, src_ip, dport, sport, 0, seq + 1, true);
+                return;
+            }
+            display.sun_family = AF_UNIX;
+            memcpy(display.sun_path, path, strlen(path) + 1);
+        }
+        c.fd = socket(x11 ? AF_UNIX : AF_INET, SOCK_STREAM, 0);""",
+    ),
+    (
+        '        int r = connect(c.fd, (struct sockaddr *)&sa, sizeof(sa));',
+        """        int r = x11 ? connect(c.fd, (struct sockaddr *)&display, sizeof(display))
+                    : connect(c.fd, (struct sockaddr *)&sa, sizeof(sa));""",
+    ),
+    (
+        'static void trace(const char *msg)\n'
+        '{\n'
+        '    FILE *f = fopen("/tmp/umnetx.trace", "a");\n'
+        '    if (f) { fprintf(f, "%s\\n", msg); fclose(f); }\n'
+        '}',
+        'static void trace(const char *msg)\n'
+        '{\n'
+        '    (void)msg;\n'
+        '}',
+    ),
+    (
+        '    strncat(path, "umnetx.log", sizeof(path) - strlen(path) - 1);',
+        '    const char *configured_log = getenv("UMNETX_LOG_PATH");\n'
+        '    if (configured_log && *configured_log) {\n'
+        '        int written = snprintf(path, sizeof(path), "%s", configured_log);\n'
+        '        if (written < 0 || (size_t)written >= sizeof(path))\n'
+        '            return;\n'
+        '    } else {\n'
+        '        strncat(path, "umnetx.log", sizeof(path) - strlen(path) - 1);\n'
+        '    }',
+    ),
+)
+
+for old, new in replacements:
+    if old in source:
+        source = source.replace(old, new, 1)
+    elif new not in source:
+        raise SystemExit(f"expected umnetx source block is missing from {source_path}")
+
+source_path.write_text(source, encoding="utf-8", newline="")

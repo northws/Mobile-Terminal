@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
+python3 "$root/scripts/test-uml-console.py"
 prepare_warp
 export CARGO_TARGET_DIR="$artifacts/cargo"
 (

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Prepare a disposable guest disk. Run inside an isolated Linux builder with loop mounts.
+source "$(dirname "$0")/common"
+[[ $EUID == 0 ]] || { echo 'Run the guest image stage as root in a dedicated Linux builder.' >&2; exit 2; }
+export LC_ALL=C
+out="$artifacts/uml"
+pkg="$out/pkg"
+assets="$artifacts/android-assets/generated/uml"
+lock="$root/upstream/uml-debs.sha256"
+mkdir -p "$assets" "$pkg/archives/partial" "$pkg/lists/partial"
+fetch_checked() {
+    local file=$1 sha=$2 url=$3
+    if [[ -f $file ]] && echo "$sha  $file" | sha256sum -c --status; then return; fi
+    curl --fail --location --retry 4 --output "$file.part" "$url"
+    echo "$sha  $file.part" | sha256sum -c -
+    mv "$file.part" "$file"
+}
+archive="$out/debian-docker.source.ext4.gz"
+fetch_checked "$archive" "$UML_ROOTFS_SHA256" "$UML_ROOTFS_URL"
+fetch_checked "$pkg/electron.zip" "$UML_ELECTRON_SHA256" "$UML_ELECTRON_URL"
+image="$out/debian-docker.ext4"
+guest="$out/rootfs-mount"
+mkdir -p "$guest"
+if mountpoint -q "$guest" || [[ -n $(losetup -j "$image" 2>/dev/null) ]]; then
+    echo 'Guest build disk is in use.' >&2; exit 1
+fi
+gzip -dc "$archive" | dd of="$image" bs=4M iflag=fullblock conv=sparse status=none
+bytes=$((16 * 1024 * 1024 * 1024))
+(( $(stat -c %s "$image") <= bytes ))
+truncate -s "$bytes" "$image"
+e2fsck -fy "$image" >"$out/rootfs-fsck.log" 2>&1 || [[ $? == 1 ]]
+resize2fs "$image"
+mount -o loop "$image" "$guest"
+cleanup() {
+    if mountpoint -q "$guest/tmp/mobile-terminal-debs"; then umount "$guest/tmp/mobile-terminal-debs"; fi
+    umount "$guest"
+}
+trap cleanup EXIT
+[[ $(chroot "$guest" dpkg --print-architecture) == arm64 ]] || {
+    echo 'Register qemu-aarch64 (binfmt_misc, F flag) for the ARM64 chroot.' >&2; exit 1;
+}
+packages_ok() { (cd "$pkg/archives" && sha256sum --quiet -c "$lock"); }
+printf '%s\n' 'deb http://deb.debian.org/debian bookworm main' \
+        'deb http://deb.debian.org/debian-security bookworm-security main' >"$pkg/sources.list"
+if ! packages_ok 2>/dev/null; then
+    cp "$guest/var/lib/dpkg/status" "$pkg/status"
+    opts=(-o Dir::Etc::sourcelist="$pkg/sources.list" -o Dir::Etc::sourceparts=- -o APT::Architecture=arm64
+        -o Dir::State::status="$pkg/status" -o Dir::State::lists="$pkg/lists" -o Dir::Cache::archives="$pkg/archives"
+        -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::Languages=none -o Acquire::Retries=3)
+    apt-get "${opts[@]}" update
+    apt-get "${opts[@]}" --download-only --no-install-recommends -y install mousepad x11-apps curl \
+        fonts-wqy-zenhei dbus-x11 xauth x11-utils libnss3 libasound2 libgbm1 libxss1 libxtst6 libdrm2 \
+        libxkbcommon0 libatk-bridge2.0-0 libgtk-3-0 chromium chromium-sandbox libgl1-mesa-dri libegl1
+    packages_ok || { echo 'APT packages changed. Review and refresh upstream/uml-debs.sha256.' >&2; exit 1; }
+fi
+# Only give apt the verified files, even if the host cache has unrelated .debs.
+stage=$(mktemp -d "$pkg/verified.XXXXXXXX")
+while read -r digest name; do ln "$pkg/archives/$name" "$stage/$name"; done <"$lock"
+mkdir -p "$guest/tmp/mobile-terminal-debs" "$guest/tmp/empty-sources"
+touch "$guest/tmp/empty.list"
+mount --bind "$stage" "$guest/tmp/mobile-terminal-debs"
+mount -o remount,bind,ro "$guest/tmp/mobile-terminal-debs"
+printf '#!/bin/sh\nexit 101\n' >"$guest/usr/sbin/policy-rc.d"
+chmod 755 "$guest/usr/sbin/policy-rc.d"
+log="$out/graphics-package-install.log"
+chroot "$guest" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C DEBIAN_FRONTEND=noninteractive \
+    /bin/sh -ec 'apt-get -o Dir::Etc::sourcelist=/tmp/empty.list -o Dir::Etc::sourceparts=/tmp/empty-sources -o Dpkg::Use-Pty=0 \
+      --no-install-recommends -y install /tmp/mobile-terminal-debs/*.deb' >"$log" 2>&1 || { tail -40 "$log"; exit 1; }
+chroot "$guest" dpkg --audit >"$out/dpkg-audit.txt"
+[[ ! -s "$out/dpkg-audit.txt" ]] || { cat "$out/dpkg-audit.txt"; exit 1; }
+umount "$guest/tmp/mobile-terminal-debs"
+find "$stage" -type f -name '*.deb' -delete
+rmdir "$stage" "$guest/tmp/mobile-terminal-debs" "$guest/tmp/empty-sources"
+unlink "$guest/tmp/empty.list"
+unlink "$guest/usr/sbin/policy-rc.d"
+chroot "$guest" useradd -m -s /bin/bash desktop
+unzip -q "$pkg/electron.zip" -d "$guest/opt/electron"
+chmod 4755 "$guest/opt/electron/chrome-sandbox"
+install -m 644 "$root/scripts/uml-electron.js" "$guest/opt/electron/demo.js"
+install -m 755 "$root/scripts/uml-guest-init.sh" "$guest/umarm-init"
+install -m 755 "$root/scripts/uml-docker-start.sh" "$guest/usr/local/sbin/mobile-terminal-docker"
+install -m 755 "$root/scripts/uml-verify.sh" "$guest/usr/local/bin/mobile-terminal-verify"
+for bin in /usr/bin/{bash,docker,xeyes,mousepad,chromium,setsid,dbus-run-session} /usr/sbin/{dockerd,ip,runuser} \
+           /opt/electron/electron /umarm-init /usr/local/sbin/mobile-terminal-docker; do
+    chroot "$guest" test -x "$bin" || { echo "Missing $bin"; exit 1; }
+done
+for program in /usr/bin/{mousepad,xeyes} /usr/lib/chromium/chromium /opt/electron/electron; do
+    chroot "$guest" /lib/ld-linux-aarch64.so.1 --list "$program" >/dev/null
+done
+chroot "$guest" dpkg-query -W >"$out/installed-packages.txt"
+cp "$pkg/sources.list" "$guest/etc/apt/sources.list"
+cleanup
+trap - EXIT
+e2fsck -fn "$image" >"$out/rootfs-final-check.log" 2>&1
+[[ $(stat -c %s "$image") == "$bytes" ]]
+# Do not stage partial images or build logs inside Android assets.
+gzip -1nc "$image" >"$out/debian-docker.ext4.gz"
+# AGP expands *.gz into the 16 GiB raw disk during mergeAssets, even with noCompress.
+install -m 644 "$out/debian-docker.ext4.gz" "$assets/debian-docker.imgz"
+(cd "$assets" && sha256sum debian-docker.imgz >rootfs.sha256)
+echo 'Verified 16 GiB UML Debian image staged.'

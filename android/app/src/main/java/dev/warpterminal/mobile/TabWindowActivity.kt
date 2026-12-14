@@ -93,6 +93,10 @@ class TabWindowActivity : SessionActivity() {
                 failure = "请先在 Mobile Terminal 主界面安装 Debian。"
                 return@LaunchedEffect
             }
+            if (service.backendChoice != LinuxBackendChoice.TAWCROOT) {
+                failure = "这个快捷方式属于 tawcroot，请先切回该环境。"
+                return@LaunchedEffect
+            }
             when (val saved = WindowLinks(this@TabWindowActivity).load(current.key)) {
                 is TabLaunch.Shell -> launch { service.addTab(saved.app, saved.directory) }
                 is TabLaunch.Graphics -> {
@@ -160,7 +164,7 @@ class TabWindowActivity : SessionActivity() {
                         }) { dismiss ->
                             DropdownMenuItem(text = { Text("隐藏工具栏") },
                                 onClick = { dismiss(); showToolbar = false })
-                            DropdownMenuItem(text = { Text("创建桌面快捷方式") },
+                            if (service.backendChoice == LinuxBackendChoice.TAWCROOT) DropdownMenuItem(text = { Text("创建桌面快捷方式") },
                                 onClick = { dismiss(); shortcutTab = shown })
                             DropdownMenuItem(text = { Text("收回到主界面") },
                                 onClick = { dismiss(); returnToMain() })

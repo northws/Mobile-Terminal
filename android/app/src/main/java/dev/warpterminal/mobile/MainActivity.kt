@@ -152,7 +152,23 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     val notices = remember { SnackbarHostState() }
     val activity = LocalContext.current as Activity
     val graphics = service.graphics
+    val tawcBackend = service.backendChoice == LinuxBackendChoice.TAWCROOT
     val ready = service.installation == Installation.Ready
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    var requestedNotifications by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(service.backendChoice) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !requestedNotifications &&
+            service.backendChoice == LinuxBackendChoice.UML &&
+            activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestedNotifications = true
+            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    if (service.glesRequested) UmlGlesDialog(service::finishGles)
+    LaunchedEffect(service.umlNotice) {
+        service.umlNotice?.let { notices.showSnackbar(it); service.clearUmlNotice() }
+    }
     val selected = service.selected.takeIf { it != 0 && ready }
     val dock = ready && (service.dockOpen || selected == null)
     val settings = service.settingsOpen
@@ -184,9 +200,12 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     var apps by remember { mutableStateOf<List<LinuxApp>?>(null) }
     var scanError by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    val scanning = ready && (dock || settings)
-    LaunchedEffect(scanning, graphics.installRevision, refresh) {
-        if (!scanning) return@LaunchedEffect
+    val scanning = ready && tawcBackend && (dock || settings)
+    LaunchedEffect(scanning, ready, service.backendChoice, graphics.installRevision, refresh) {
+        if (!scanning) {
+            if (ready && !tawcBackend) apps = emptyList()
+            return@LaunchedEffect
+        }
         graphics.detectGraphics(includeChromium = true)
         scanError = false
         try {
@@ -224,7 +243,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
             verticalAlignment = Alignment.CenterVertically) {
             if (showHeader) Text(stringResource(R.string.app_name), Modifier.weight(1f), maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (ready) FileActions(service.linux, notices, visible = showHeader)
+            if (ready) key(service.backendChoice) { FileActions(service.runtime, notices, visible = showHeader) }
             if (showHeader) {
                 if (!dock && selected != null) ToolbarMenuButton(button = { open ->
                     IconButton(onClick = open) { Glyph(Symbol.More, "更多") }
@@ -233,7 +252,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                     DropdownMenuItem(text = { Text("在独立窗口打开") },
                         enabled = service.tabs.none { it.id == selected && it.exited },
                         onClick = { dismiss(); detach(selected) })
-                    DropdownMenuItem(text = { Text("创建桌面快捷方式") }, onClick = { dismiss(); shortcutTab = selected })
+                    if (tawcBackend) DropdownMenuItem(text = { Text("创建桌面快捷方式") }, onClick = { dismiss(); shortcutTab = selected })
                 }
                 IconButton(onClick = { service.settingsOpen = true }) { Glyph(Symbol.Settings, "设置") }
             }
@@ -241,11 +260,21 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
         if (settings) {
             SettingsPage(service, if (ready) apps else emptyList(), scanError, { refresh++ }, appearance, changeAppearance,
                 installGraphics = { start(Intent(TerminalService.INSTALL_GRAPHICS)) },
-                installSudo = { start(Intent(TerminalService.INSTALL_SUDO)) })
+                installSudo = { start(Intent(TerminalService.INSTALL_SUDO)) },
+                shutdownUml = { start(Intent(TerminalService.SHUTDOWN_UML)) })
         } else when (val state = service.installation) {
-            Installation.Absent -> InstallCard("在手机上安装 Debian", "首次安装需要联网和 600 MB 可用空间。") {
-                start(Intent(TerminalService.INSTALL))
-            }
+            Installation.Absent -> if (service.backendChoice == null) {
+                EnvironmentPicker { choice, memory ->
+                    service.chooseBackend(choice, memory)
+                    start(Intent(TerminalService.INSTALL))
+                }
+            } else InstallCard(
+                if (service.backendChoice == LinuxBackendChoice.UML) "离线安装 UML Debian" else "在手机上安装 Debian",
+                if (service.backendChoice == LinuxBackendChoice.UML) {
+                    "从 Beta APK 初始化独立的 UML 磁盘，无需下载 Debian。"
+                } else "首次安装需要联网和 600 MB 可用空间。",
+                if (service.backendChoice == LinuxBackendChoice.UML) "安装 UML" else "安装 Debian",
+            ) { start(Intent(TerminalService.INSTALL)) }
             is Installation.Working -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(state.message, style = MaterialTheme.typography.titleMedium)
                 if (state.percent != null) LinearProgressIndicator(progress = { state.percent }, Modifier.fillMaxWidth())
@@ -258,15 +287,22 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 if (dock) {
                     if (service.interrupted) Text("上次会话已结束", Modifier.padding(horizontal = 16.dp))
                     service.sudoInstallError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-                    Dock(apps, scanError, { refresh++ }, graphics, service.tabs.size < TerminalService.MAX_TABS,
+                    Dock(apps, scanError, { refresh++ }, graphics,
+                        service.tabs.size < TerminalService.MAX_TABS || service.backendChoice == LinuxBackendChoice.UML,
                         builtin = { item ->
                             when (item) {
                                 Builtin.Bash -> start(Intent(TerminalService.ADD_TAB))
                                 Builtin.OpenCode -> openApp(TerminalApp.OpenCode)
                                 Builtin.Vim -> openApp(TerminalApp.Vim)
                                 Builtin.Command -> showCommand = true
+                                Builtin.Docker -> start(Intent(TerminalService.START_DOCKER))
+                                Builtin.Mousepad, Builtin.Xeyes, Builtin.Chromium, Builtin.Electron, Builtin.Gles ->
+                                    start(Intent(TerminalService.UML_APP).putExtra(TerminalService.APP_ID, item.name.uppercase()))
                             }
-                        }, open = { app ->
+                        }, builtins = if (tawcBackend) listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command)
+                            else listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad, Builtin.Xeyes,
+                                Builtin.Chromium, Builtin.Electron, Builtin.Gles),
+                        open = { app ->
                             keyboard?.hide()
                             val existing = graphics.existingElectron(app)
                             when {
@@ -285,7 +321,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
         }
         SnackbarHost(notices)
     }
-    shortcutTab?.let { id -> TabShortcutDialog(service, id) { shortcutTab = null } }
+    if (tawcBackend) shortcutTab?.let { id -> TabShortcutDialog(service, id) { shortcutTab = null } }
     if (showCommand && ready) TerminalCommandPicker(close = { showCommand = false }, open = {
         showCommand = false
         openApp(it)
@@ -334,6 +370,8 @@ internal fun HostedTab(service: TerminalService, id: Int, modifier: Modifier, sh
     val graphics = service.graphics.tabs.firstOrNull { it.id == id }
     when {
         terminal?.showingStartupApp == true -> TerminalAppPanel(terminal.title, terminal, modifier,
+            showToolbar, windowMenu, closesSession = true) { service.closeTab(terminal) }
+        terminal?.rawConsole == true -> TerminalAppPanel("UML Debian 控制台", terminal, modifier,
             showToolbar, windowMenu, closesSession = true) { service.closeTab(terminal) }
         terminal != null -> SessionPanel(terminal, modifier, showToolbar, windowMenu,
             appActive = terminal.alternate || service.terminalAppTabs.any { it.session == terminal },
@@ -385,12 +423,12 @@ private fun TerminalCommandPicker(close: () -> Unit, open: (TerminalApp) -> Unit
 
 @Composable
 private fun AppTabToolbar(title: String, keyboardReady: Boolean, keyboard: () -> Unit, close: () -> Unit,
-    windowMenu: (@Composable () -> Unit)?) {
+    windowMenu: (@Composable () -> Unit)?, closeLabel: String = "关闭标签") {
     Row(Modifier.fillMaxWidth().background(glassColor()).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         TextButton(onClick = keyboard, enabled = keyboardReady) { Text("键盘") }
-        TextButton(onClick = close) { Text("关闭标签") }
+        TextButton(onClick = close) { Text(closeLabel) }
         windowMenu?.invoke()
     }
 }
@@ -409,17 +447,23 @@ private fun TerminalAppPanel(
     var confirmClose by rememberSaveable { mutableStateOf(false) }
     Column(modifier.fillMaxWidth()) {
         if (showToolbar) AppTabToolbar(title, view != null, keyboard = { view?.showKeyboard() }, close = {
-            if (closesSession && tab.running) confirmClose = true else close()
-        }, windowMenu = windowMenu)
+            if (closesSession && tab.running && !tab.rawConsole) confirmClose = true else close()
+        }, windowMenu = windowMenu, closeLabel = if (tab.rawConsole && !tab.exited) "隐藏控制台" else "关闭标签")
+        if (tab.rawConsole) tab.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         TerminalSurface(tab, Modifier.weight(1f)) { view = it }
     }
     if (confirmClose) {
         AlertDialog(
             containerColor = glassColor(overlay = true),
             onDismissRequest = { confirmClose = false },
-            title = { Text("关闭终端应用？") },
-            text = { Text("如有未保存的更改，请先在应用内保存。关闭标签将结束此会话。") },
-            confirmButton = { TextButton(onClick = close) { Text("关闭标签") } },
+            title = { Text(if (tab.rawConsole) "正常关闭 UML 客体？" else "关闭终端应用？") },
+            text = {
+                Text(if (tab.rawConsole) "系统将向 Debian 发送正常关机请求，Docker 服务也会一并停止。"
+                    else "如有未保存的更改，请先在应用内保存。关闭标签将结束此会话。")
+            },
+            confirmButton = {
+                TextButton(onClick = close) { Text(if (tab.rawConsole) "正常关机" else "关闭标签") }
+            },
             dismissButton = { TextButton(onClick = { confirmClose = false }) { Text("取消") } },
         )
     }
@@ -447,6 +491,33 @@ private fun TerminalSurface(tab: TerminalTab, modifier: Modifier, onView: (Termi
             Shortcut("↓", KeyEvent.KEYCODE_DPAD_DOWN, tab)
             Shortcut("→", KeyEvent.KEYCODE_DPAD_RIGHT, tab)
             TextButton(onClick = { clipboard.getText()?.text?.let(tab::paste) }) { Text("粘贴") }
+        }
+    }
+}
+
+@Composable
+private fun EnvironmentPicker(choose: (LinuxBackendChoice, UmlMemory) -> Unit) {
+    var memory by rememberSaveable { mutableStateOf(UmlMemory.TWO) }
+    Column(
+        Modifier.fillMaxWidth().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("选择首次使用的 Linux 环境", style = MaterialTheme.typography.titleLarge)
+        Text("tawcroot 与 UML 使用独立的 Debian 和主目录。之后可在 Linux 设置里切换。",
+            style = MaterialTheme.typography.bodyMedium)
+        Text("UML 使用 16 GiB 稀疏磁盘，内存默认 2 GiB。", style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UmlMemory.entries.forEach { option ->
+                FilterChip(selected = memory == option, onClick = { memory = option }, label = { Text(option.label) })
+            }
+        }
+        if (!umlSupported()) Text("UML 需要 ARM64 Android 11 以上，系统页大小为 4 或 16 KiB。")
+        LinuxBackendChoice.entries.forEach { backend ->
+            FilledTonalButton(onClick = { choose(backend, memory) },
+                enabled = backend != LinuxBackendChoice.UML || umlSupported(), modifier = Modifier.fillMaxWidth()) {
+                Text(backend.label)
+            }
         }
     }
 }
@@ -672,7 +743,7 @@ private fun BlockCard(block: CommandBlock) {
 }
 
 @Composable
-private fun FileActions(linux: LinuxEnvironment, notices: SnackbarHostState, visible: Boolean) {
+private fun FileActions(linux: LinuxRuntime, notices: SnackbarHostState, visible: Boolean) {
     val context = LocalContext.current
     val exchange = remember(linux) { FileExchange(context.contentResolver, linux.home) }
     val scope = rememberCoroutineScope()
@@ -699,7 +770,10 @@ private fun FileActions(linux: LinuxEnvironment, notices: SnackbarHostState, vis
     }
 
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) launchTransfer { "已导入 ${exchange.import(uri)}" }
+        if (uri != null) launchTransfer {
+            val imported = exchange.import(uri)
+            "已导入 ${if (linux is UmlEnvironment) imported.replaceFirst("~/", "/host/") else imported}"
+        }
     }
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val path = exportPath.toList()
@@ -714,13 +788,13 @@ private fun FileActions(linux: LinuxEnvironment, notices: SnackbarHostState, vis
         if (transfer != null) {
             DropdownMenuItem(text = { Text("取消传输") }, onClick = { dismiss(); transfer?.cancel() })
         } else {
-            DropdownMenuItem(text = { Text("导入到 Downloads") }, onClick = {
+            DropdownMenuItem(text = { Text(if (linux is UmlEnvironment) "导入到 /host/Downloads" else "导入到 Downloads") }, onClick = {
                 dismiss(); importPicker.launch(arrayOf("*/*"))
             })
-            DropdownMenuItem(text = { Text("从主目录导出") }, onClick = { dismiss(); browse = true })
+            DropdownMenuItem(text = { Text(if (linux is UmlEnvironment) "从 /host 导出" else "从主目录导出") }, onClick = { dismiss(); browse = true })
         }
     }
-    if (browse) HomePicker(exchange, close = { browse = false }) { path ->
+    if (browse) HomePicker(exchange, if (linux is UmlEnvironment) "/host" else "~", close = { browse = false }) { path ->
         exportPath = ArrayList(path)
         browse = false
         exportPicker.launch(path.last())
@@ -728,7 +802,7 @@ private fun FileActions(linux: LinuxEnvironment, notices: SnackbarHostState, vis
 }
 
 @Composable
-private fun HomePicker(exchange: FileExchange, close: () -> Unit, choose: (List<String>) -> Unit) {
+private fun HomePicker(exchange: FileExchange, root: String, close: () -> Unit, choose: (List<String>) -> Unit) {
     var path by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var entries by remember { mutableStateOf<List<Pair<String, Boolean>>>(emptyList()) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -746,7 +820,7 @@ private fun HomePicker(exchange: FileExchange, close: () -> Unit, choose: (List<
     AlertDialog(
         containerColor = glassColor(overlay = true),
         onDismissRequest = close,
-        title = { Text("~/${path.joinToString("/")}", fontFamily = FontFamily.Monospace) },
+        title = { Text("$root/${path.joinToString("/")}", fontFamily = FontFamily.Monospace) },
         text = {
             LazyColumn(Modifier.heightIn(max = 340.dp)) {
                 if (path.isNotEmpty()) item {

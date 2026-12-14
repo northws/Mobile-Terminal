@@ -58,6 +58,12 @@ internal enum class Builtin(val title: String, val monogram: String, val tint: C
     OpenCode("OpenCode 终端版", "OC", Color(0xFFC3B9FE)),
     Vim("Vim", "V", Color(0xFF8BD588)),
     Command("自定义命令", "{ }", Color(0xFFFFC37B)),
+    Mousepad("Mousepad", "M", Color(0xFF89DCD4)),
+    Xeyes("xeyes", "X", Color(0xFFF3CCE7)),
+    Chromium("Chromium", "Cr", Color(0xFF8BD588)),
+    Electron("Electron", "E", Color(0xFF9FD5FF)),
+    Gles("Adreno GLES", "GL", Color(0xFFF4C786)),
+    Docker("Docker", "D", Color(0xFF78A9FF)),
 }
 
 @Composable
@@ -96,10 +102,11 @@ internal fun List<LinuxApp>.distinctLaunchers(): List<LinuxApp> {
 
 @Composable
 internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit, graphics: GraphicsSessions,
-    terminalAvailable: Boolean, builtin: (Builtin) -> Unit, open: (LinuxApp) -> Unit, modifier: Modifier) {
+    terminalAvailable: Boolean, builtin: (Builtin) -> Unit, open: (LinuxApp) -> Unit, modifier: Modifier,
+    builtins: List<Builtin> = Builtin.entries) {
     var query by rememberSaveable { mutableStateOf("") }
     val filter = query.trim()
-    val entries = Builtin.entries.filter { it.title.contains(filter, ignoreCase = true) }
+    val entries = builtins.filter { it.title.contains(filter, ignoreCase = true) }
     val matching = remember(apps, filter) { apps.orEmpty().filter { it.displayName.contains(filter, ignoreCase = true) } }
     Column(modifier.padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         GlassPanel(Modifier.padding(vertical = 8.dp).widthIn(max = 430.dp).fillMaxWidth(), CircleShape) {

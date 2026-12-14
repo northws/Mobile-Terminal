@@ -67,6 +67,23 @@ class TerminalService : Service() {
     private val binder = LocalBinder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val linux by lazy { LinuxEnvironment(this) }
+    internal val uml by lazy { UmlEnvironment(this) }
+    internal var backendChoice by mutableStateOf<LinuxBackendChoice?>(null)
+        private set
+    internal val runtime: LinuxRuntime
+        get() = when (backendChoice) {
+            LinuxBackendChoice.TAWCROOT -> linux
+            LinuxBackendChoice.UML -> uml
+            null -> throw IllegalStateException("Choose a Linux backend before starting a session")
+        }
+    internal var backendSwitchError by mutableStateOf<String?>(null)
+        private set
+    internal var pendingBackend by mutableStateOf<LinuxBackendChoice?>(null)
+        private set
+    internal var umlNotice by mutableStateOf<String?>(null)
+        private set
+    internal var glesRequested by mutableStateOf(false)
+        private set
     internal val tabs = mutableStateListOf<TerminalTab>()
     internal val terminalAppTabs = mutableStateListOf<TerminalAppTab>()
     internal val graphics by lazy {
@@ -101,9 +118,12 @@ class TerminalService : Service() {
     override fun onCreate() {
         super.onCreate()
         interrupted = preferences.getBoolean("had_sessions", false)
-        if (linux.installed()) {
+        backendChoice = LinuxBackendChoice.entries.firstOrNull {
+            it.name == preferences.getString("backend", null)
+        }
+        if (backendChoice != null && runtime.installed()) {
             installation = Installation.Ready
-            needsSudo = !linux.sudoInstalled()
+            needsSudo = backendChoice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Linux 终端", NotificationManager.IMPORTANCE_LOW),
@@ -117,6 +137,10 @@ class TerminalService : Service() {
         val action = intent?.action
         when (action) {
             INSTALL -> install()
+            SHUTDOWN_UML -> shutdownUml()
+            START_DOCKER -> requestUml(UmlAction.DOCKER)
+            UML_APP -> UmlAction.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) &&
+                it != UmlAction.SHUTDOWN }?.let(::requestUml)
             INSTALL_SUDO -> installSudo()
             ADD_TAB -> addTab()
             ADD_TERMINAL_APP -> {
@@ -124,7 +148,7 @@ class TerminalService : Service() {
                 val command = intent.getStringExtra(APP_COMMAND)?.takeIf { it.isNotBlank() }
                 if (name != null && command != null) addTab(TerminalApp(name, command))
             }
-            INSTALL_GRAPHICS -> if (installation == Installation.Ready) graphics.installExamples()
+            INSTALL_GRAPHICS -> if (backendChoice == LinuxBackendChoice.TAWCROOT && installation == Installation.Ready) graphics.installExamples()
             ADD_GRAPHICS, ADD_COMPATIBLE_CHROMIUM -> if (installation == Installation.Ready) {
                 val id = intent.getStringExtra(APP_ID)
                 val name = intent.getStringExtra(APP_NAME)
@@ -143,15 +167,15 @@ class TerminalService : Service() {
     }
 
     private fun install() {
-        if (installation is Installation.Working || installation == Installation.Ready) return
+        if (backendChoice == null || installation is Installation.Working || installation == Installation.Ready) return
         installation = Installation.Working("正在准备 Debian", null)
         scope.launch {
             try {
-                linux.install { message, percent ->
+                runtime.install { message, percent ->
                     installation = Installation.Working(message, percent)
                 }
                 installation = Installation.Ready
-                needsSudo = !linux.sudoInstalled()
+                needsSudo = backendChoice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
                 openDock()
                 finishIfIdle()
             } catch (error: CancellationException) {
@@ -164,7 +188,9 @@ class TerminalService : Service() {
     }
 
     private fun installSudo() {
-        if (installation != Installation.Ready || !needsSudo || installingSudo) return
+        if (backendChoice != LinuxBackendChoice.TAWCROOT || installation != Installation.Ready ||
+            !needsSudo || installingSudo
+        ) return
         triedSudoUpgrade = true
         installingSudo = true
         sudoInstallError = null
@@ -184,36 +210,180 @@ class TerminalService : Service() {
     }
 
     private fun upgradeSudoIfOnline() {
-        if (needsSudo && !triedSudoUpgrade && linux.online()) installSudo()
+        if (backendChoice == LinuxBackendChoice.TAWCROOT && needsSudo && !triedSudoUpgrade && linux.online()) {
+            installSudo()
+        }
+    }
+
+    internal fun chooseBackend(choice: LinuxBackendChoice, memory: UmlMemory = UmlMemory.TWO) {
+        if (backendChoice != null) return
+        if (choice == LinuxBackendChoice.UML) {
+            if (!umlSupported()) return
+            uml.setMemoryWhileStopped(memory)
+        }
+        backendChoice = choice
+        preferences.edit().putString("backend", choice.name).apply()
+        installation = if (runtime.installed()) Installation.Ready else Installation.Absent
+        needsSudo = choice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
+        backendSwitchError = null
+    }
+
+    internal fun closeAndSwitch(choice: LinuxBackendChoice) {
+        if (graphics.activeCount > 0 || tabs.any { !it.rawConsole && !it.exited && !it.ready }) {
+            backendSwitchError = "请先保存文件、关闭图形窗口并结束正在运行的终端程序。"
+            return
+        }
+        if (pendingBackend != null) return
+        pendingBackend = choice
+        if (uml.running()) {
+            shutdownUml()
+        } else {
+            tabs.toList().filter { !it.exited }.forEach(::closeTab)
+        }
+        finishSwitchIfIdle()
+    }
+
+    internal fun cancelSwitch() { pendingBackend = null }
+
+    private fun finishSwitchIfIdle() {
+        val target = pendingBackend ?: return
+        if (uml.running() || tabs.any { !it.exited } || retiring.any { !it.exited } || graphics.activeCount > 0) return
+        pendingBackend = null
+        if (tabs.any { it.rawConsole && it.error != null }) {
+            backendSwitchError = "UML 异常退出，请查看控制台后再切换。"
+            return
+        }
+        switchBackend(target)
+    }
+
+    internal fun switchBackend(choice: LinuxBackendChoice) {
+        if (backendChoice == choice || pendingBackend != null) return
+        val activeTabs = tabs.any { !it.exited } || retiring.any { !it.exited }
+        if (installingSudo || installation is Installation.Working || graphics.installStatus != null ||
+            graphics.acceleration.running != null) {
+            backendSwitchError = "请等待安装或图形检测完成。"
+            return
+        }
+        if (activeTabs || graphics.activeCount > 0 || uml.running()) {
+            backendSwitchError = "请先正常关闭当前 Linux 会话和图形窗口，再切换环境。"
+            return
+        }
+        if (choice == LinuxBackendChoice.UML && !umlSupported()) return
+        tabs.clear()
+        terminalAppTabs.clear()
+        graphics.tabs.filter { it.error != null }.forEach(graphics::close)
+        restoreSelection()
+        sudoInstallError = null
+        triedSudoUpgrade = false
+        backendChoice = choice
+        preferences.edit().putString("backend", choice.name).apply()
+        installation = if (runtime.installed()) Installation.Ready else Installation.Absent
+        needsSudo = choice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
+        backendSwitchError = null
+        if (installation == Installation.Ready) openDock()
+    }
+
+    private fun requestUml(action: UmlAction) {
+        if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready) return
+        val id = addTab() ?: return
+        scope.launch {
+            try {
+                if (action != UmlAction.DOCKER && action != UmlAction.GLES) {
+                    graphics.prepare()
+                    graphics.activate()
+                }
+                if (tabs.none { it.id == id && !it.exited }) return@launch
+                uml.request(action)
+                if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
+                if (action == UmlAction.GLES) {
+                    for (attempt in 1..240) {
+                        if (tabs.none { it.id == id && !it.exited }) return@launch
+                        if (uml.takeDrawRequest()) {
+                            glesRequested = true
+                            return@launch
+                        }
+                        delay(250)
+                    }
+                    umlNotice = "UML 客体未在 60 秒内请求绘制。"
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                umlNotice = error.localizedMessage ?: "UML 请求失败"
+            } catch (_: LinkageError) {
+                umlNotice = "无法加载图形组件"
+            }
+        }
+    }
+
+    internal fun finishGles(passed: Boolean) {
+        if (!glesRequested) return
+        glesRequested = false
+        runCatching { uml.reportDrawResult(passed) }.onFailure { umlNotice = "无法向 UML 返回检测结果" }
+    }
+
+    internal fun clearUmlNotice() { umlNotice = null }
+
+    private fun shutdownUml() {
+        if (backendChoice != LinuxBackendChoice.UML || !uml.running()) return
+        if (graphics.activeCount > 0) {
+            umlNotice = "请先保存文件并关闭图形窗口，再正常关机。"
+            return
+        }
+        runCatching { uml.request(UmlAction.SHUTDOWN) }.onFailure {
+            pendingBackend = null
+            umlNotice = "无法发送 UML 关机请求"
+        }
+        updateNotification()
     }
 
     internal fun launchGraphics(app: LinuxApp, chromiumCompatibility: Boolean, rendering: ChromiumRendering,
         reusePending: Boolean = true): Int? {
+        if (backendChoice != LinuxBackendChoice.TAWCROOT || pendingBackend != null) return null
         upgradeSudoIfOnline()
         return graphics.launchApp(app, chromiumCompatibility, rendering, reusePending)
     }
 
     internal fun addTab(app: TerminalApp? = null, directory: String = DEBIAN_HOME): Int? {
-        if (installation != Installation.Ready || tabs.size >= MAX_TABS) return null
+        if (backendChoice == null || pendingBackend != null || installation != Installation.Ready) return null
+        if (backendChoice == LinuxBackendChoice.UML) {
+            if (app != null) return null
+            tabs.firstOrNull { it.rawConsole && !it.exited && !it.isClosing }?.let { existing ->
+                selectTab(existing.id)
+                return existing.id
+            }
+            if (uml.running()) return null
+            try {
+                uml.beginSession()
+            } catch (error: Exception) {
+                umlNotice = error.localizedMessage ?: "无法准备 UML 控制台"
+                return null
+            }
+            tabs.removeAll { it.rawConsole && it.exited }
+            restoreSelection()
+        }
+        if (tabs.size >= MAX_TABS) return null
         upgradeSudoIfOnline()
-        val tab = TerminalTab(nextId++, linux, scope, app, ::terminalAppChanged, directory, ::sessionEnded)
+        val tab = TerminalTab(nextId++, runtime, scope, app, ::terminalAppChanged, directory, ::sessionEnded)
         tabs.add(tab)
         selectTab(tab.id)
         interrupted = false
         recordActive()
         scope.launch {
-            try {
-                graphics.prepare()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                android.util.Log.w("WarpGraphics", "Unable to prepare the local display", error)
-            } catch (error: LinkageError) {
-                android.util.Log.w("WarpGraphics", "Unable to load the compositor", error)
+            if (backendChoice == LinuxBackendChoice.TAWCROOT) {
+                try {
+                    graphics.prepare()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    android.util.Log.w("WarpGraphics", "Unable to prepare the local display", error)
+                } catch (error: LinkageError) {
+                    android.util.Log.w("WarpGraphics", "Unable to load the compositor", error)
+                }
             }
             if (tab in tabs) {
                 tab.start()
-                graphics.detectGraphics(includeChromium = false)
+                if (backendChoice == LinuxBackendChoice.TAWCROOT) graphics.detectGraphics(includeChromium = false)
             } else {
                 retiring.remove(tab)
                 tab.terminate()
@@ -225,6 +395,12 @@ class TerminalService : Service() {
     }
 
     internal fun closeTab(tab: TerminalTab) {
+        if (tab.rawConsole && uml.running()) {
+            selected = 0
+            dockOpen = true
+            settingsOpen = false
+            return
+        }
         if (!tabs.remove(tab)) return
         terminalAppTabs.removeAll { it.session == tab }
         retiring.add(tab)
@@ -356,7 +532,11 @@ class TerminalService : Service() {
     }
 
     private fun sessionEnded() {
+        backendSwitchError = null
         retiring.removeAll { it.exited }
+        if (!uml.running()) glesRequested = false
+        if (tabs.removeAll { it.rawConsole && it.exited && it.error == null }) restoreSelection()
+        finishSwitchIfIdle()
         recordActive()
         if (tabs.any { !it.exited } || graphics.activeCount > 0 || graphics.installStatus != null) updateNotification()
         finishIfIdle()
@@ -365,7 +545,7 @@ class TerminalService : Service() {
     private fun finishIfIdle() {
         if (installation !is Installation.Working && !installingSudo && graphics.installStatus == null &&
             graphics.activeCount == 0 &&
-            tabs.none { !it.exited } && retiring.none { !it.exited }
+            tabs.none { !it.exited } && retiring.none { !it.exited } && !uml.running()
         ) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -378,11 +558,20 @@ class TerminalService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val active = tabs.count { !it.exited } + graphics.activeCount
+        val shutdown = PendingIntent.getService(
+            this, 2, Intent(this, TerminalService::class.java).setAction(SHUTDOWN_UML),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(if (active == 0) "正在准备 Linux 环境" else "$active 个本地 Linux 会话")
+            .setContentText(when {
+                uml.running() -> "UML Linux 客体运行中 · $active 个会话"
+                active == 0 -> "正在准备 Linux 环境"
+                else -> "$active 个本地 Linux 会话"
+            })
             .setContentIntent(reopen)
+            .apply { if (uml.running()) addAction(android.R.drawable.ic_lock_power_off, "正常关机", shutdown) }
             .setOngoing(true)
             .build()
     }
@@ -399,6 +588,9 @@ class TerminalService : Service() {
 
     companion object {
         internal const val INSTALL = "install"
+        internal const val SHUTDOWN_UML = "shutdown_uml"
+        internal const val UML_APP = "uml_app"
+        internal const val START_DOCKER = "start_docker"
         internal const val INSTALL_SUDO = "install_sudo"
         internal const val ADD_TAB = "add_tab"
         internal const val KEEP_ALIVE = "keep_alive"
@@ -418,22 +610,24 @@ class TerminalService : Service() {
 
 internal class TerminalTab(
     val id: Int,
-    private val linux: LinuxEnvironment,
+    private val runtime: LinuxRuntime,
     private val scope: CoroutineScope,
     val app: TerminalApp? = null,
     private val onTerminalAppChanged: (TerminalTab, Boolean) -> Unit = { _, _ -> },
     private val startDirectory: String = DEBIAN_HOME,
     private val onExit: () -> Unit,
 ) {
-    val title = "${app?.name ?: "Bash"} $id"
+    val rawConsole get() = runtime is UmlEnvironment
+    val title = if (rawConsole) "UML Debian" else "${app?.name ?: "Bash"} $id"
     var showingStartupApp by mutableStateOf(app != null)
         private set
     private val requests = Channel<Frame>(128)
-    private var process: Process? = null
+    @Volatile private var process: Process? = null
     private var handshake = false
     private var nextBlock = 1
     private var pendingCommand: String? = null
     private var closing = false
+    val isClosing get() = closing
     private var control = false
     val blocks = mutableStateListOf<CommandBlock>()
     var draft by mutableStateOf("")
@@ -445,7 +639,8 @@ internal class TerminalTab(
         private set
     var statusLine by mutableStateOf<String?>(null)
         private set
-    val running get() = !ready && !closing && !exited && blocks.lastOrNull()?.let { it.code == null } == true
+    val running get() = if (rawConsole) !closing && !exited && process?.isAlive == true
+        else !ready && !closing && !exited && blocks.lastOrNull()?.let { it.code == null } == true
     var directory by mutableStateOf(DEBIAN_HOME)
         private set
     var ready by mutableStateOf(false)
@@ -475,15 +670,16 @@ internal class TerminalTab(
             var timeout: kotlinx.coroutines.Job? = null
             try {
                 val running = withContext(Dispatchers.IO) {
-                    linux.prepareRunner()
-                    linux.spawn(startDirectory)
+                    runtime.prepareRunner()
+                    runtime.spawn(startDirectory).also { process = it }
                 }
-                process = running
-                timeout = launch {
-                    delay(15_000)
-                    if (!handshake && !closing) {
-                        error = "Bash 启动超时"
-                        running.destroyForcibly()
+                if (!rawConsole) {
+                    timeout = launch {
+                        delay(15_000)
+                        if (!handshake && !closing) {
+                            error = "Bash 启动超时"
+                            running.destroyForcibly()
+                        }
                     }
                 }
                 launch(Dispatchers.IO) {
@@ -498,25 +694,59 @@ internal class TerminalTab(
                 }
                 writer = launch(Dispatchers.IO) {
                     try {
-                        DataOutputStream(running.outputStream.buffered()).use { sink ->
-                            for (frame in requests) sink.writeFrame(frame.kind, frame.data)
+                        if (rawConsole) {
+                            DataOutputStream(running.outputStream.buffered()).use { sink ->
+                                for (frame in requests) {
+                                    if (frame.kind == TERMINAL_FRAME) {
+                                        sink.writeInt(frame.data.size)
+                                        sink.write(frame.data)
+                                    } else {
+                                        val resize = frame.json()
+                                        if (resize.optString("type") != "resize") continue
+                                        sink.writeInt(0)
+                                        sink.writeShort(resize.getInt("columns"))
+                                        sink.writeShort(resize.getInt("rows"))
+                                    }
+                                    sink.flush()
+                                }
+                            }
+                        } else {
+                            DataOutputStream(running.outputStream.buffered()).use { sink ->
+                                for (frame in requests) sink.writeFrame(frame.kind, frame.data)
+                            }
                         }
                     } catch (_: IOException) {
                         running.destroy()
                     }
                 }
                 withContext(Dispatchers.IO) {
-                    DataInputStream(running.inputStream.buffered()).use { source ->
-                        val hello = source.readFrame()
-                        if (hello?.kind != JSON_FRAME || hello.json().optString("type") != "hello" ||
-                            hello.json().optInt("version") != PROTOCOL_VERSION
-                        ) throw IOException("无法与 Warp 后端建立会话")
-                        withContext(Dispatchers.Main.immediate) {
-                            directoryFallback = hello.json().optBoolean("directory_fallback")
+                    if (rawConsole) {
+                        withContext(Dispatchers.Main.immediate) { ready = true }
+                        running.inputStream.use { source ->
+                            val bytes = ByteArray(8192)
+                            while (true) {
+                                val count = source.read(bytes)
+                                if (count < 0) break
+                                val received = bytes.copyOf(count)
+                                withContext(Dispatchers.Main.immediate) {
+                                    emulator.append(received, received.size)
+                                    revision++
+                                }
+                            }
                         }
-                        while (true) {
-                            val frame = source.readFrame() ?: break
-                            withContext(Dispatchers.Main.immediate) { receive(frame) }
+                    } else {
+                        DataInputStream(running.inputStream.buffered()).use { source ->
+                            val hello = source.readFrame()
+                            if (hello?.kind != JSON_FRAME || hello.json().optString("type") != "hello" ||
+                                hello.json().optInt("version") != PROTOCOL_VERSION
+                            ) throw IOException("无法与 Warp 后端建立会话")
+                            withContext(Dispatchers.Main.immediate) {
+                                directoryFallback = hello.json().optBoolean("directory_fallback")
+                            }
+                            while (true) {
+                                val frame = source.readFrame() ?: break
+                                withContext(Dispatchers.Main.immediate) { receive(frame) }
+                            }
                         }
                     }
                     val code = if (running.waitFor(1, TimeUnit.SECONDS)) running.exitValue() else 1
@@ -530,6 +760,7 @@ internal class TerminalTab(
                 writer?.cancel()
                 timeout?.cancel()
                 terminate()
+                if (runtime is UmlEnvironment) runtime.guestExited(process)
                 exited = true
                 ready = false
                 replyDraft = ""
@@ -670,7 +901,7 @@ internal class TerminalTab(
     private fun send(frame: Frame) {
         if (requests.trySend(frame).isFailure && !closing && !exited) {
             error = "终端输入队列已满"
-            terminate()
+            if (!rawConsole) terminate()
         }
     }
 

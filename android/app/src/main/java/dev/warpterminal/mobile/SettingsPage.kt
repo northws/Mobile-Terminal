@@ -20,10 +20,27 @@ private enum class Section(val label: String) {
 
 @Composable
 internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
-    appearance: Appearance, change: (Appearance) -> Unit, installGraphics: () -> Unit, installSudo: () -> Unit) {
+    appearance: Appearance, change: (Appearance) -> Unit, installGraphics: () -> Unit,
+    installSudo: () -> Unit, shutdownUml: () -> Unit) {
     val graphics = service.graphics
     val gpu = graphics.acceleration
     val prefs = graphics.launchPreferences
+    var confirmSwitch by rememberSaveable { mutableStateOf<LinuxBackendChoice?>(null) }
+    confirmSwitch?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmSwitch = null },
+            title = { Text("切换到 ${target.label}？") },
+            text = {
+                Text(if (service.uml.running()) "将关闭 UML 和 Docker，保留磁盘。请先保存工作并关闭图形窗口。"
+                    else "将关闭空闲的 Bash 会话。请先保存工作并关闭图形窗口。")
+            },
+            confirmButton = { TextButton(onClick = {
+                confirmSwitch = null
+                service.closeAndSwitch(target)
+            }) { Text("关闭会话并切换") } },
+            dismissButton = { TextButton(onClick = { confirmSwitch = null }) { Text("取消") } },
+        )
+    }
     var section by rememberSaveable { mutableStateOf<Section?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
         val wide = maxWidth >= 620.dp
@@ -62,49 +79,111 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                             when (current) {
                                 Section.Appearance -> AppearanceControls(appearance, change)
                                 Section.Gpu -> {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilterChip(gpu.automatic, { graphics.setAutomaticGraphics(true) }, { Text("自动检测") })
-                                        FilterChip(!gpu.automatic, { graphics.setAutomaticGraphics(false) }, { Text("强制软件渲染") })
-                                    }
-                                    Text("渲染设置对新启动的进程生效。", style = MaterialTheme.typography.bodySmall)
-                                    for (path in GpuPath.entries) GpuStatus(gpu, path)
-                                    if (gpu.automatic && gpu.potentialAdreno) {
-                                        TextButton(onClick = { graphics.detectGraphics(includeChromium = true, retry = true) },
-                                            enabled = gpu.running == null && service.installation == Installation.Ready) { Text("重新检测") }
+                                    if (service.backendChoice == LinuxBackendChoice.UML) {
+                                        Text("UML 图形应用通过 Xwayland 显示。首页的 Adreno GLES 独立示例可检测 Android 端渲染和像素回读。")
+                                    } else {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilterChip(gpu.automatic, { graphics.setAutomaticGraphics(true) }, { Text("自动检测") })
+                                            FilterChip(!gpu.automatic, { graphics.setAutomaticGraphics(false) }, { Text("强制软件渲染") })
+                                        }
+                                        Text("渲染设置对新启动的进程生效。", style = MaterialTheme.typography.bodySmall)
+                                        for (path in GpuPath.entries) GpuStatus(gpu, path)
+                                        if (gpu.automatic && gpu.potentialAdreno) {
+                                            TextButton(onClick = { graphics.detectGraphics(includeChromium = true, retry = true) },
+                                                enabled = gpu.running == null && service.installation == Installation.Ready) { Text("重新检测") }
+                                        }
                                     }
                                 }
                                 Section.Chromium -> {
-                                    GpuStatus(gpu, GpuPath.CHROMIUM)
-                                    Text("默认渲染方式", style = MaterialTheme.typography.titleMedium)
-                                    RenderingOptions(gpu, prefs.chromium, prefs::setRendering)
-                                    HorizontalDivider(color = glassEdge())
-                                    CompatibilityList(apps?.filter { it.isDebianChromium }, prefs, scanFailed, retry, "Chromium")
+                                    if (service.backendChoice == LinuxBackendChoice.UML) {
+                                        Text("UML 使用独立的 Chromium 配置和 X11 软件渲染。")
+                                    } else {
+                                        GpuStatus(gpu, GpuPath.CHROMIUM)
+                                        Text("默认渲染方式", style = MaterialTheme.typography.titleMedium)
+                                        RenderingOptions(gpu, prefs.chromium, prefs::setRendering)
+                                        HorizontalDivider(color = glassEdge())
+                                        CompatibilityList(apps?.filter { it.isDebianChromium }, prefs, scanFailed, retry, "Chromium")
+                                    }
                                 }
                                 Section.Electron -> {
-                                    Text("兼容启动会关闭 Electron 沙箱，并在 Wayland 下使用软件渲染。",
-                                        style = MaterialTheme.typography.bodyMedium)
-                                    CompatibilityList(apps?.filter { it.electron != null }?.distinctLaunchers(), prefs,
-                                        scanFailed, retry, "Electron 应用")
+                                    if (service.backendChoice == LinuxBackendChoice.UML) {
+                                        Text("UML 内置 Electron 示例，以普通用户通过 X11 启动。")
+                                    } else {
+                                        Text("兼容启动会关闭 Electron 沙箱，并在 Wayland 下使用软件渲染。",
+                                            style = MaterialTheme.typography.bodyMedium)
+                                        CompatibilityList(apps?.filter { it.electron != null }?.distinctLaunchers(), prefs,
+                                            scanFailed, retry, "Electron 应用")
+                                    }
                                 }
                                 Section.Linux -> {
                                     val ready = service.installation == Installation.Ready
+                                    Text("默认环境", style = MaterialTheme.typography.titleMedium)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LinuxBackendChoice.entries.forEach { backend ->
+                                            FilterChip(
+                                                selected = service.backendChoice == backend,
+                                                onClick = {
+                                                    if (service.backendChoice != backend &&
+                                                        (service.tabs.any { !it.exited } || graphics.activeCount > 0)) {
+                                                        confirmSwitch = backend
+                                                    } else service.switchBackend(backend)
+                                                },
+                                                enabled = service.pendingBackend == null &&
+                                                    (backend != LinuxBackendChoice.UML || umlSupported()),
+                                                label = { Text(backend.label) },
+                                            )
+                                        }
+                                    }
+                                    service.pendingBackend?.let { target ->
+                                        Text("正在关闭当前环境，结束后切换到 ${target.label}。")
+                                        TextButton(onClick = service::cancelSwitch) { Text("取消后续切换") }
+                                    }
+                                    service.backendSwitchError?.let {
+                                        Text(it, color = MaterialTheme.colorScheme.error)
+                                    }
                                     Text(when (val state = service.installation) {
-                                        Installation.Ready -> "Debian 已安装 · $DEBIAN_HOME"
+                                        Installation.Ready -> when (service.backendChoice) {
+                                            LinuxBackendChoice.UML -> "UML Debian 已安装 · 独立 16 GiB 磁盘"
+                                            else -> "Debian 已安装 · $DEBIAN_HOME"
+                                        }
                                         Installation.Absent -> "请在首页安装 Debian"
                                         is Installation.Working -> state.message
                                         is Installation.Failed -> state.message
                                     })
-                                    if (ready && !service.needsSudo) Text("sudo 已安装")
-                                    if (service.needsSudo) OutlinedButton(onClick = installSudo, enabled = !service.installingSudo) {
+                                    if (service.backendChoice == LinuxBackendChoice.UML) {
+                                        Text("客体内存 · ${service.uml.memory.label}。关机后更改并重新启动生效。")
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            UmlMemory.entries.forEach { memory ->
+                                                FilterChip(
+                                                    selected = service.uml.memory == memory,
+                                                    onClick = { service.uml.setMemoryWhileStopped(memory) },
+                                                    enabled = !service.uml.running(),
+                                                    label = { Text(memory.label) },
+                                                )
+                                            }
+                                        }
+                                        if (service.uml.running()) {
+                                            OutlinedButton(onClick = shutdownUml) { Text("正常关闭 UML") }
+                                        }
+                                        Text("UML 和 tawcroot 保留独立 Debian。当前 UML 磁盘固定为 16 GiB。")
+                                    }
+                                    if (service.backendChoice == LinuxBackendChoice.TAWCROOT && ready && !service.needsSudo) {
+                                        Text("sudo 已安装")
+                                    }
+                                    if (service.backendChoice == LinuxBackendChoice.TAWCROOT && service.needsSudo) OutlinedButton(
+                                        onClick = installSudo, enabled = !service.installingSudo,
+                                    ) {
                                         Text(if (service.installingSudo) "正在安装 sudo" else "安装 sudo")
                                     }
-                                    service.sudoInstallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                                    Text("示例应用包含 Mousepad、xeyes 和中文字体，需要联网安装。")
-                                    FilledTonalButton(onClick = installGraphics, enabled = ready && graphics.installStatus == null) {
-                                        Text(if (graphics.installError == null) "安装示例应用" else "重试安装示例应用")
+                                    if (service.backendChoice == LinuxBackendChoice.TAWCROOT) {
+                                        service.sudoInstallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                        Text("示例应用包含 Mousepad、xeyes 和中文字体，需要联网安装。")
+                                        FilledTonalButton(onClick = installGraphics, enabled = ready && graphics.installStatus == null) {
+                                            Text(if (graphics.installError == null) "安装示例应用" else "重试安装示例应用")
+                                        }
+                                        graphics.installStatus?.let { Text(it); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                                        graphics.installError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                                     }
-                                    graphics.installStatus?.let { Text(it); LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                                    graphics.installError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                                 }
                                 Section.About -> {
                                     Text("Mobile Terminal ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")

@@ -1,0 +1,191 @@
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t child_pid;
+static volatile sig_atomic_t received_signal;
+
+static void forward_signal(int signal_number) {
+    received_signal = signal_number;
+    if (child_pid > 0) kill(-child_pid, signal_number);
+}
+
+static long long monotonic_milliseconds(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
+    return (long long)value.tv_sec * 1000 + value.tv_nsec / 1000000;
+}
+
+static int write_fully(int fd, const unsigned char *buffer, size_t length) {
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t written = write(fd, buffer + offset, length - offset);
+        if (written > 0) {
+            offset += (size_t)written;
+            continue;
+        }
+        if (written < 0 && errno == EINTR) continue;
+        return -1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "uml-console: expected kernel executable and arguments\n");
+        return 2;
+    }
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = forward_signal;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGHUP, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+
+    int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
+        fprintf(stderr, "uml-console: cannot create a console PTY: %s\n", strerror(errno));
+        if (master >= 0) close(master);
+        return 126;
+    }
+    char *slave_path = ptsname(master);
+    if (slave_path == NULL) {
+        fprintf(stderr, "uml-console: cannot find the console PTY slave: %s\n", strerror(errno));
+        close(master);
+        return 126;
+    }
+    int slave = open(slave_path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (slave < 0) {
+        fprintf(stderr, "uml-console: cannot open the console PTY slave: %s\n", strerror(errno));
+        close(master);
+        return 126;
+    }
+    struct winsize size = {.ws_row = 24, .ws_col = 80};
+    ioctl(slave, TIOCSWINSZ, &size);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        fprintf(stderr, "uml-console: cannot start UML: %s\n", strerror(errno));
+        close(slave);
+        close(master);
+        return 126;
+    }
+    if (pid == 0) {
+        if (setsid() < 0 || ioctl(slave, TIOCSCTTY, 0) < 0 ||
+            dup2(slave, STDIN_FILENO) < 0 || dup2(slave, STDOUT_FILENO) < 0) {
+            fprintf(stderr, "uml-console: cannot attach UML to the console PTY: %s\n", strerror(errno));
+            _exit(126);
+        }
+        close(slave);
+        close(master);
+        execv(argv[1], &argv[1]);
+        fprintf(stderr, "uml-console: cannot execute UML kernel: %s\n", strerror(errno));
+        _exit(127);
+    }
+
+    child_pid = pid;
+    close(slave);
+    int flags = fcntl(master, F_GETFL, 0);
+    if (flags >= 0) fcntl(master, F_SETFL, flags | O_NONBLOCK);
+
+    signal(SIGPIPE, SIG_IGN);
+    unsigned char buffer[8192], input[8192];
+    // Android sends a big-endian byte count followed by raw input. Zero means
+    // two unsigned shorts (columns, rows). Never parse terminal escape sequences.
+    uint32_t header = 0;
+    size_t header_bytes = 0, length = 0, used = 0, sent = 0;
+    int input_closed = 0, output_closed = 0;
+    long long deadline = 0;
+    int child_status = 0;
+    for (;;) {
+        pid_t waited = waitpid(pid, &child_status, WNOHANG);
+        if (waited == pid) {
+            child_pid = 0;
+            // Drain the child's last output even if waitpid won the race with poll.
+            ssize_t n;
+            while (!output_closed && (n = read(master, buffer, sizeof(buffer))) > 0) {
+                if (write_fully(STDOUT_FILENO, buffer, (size_t)n) < 0) break;
+            }
+            break;
+        }
+        if (waited < 0 && errno != EINTR) return 1;
+        long long now = monotonic_milliseconds();
+        if (received_signal && !deadline) deadline = now + 5000;
+        if (deadline && now >= deadline) {
+            if (received_signal) kill(-pid, SIGKILL);
+            else forward_signal(SIGTERM);
+            deadline = now + 5000;
+        }
+        int pending = length && used == length;
+        struct pollfd fds[] = {
+            { .fd = master, .events = POLLIN | (pending ? POLLOUT : 0) },
+            { .fd = (input_closed || pending) ? -1 : STDIN_FILENO, .events = POLLIN },
+        };
+        if (poll(fds, 2, 100) < 0) {
+            if (errno != EINTR) forward_signal(SIGTERM);
+            continue;
+        }
+        if (fds[0].revents & POLLIN) {
+            ssize_t n = read(master, buffer, sizeof(buffer));
+            if (n > 0 && !output_closed && write_fully(STDOUT_FILENO, buffer, (size_t)n) < 0) {
+                output_closed = 1;
+                forward_signal(SIGTERM);
+            }
+        }
+        if (pending && (fds[0].revents & POLLOUT)) {
+            ssize_t n = write(master, input + sent, length - sent);
+            if (n > 0) sent += (size_t)n;
+            else if (n < 0 && errno != EINTR && errno != EAGAIN) forward_signal(SIGTERM);
+            if (sent == length) header_bytes = length = used = sent = 0;
+        }
+        if (!(fds[1].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+        int reading_header = header_bytes < sizeof(header);
+        unsigned char *dst = reading_header ? (unsigned char *)&header + header_bytes : input + used;
+        size_t remaining = reading_header ? sizeof(header) - header_bytes : length - used;
+        ssize_t n = read(STDIN_FILENO, dst, remaining);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) {
+            input_closed = 1;
+            input[0] = 4;
+            length = used = 1;
+            if (!deadline) deadline = now + 30000;
+            continue;
+        }
+        if (reading_header) {
+            header_bytes += (size_t)n;
+            if (header_bytes == sizeof(header)) {
+                length = header ? ntohl(header) : 4;
+                if (length > sizeof(input)) {
+                    input_closed = 1;
+                    forward_signal(SIGTERM);
+                }
+            }
+        } else {
+            used += (size_t)n;
+            if (!header && used == length) {
+                size.ws_col = (input[0] << 8) | input[1];
+                size.ws_row = (input[2] << 8) | input[3];
+                if (size.ws_col && size.ws_row) ioctl(master, TIOCSWINSZ, &size);
+                header_bytes = length = used = 0;
+            }
+        }
+    }
+    close(master);
+    if (WIFEXITED(child_status)) return WEXITSTATUS(child_status);
+    if (WIFSIGNALED(child_status)) return 128 + WTERMSIG(child_status);
+    return received_signal ? 128 + received_signal : 1;
+}

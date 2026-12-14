@@ -2,7 +2,17 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
-## 使用
+## beta · 双环境
+
+此分支基于 v0.2.15，调试包 `dev.warpterminal.mobile.beta` 可与正式版并存。首次启动选择环境，之后在「设置 → Linux 环境」切换。两份 Debian 独立保存，正式版的数据也保留在正式版应用内。
+
+- **tawcroot** 支持 ARM64 Android 10 以上，沿用 Debian 13、多标签、Warp 命令块和原有图形路径。
+- **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认使用 2 GiB 内存、16 GiB 稀疏磁盘。支持 1、2、4 GiB 内存预设，关机后可调。已有磁盘不会因更新 APK 被替换。
+- UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、xeyes、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
+
+当前版本和验证边界见 [UML 实现](docs/uml-runtime.md) 和 [测试记录](docs/verification.md)。下方正式版下载链接指向稳定版，不包含本分支的 UML 功能。
+
+## 正式版与 tawcroot 使用
 
 [GitHub 正式版下载](https://github.com/northws/Mobile-Terminal/releases/latest)提供 ARM64 调试 APK 和 SHA-256 校验文件，适用于 Android 10 及以上设备。已有同签名版本可覆盖安装以保留 Debian 和主目录。首次安装 Debian 需要联网及至少 600 MB 可用空间。应用会校验镜像，安装 `vim`、`less` 和 `sudo`，并检查终端。
 
@@ -52,20 +62,23 @@ sudo apt-get install git curl unzip file make build-essential pkg-config python3
 
 通过 rustup 安装 Rust 1.94.0 及 `aarch64-unknown-linux-gnu`、`aarch64-linux-android` 目标。通过 Android SDK Manager 安装 `platforms;android-36`、`build-tools;36.0.0`、`ndk;27.2.12479018` 和 `platform-tools`。将 `ANDROID_SDK_ROOT` 指向 SDK。TAWC 的构建包装器使用 Gradle 8.12，已有同版本 Gradle 时可设置 `WARP_GRADLE` 为其绝对路径。
 
+beta 的 UML 额外需要 NDK `29.0.14206865`，可将 `WARP_UML_NDK` 指向解压后的 Linux r29。使用独立的 Linux x86_64 或 WSL2 构建环境。安装 `bc libelf-dev e2fsprogs util-linux qemu-user-static binfmt-support cpio unzip curl gzip`，确认 `qemu-aarch64` 的 binfmt 注册带 `F`。`scripts/build-uml-image` 需要在该环境内以 root 挂载 loop 镜像并运行 ARM64 chroot，Android 端无需 root。为内核和镜像预留足够的 Linux 文件系统空间。`upstream/uml-debs.sha256` 锁定 Debian 软件包，如镜像站已经轮换版本，应从可信缓存补齐或审核后更新整个锁文件。
+
 ```sh
 bash scripts/doctor
 bash scripts/build-debug
 bash scripts/test-host
 bash scripts/test-device
+bash scripts/test-device --uml
 ```
 
-APK 和 SHA-256 默认位于 `build/mobile-terminal-arm64-debug.apk` 和 `build/mobile-terminal-arm64-debug.apk.sha256`。只运行 Rust 和真实 Bash 主机测试时使用 `bash scripts/test-host --backend-only`。设备测试需要授权的 USB 或无线 ADB 设备。多台设备同时连接时可使用 `ANDROID_SERIAL` 指定目标。
+APK 和 SHA-256 默认位于 `build/mobile-terminal-arm64-debug.apk` 和 `build/mobile-terminal-arm64-debug.apk.sha256`。只运行 Rust 和真实 Bash 主机测试时使用 `bash scripts/test-host --backend-only`。`--uml` 在专用目录内初始化临时磁盘并联网验证 APT、Docker 和关机。设备测试需要授权的 USB 或无线 ADB 设备。多台设备同时连接时可使用 `ANDROID_SERIAL` 指定目标。
 
 工程需要联网获取锁定的上游提交、Gradle 依赖和 Cargo 依赖。上游缓存默认在 `.upstream/`，通过 `WARP_UPSTREAM_DIR` 可指定 Linux 文件系统上的专用缓存。构建产物目录可通过 `WARP_BUILD_DIR` 指定。
 
 ### 与已安装版本并存的测试包
 
-给 Gradle 传入 `-PwarpIsolatedTest=true`，调试包将使用独立包名 `dev.warpterminal.mobile.preview`，桌面显示为 **Mobile Terminal (Test)**。不传该参数时包名不变。两个应用各有自己的设置和 Debian 数据目录，不会共享主目录。用项目脚本从源码构建独立包时，可将产物另存到独立目录：
+给 Gradle 传入 `-PwarpIsolatedTest=true`，调试包将使用独立包名 `dev.warpterminal.mobile.beta.preview`，桌面显示为 **Mobile Terminal (Test)**。不传该参数时包名不变。两个应用各有自己的设置和 Debian 数据目录，不会共享主目录。用项目脚本从源码构建独立包时，可将产物另存到独立目录：
 
 ```sh
 WARP_BUILD_DIR="$PWD/build/preview" ORG_GRADLE_PROJECT_warpIsolatedTest=true bash scripts/build-debug

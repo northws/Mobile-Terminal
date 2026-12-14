@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 bash "$root/scripts/doctor"
+bash "$root/scripts/build-uml"
 prepare_warp
 checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"
 checkout termux https://github.com/termux/termux-app.git "$TERMUX_REV"
@@ -39,9 +40,11 @@ cp "$cache/warp/crates/warp_terminal/src/model/LICENSE-ALACRITTY" "$WARP_ANDROID
 cp "$cache/tawc/LICENSE.MIT" "$WARP_ANDROID_ASSETS/generated/TAWC-LICENSE-MIT"
 cp "$cache/termux/LICENSE.md" "$WARP_ANDROID_ASSETS/generated/Termux-LICENSE"
 cp "$root/upstream/revisions.env" "$WARP_ANDROID_ASSETS/generated/upstream.txt"
-run_gradle :app:assembleDebug
+# Incremental ZIP packaging can leave a hole the size of the previous disk image.
+run_gradle :app:clean :app:assembleDebug
 apk="$(apk_path)"
 cp "$root/android/app/build/outputs/apk/debug/app-debug.apk" "$apk"
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+python3 "$root/scripts/verify-uml-apk.py" "$apk" "$WARP_ANDROID_LIBS"
 (cd "$artifacts" && sha256sum "${apk##*/}" > "${apk##*/}.sha256")
 echo "$apk"

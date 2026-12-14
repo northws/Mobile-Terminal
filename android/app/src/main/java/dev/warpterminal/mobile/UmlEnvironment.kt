@@ -1,0 +1,217 @@
+package dev.warpterminal.mobile
+
+import android.content.Context
+import android.system.Os
+import java.io.File
+import java.io.IOException
+import android.system.OsConstants
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import android.os.Build
+
+internal enum class UmlMemory(val mebibytes: Int, val label: String) {
+    ONE(1024, "1 GiB"), TWO(2048, "2 GiB"), FOUR(4096, "4 GiB"),
+}
+
+internal enum class UmlAction(val request: String) {
+    DOCKER("start-docker"), MOUSEPAD("mousepad"), XEYES("xeyes"), CHROMIUM("chromium"),
+    ELECTRON("electron"), GLES("gles"), SHUTDOWN("shutdown"),
+}
+
+internal fun umlSupported() = Build.VERSION.SDK_INT >= 30 && "arm64-v8a" in Build.SUPPORTED_ABIS &&
+    Os.sysconf(OsConstants._SC_PAGESIZE) in setOf(4096L, 16384L)
+
+internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
+    private companion object {
+        const val DISK_BYTES = 16L * 1024 * 1024 * 1024
+    }
+
+    private val base = File(context.filesDir, "uml")
+    private val runtimeDir = File(context.cacheDir, "um")
+    private val shared = File(base, "shared")
+    private val control = File(shared, "control")
+    override val home = File(shared, "exchange")
+    private val suffix = if (Os.sysconf(OsConstants._SC_PAGESIZE) == 16384L) "16k" else ""
+    private val disk = File(base, "debian.ext4")
+    private val kernel = File(context.applicationInfo.nativeLibraryDir, "libuml$suffix.so")
+    private val stub = File(context.applicationInfo.nativeLibraryDir, "libstub$suffix.so")
+    private val network = File(context.applicationInfo.nativeLibraryDir, "libumnetx.so")
+    private val console = File(context.applicationInfo.nativeLibraryDir, "libumlconsole.so")
+    private val preferences = context.getSharedPreferences("uml", Context.MODE_PRIVATE)
+    private var active by mutableStateOf(false)
+    @Volatile private var guest: Process? = null
+    private var networkProcess: Process? = null
+    private val installationMutex = Mutex()
+
+    var memory by mutableStateOf(UmlMemory.entries.firstOrNull {
+        it.name == preferences.getString("memory", UmlMemory.TWO.name)
+    } ?: UmlMemory.TWO)
+        private set
+
+    fun setMemoryWhileStopped(value: UmlMemory) {
+        if (running()) return
+        memory = value
+        preferences.edit().putString("memory", value.name).apply()
+    }
+
+    override fun installed(): Boolean = disk.isFile && disk.length() == DISK_BYTES
+
+    override fun prepareRunner() {
+        if (!umlSupported()) throw IOException("UML 需要 ARM64 Android 11 或更高版本和 4 或 16 KiB 系统页")
+        if (!kernel.canExecute() ||
+            !stub.canExecute() || !network.canExecute() || !console.canExecute()
+        ) throw IOException("UML 内核、stub 或 umnetx 缺失，请重新构建 Beta APK")
+        directory(base)
+        directory(home)
+        directory(control)
+        directory(runtimeDir)
+    }
+
+    override suspend fun install(progress: (String, Float?) -> Unit) = installationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            prepareRunner()
+            if (installed()) return@withContext
+            if (disk.exists()) throw IOException("UML 磁盘大小异常，为保留原文件，安装已停止")
+            if (base.usableSpace < 3L * 1024 * 1024 * 1024) {
+                throw IOException("准备 UML Debian 需要至少 3 GiB 可用空间")
+            }
+            progress("正在校验 UML Debian Docker 磁盘", null)
+            val expected = expectedRootfsDigest()
+            val image = File(base, "debian.ext4.next")
+            val coroutine = currentCoroutineContext()
+            try {
+                progress("正在准备独立的 UML Debian 环境", null)
+                context.assets.open("generated/uml/debian-docker.imgz").use { source ->
+                    UmlDiskImage.inflate(source, image, expected, DISK_BYTES) { coroutine.ensureActive() }
+                }
+                if (image.length() != DISK_BYTES) {
+                    throw IOException("UML Debian 磁盘大小不符，Beta APK 必须携带 16 GiB ext4 镜像")
+                }
+                coroutine.ensureActive()
+                Os.rename(image.path, disk.path)
+            } finally {
+                image.delete()
+            }
+        }
+    }
+
+    // Called on the service main thread before accepting requests for this boot.
+    fun beginSession() {
+        check(!active)
+        prepareRunner()
+        val markers = UmlAction.entries.map { "req-${it.request}" } + listOf("draw-rgb", "gles-pass", "gles-fail")
+        for (name in markers) {
+            val marker = File(control, name)
+            if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
+        }
+        active = true
+    }
+
+    override fun spawn(directory: String): Process {
+        prepareRunner()
+        if (!installed()) throw IOException("请先安装 UML Debian 环境")
+        if (guest?.isAlive == true) throw IOException("UML 客体已在运行。请切回现有会话或正常关闭客体。")
+        cleanupSockets()
+        val netSocket = File(runtimeDir, "net.sock")
+        val umlSocket = File(runtimeDir, "uml.sock")
+        val netLog = File("/dev/null")
+        val umlLog = File(runtimeDir, "uml-kernel.log")
+        val helper = ProcessBuilder(network.path, "--listen", netSocket.path)
+            .directory(runtimeDir)
+            .redirectErrorStream(true)
+            .redirectOutput(netLog)
+            .apply {
+                environment()["UMNETX_LOG_PATH"] = netLog.path
+                environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
+                    "share/xtmp/.X11-unix/X0").path
+            }
+            .start()
+        networkProcess = helper
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (!netSocket.exists() && helper.isAlive && System.nanoTime() < deadline) Thread.sleep(25)
+        if (!helper.isAlive || !netSocket.exists()) {
+            helper.destroyForcibly()
+            networkProcess = null
+            throw IOException("umnetx 未能建立 BESS 监听 socket。请重新启动。")
+        }
+        val kernelArguments = listOf(
+            kernel.path,
+            "mem=${memory.mebibytes}M",
+            "seccomp=auto",
+            "stub_exe=${stub.path}",
+            "ubd0=${disk.path}",
+            "root=/dev/ubda",
+            "rw",
+            "init=/umarm-init",
+            "hostfs=${shared.path}",
+            "vec0:transport=bess,src=${umlSocket.path},dst=${netSocket.path},mac=02:00:00:00:00:01",
+            "panic=-1",
+            "con=null",
+            "con0=fd:0,fd:1",
+        )
+        return try {
+            ProcessBuilder(listOf(console.path) + kernelArguments)
+                .directory(base)
+                .apply {
+                    environment().clear()
+                    environment()["HOME"] = base.path
+                    environment()["TMPDIR"] = runtimeDir.path
+                    environment()["PATH"] = "/system/bin:/system/xbin"
+                    environment()["LANG"] = "C.UTF-8"
+                    redirectError(umlLog)
+                }
+                .start()
+                .also { guest = it }
+        } catch (failure: Exception) {
+            helper.destroyForcibly()
+            networkProcess = null
+            cleanupSockets()
+            throw failure
+        }
+    }
+
+    // Empty, fixed-name markers coalesce duplicate requests. No shell input crosses this boundary.
+    fun request(action: UmlAction) {
+        check(active) { "UML 客体尚未启动" }
+        File(control, "req-${action.request}").createNewFile()
+    }
+
+    fun takeDrawRequest() = active && File(control, "draw-rgb").delete()
+
+    fun reportDrawResult(passed: Boolean) {
+        if (active) File(control, if (passed) "gles-pass" else "gles-fail").createNewFile()
+    }
+
+    fun running(): Boolean = active
+
+    fun guestExited(process: Process?) {
+        if (guest !== process) return
+        guest = null
+        networkProcess?.destroy()
+        networkProcess = null
+        cleanupSockets()
+        active = false
+    }
+
+    private fun expectedRootfsDigest(): String = context.assets.open("generated/uml/rootfs.sha256")
+        .bufferedReader().use { it.readLine()?.trim()?.split(Regex("\\s+"))?.firstOrNull() }
+        ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        ?: throw IOException("Beta APK 缺少 UML 磁盘校验值")
+
+    private fun cleanupSockets() {
+        File(runtimeDir, "net.sock").delete()
+        File(runtimeDir, "uml.sock").delete()
+    }
+
+    private fun directory(file: File) {
+        if (!file.isDirectory && !file.mkdirs() && !file.isDirectory) throw IOException("无法创建 UML 运行目录 ${file.name}")
+    }
+
+}

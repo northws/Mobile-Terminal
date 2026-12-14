@@ -9,7 +9,7 @@ require() {
 }
 [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || { echo "Build host must be Linux x86_64."; missing=1; }
 for tool in git java cargo rustup aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-strip \
-    make pkg-config python3 meson ninja autoreconf libtool bison flex gperf patchelf wayland-scanner file; do
+    make pkg-config python3 e2fsck resize2fs unzip curl gzip losetup apt-get cpio bc meson ninja autoreconf libtool bison flex gperf patchelf wayland-scanner file; do
     require "$tool"
 done
 if command -v aarch64-linux-gnu-gcc >/dev/null; then
@@ -30,6 +30,11 @@ for path in "platforms/android-36/android.jar" "ndk/$ndk_version/source.properti
         missing=1
     fi
 done
+uml_ndk="${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}"
+if ! grep -Fq "Pkg.Revision = $UML_NDK_VERSION" "$uml_ndk/source.properties" 2>/dev/null; then
+    echo "Missing UML NDK $UML_NDK_VERSION. Set WARP_UML_NDK."
+    missing=1
+fi
 if (( missing == 0 )); then echo 'Build prerequisites available'; fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
 if command -v "$adb" >/dev/null && abi=$("$adb" shell getprop ro.product.cpu.abi 2>/dev/null) && [[ "${abi//$'\r'/}" == arm64-v8a ]]; then

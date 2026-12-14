@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/common"
+
+kernel_revision="$UML_KERNEL_REV"
+net_revision="$UMNETX_REV"
+kernel_repo="$cache/uml-kernel"
+net_repo="$cache/umnetx"
+uml_build="$artifacts/uml-build"
+uml_output="$artifacts/uml"
+uml_ndk="${WARP_UML_NDK:-}"
+uml_ndk_version="${WARP_UML_NDK_VERSION:-$UML_NDK_VERSION}"
+if [[ -z "$uml_ndk" && -n "$sdk" ]]; then
+    uml_ndk="$sdk/ndk/$uml_ndk_version"
+fi
+
+if [[ "$(uname -s)/$(uname -m)" != Linux/x86_64 ]]; then
+    echo 'UML Android artifacts must be built on Linux x86_64 or WSL2.' >&2
+    exit 2
+fi
+if [[ ! -x "$uml_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]]; then
+    echo "Android NDK $uml_ndk_version is required. Set WARP_UML_NDK to its Linux path." >&2
+    exit 2
+fi
+if ! grep -Fq "Pkg.Revision = $uml_ndk_version" "$uml_ndk/source.properties"; then
+    echo "NDK at $uml_ndk does not match $uml_ndk_version." >&2
+    exit 2
+fi
+for tool in git make gcc g++ python3 file sha256sum curl gzip dd truncate dumpe2fs e2fsck resize2fs debugfs; do
+    command -v "$tool" >/dev/null || { echo "Missing UML build command $tool" >&2; exit 2; }
+done
+
+checkout uml-kernel "$UML_KERNEL_REPO" "$kernel_revision"
+checkout umnetx "$UMNETX_REPO" "$net_revision"
+kernel_repo="$cache/uml-kernel"
+net_repo="$cache/umnetx"
+mkdir -p "$uml_build/kernel" "$uml_output" "$artifacts/android-assets/generated/uml" \
+    "$artifacts/android-libs/arm64-v8a"
+
+ndk_bin="$uml_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+shim="$uml_build/bionic-shim"
+mkdir -p "$shim"
+cat > "$shim/clang" <<SH
+#!/bin/sh
+exec "$ndk_bin/clang" "\$@" --target=aarch64-linux-android$UML_NDK_API
+SH
+cp "$shim/clang" "$shim/clang++"
+chmod +x "$shim/clang" "$shim/clang++"
+for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
+    ln -sf "$ndk_bin/$tool" "$shim/$tool"
+done
+export PATH="$shim:$ndk_bin:$PATH"
+export KBUILD_BUILD_USER=mobile-terminal KBUILD_BUILD_HOST=beta
+
+build_kernel() {
+    local page="$1" suffix="$2" out="$uml_build/kernel$2"
+    mkdir -p "$out"
+    make -C "$kernel_repo" O="$out" ARCH=um SUBARCH=arm64 LLVM=1 \
+        HOSTCC=gcc HOSTCXX=g++ defconfig
+    # Electron triggered bad page maps in io_uring_mmap on the pinned ARM64 port.
+    # Keep the ordinary read/write path until a tested upstream fix is available.
+    "$kernel_repo/scripts/config" --file "$out/.config" -e STATIC_LINK -e UML_NET_VECTOR -e EXPERT -d IO_URING \
+        -d PAGE_SIZE_4KB -d PAGE_SIZE_16KB -e "PAGE_SIZE_${page}KB"
+    "$kernel_repo/scripts/kconfig/merge_config.sh" -m -O "$out" "$out/.config" \
+        "$kernel_repo/tools/um-arm64/config/docker.config"
+    make -C "$kernel_repo" O="$out" ARCH=um SUBARCH=arm64 LLVM=1 \
+        HOSTCC=gcc HOSTCXX=g++ olddefconfig
+
+    grep -qx '# CONFIG_IO_URING is not set' "$out/.config"
+    required_config=(
+        "PAGE_SIZE_${page}KB" STATIC_LINK UML_NET_VECTOR HOSTFS NAMESPACES NET_NS PID_NS USER_NS UTS_NS IPC_NS
+        CGROUPS CGROUP_DEVICE CGROUP_PIDS CGROUP_BPF BPF BPF_SYSCALL MEMCG OVERLAY_FS BRIDGE VETH NETFILTER
+        NETFILTER_XTABLES NF_CONNTRACK NF_NAT IP_NF_IPTABLES IP_NF_NAT
+        CGROUP_FREEZER CGROUP_SCHED CFS_BANDWIDTH KEYS EXT4_FS_POSIX_ACL EXT4_FS_SECURITY
+        NETFILTER_XTABLES_LEGACY IP_NF_IPTABLES_LEGACY NFT_NAT NFT_MASQ NFT_COMPAT SECCOMP_FILTER
+    )
+    for symbol in "${required_config[@]}"; do
+        grep -q "^CONFIG_${symbol}=y$" "$out/.config" || {
+            echo "Required UML kernel option CONFIG_${symbol} is missing." >&2
+            exit 1
+        }
+    done
+
+    kernel_log="$uml_output/kernel$suffix-build.log"
+    set +e
+    make -C "$kernel_repo" O="$out" ARCH=um SUBARCH=arm64 LLVM=1 \
+        HOSTCC=gcc HOSTCXX=g++ \
+        STUB_EXE_LDFLAGS='-Wl,--no-rosegment -Wl,-z,max-page-size=16384 -static' -j"$(nproc)" 2>&1 | tee "$kernel_log"
+    build_status=${PIPESTATUS[0]}
+    set -e
+    if (( build_status != 0 )); then
+        echo "UML kernel build failed. See $kernel_log." >&2
+        exit "$build_status"
+    fi
+
+    cp "$out/linux" "$uml_output/linux$suffix-bionic"
+    cp "$out/arch/um/kernel/skas/stub_exe" "$uml_output/stub_exe$suffix-bionic"
+    "$ndk_bin/llvm-strip" --strip-debug "$uml_output/linux$suffix-bionic"
+
+    cp "$out/.config" "$uml_output/kernel$suffix.config"
+}
+# The guest and host page sizes must match. Keep the upstream single RX stub segment.
+build_kernel 16 16k
+build_kernel 4 ''
+
+net_source="$uml_build/umnetx.cpp"
+cp "$net_repo/umnetx.cpp" "$net_source"
+python3 "$root/scripts/patch-umnetx.py" "$net_source"
+"$ndk_bin/clang++" --target="aarch64-linux-android$UML_NDK_API" -std=c++17 -O2 \
+    -Wall -Wextra -fuse-ld=lld -static -Wl,-z,max-page-size=16384 \
+    -o "$uml_output/umnetx-bionic" "$net_source"
+"$ndk_bin/clang" --target="aarch64-linux-android$UML_NDK_API" -std=c11 -O2 \
+    -Wall -Wextra -fuse-ld=lld -static -Wl,-z,max-page-size=16384 \
+    -o "$uml_output/uml-console-bionic" "$root/scripts/uml-console.c"
+
+check_android_elf() {
+    local binary="$1"
+    "$ndk_bin/llvm-readelf" -h "$binary" | grep -q 'Machine:.*AArch64' || {
+        echo "$binary is not an AArch64 ELF." >&2
+        return 1
+    }
+    if "$ndk_bin/llvm-readelf" -l "$binary" | grep -q INTERP; then
+        echo "$binary still requires a dynamic linker." >&2
+        return 1
+    fi
+    local load_count=0 alignment
+    while read -r alignment; do
+        load_count=$((load_count + 1))
+        (( alignment >= 16384 )) || {
+            echo "$binary has a LOAD segment below 16 KiB alignment ($alignment)." >&2
+            return 1
+        }
+    done < <("$ndk_bin/llvm-readelf" -l "$binary" | awk '$1 == "LOAD" { print $NF }')
+    (( load_count > 0 )) || { echo "$binary has no LOAD segments." >&2; return 1; }
+}
+
+for binary in "$uml_output/linux16k-bionic" "$uml_output/stub_exe16k-bionic" \
+    "$uml_output/linux-bionic" "$uml_output/stub_exe-bionic" \
+    "$uml_output/umnetx-bionic" "$uml_output/uml-console-bionic"; do
+    check_android_elf "$binary"
+done
+
+android_libs="$artifacts/android-libs/arm64-v8a"
+cp "$uml_output/linux-bionic" "$android_libs/libuml.so"
+cp "$uml_output/stub_exe-bionic" "$android_libs/libstub.so"
+cp "$uml_output/umnetx-bionic" "$android_libs/libumnetx.so"
+cp "$uml_output/uml-console-bionic" "$android_libs/libumlconsole.so"
+cp "$kernel_repo/COPYING" "$artifacts/android-assets/generated/uml/COPYING-linux"
+cp "$kernel_repo/LICENSES/preferred/GPL-2.0" "$artifacts/android-assets/generated/uml/GPL-2.0"
+cp "$net_repo/README.md" "$artifacts/android-assets/generated/uml/umnetx-README.txt"
+cp "$uml_output/linux16k-bionic" "$android_libs/libuml16k.so"
+cp "$uml_output/stub_exe16k-bionic" "$android_libs/libstub16k.so"
+git -C "$kernel_repo" rev-parse HEAD > "$uml_output/kernel.revision"
+git -C "$net_repo" rev-parse HEAD > "$uml_output/umnetx.revision"
+printf 'UML kernel %s\numnetx %s\nNDK %s API %s\n' \
+    "$kernel_revision" "$net_revision" "$uml_ndk_version" "$UML_NDK_API" \
+    > "$artifacts/android-assets/generated/uml/upstream.txt"
+
+bash "$root/scripts/build-uml-image"

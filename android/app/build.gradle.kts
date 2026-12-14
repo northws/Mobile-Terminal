@@ -20,12 +20,12 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "dev.warpterminal.mobile"
-        manifestPlaceholders["appLabel"] = "@string/app_name"
+        applicationId = "dev.warpterminal.mobile.beta"
+        manifestPlaceholders["appLabel"] = "@string/app_name_beta"
         minSdk = 29
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.2.15"
+        versionCode = 18
+        versionName = "0.3.0-beta1"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
@@ -57,9 +57,12 @@ android {
         compose = true
         buildConfig = true
     }
+    androidResources.noCompress += "imgz"
     packaging {
         jniLibs.useLegacyPackaging = true
-        jniLibs.keepDebugSymbols.add("**/libtawcroot.so")
+        listOf("tawcroot", "uml", "uml16k", "stub", "stub16k", "umnetx", "umlconsole").forEach {
+            jniLibs.keepDebugSymbols.add("**/lib$it.so")
+        }
     }
 }
 

@@ -10,8 +10,16 @@
 | [Termux](https://github.com/termux/termux-app) | `terminal-emulator` 与 `TerminalRenderer` | Apache-2.0 |
 | [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) | Debian tar 归档读取 | Apache-2.0 |
 | [Debian 镜像源码](https://github.com/debuerreotype/docker-debian-artifacts) | 首次安装所用 Debian 13 ARM64 基础文件 | Debian 各软件包的许可证见 guest 的 `/usr/share/doc` |
+| [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64) | beta 的 UML ARM64 内核，提交 `32e5e10b81d8882bdaf77b71e4106a941840c750`，合并上游 Docker 配置 | GPL-2.0-only，随包记录对应源提交 |
+| [umnetx](https://github.com/AAQWQ11/umnetx) | beta 的 BESS 用户态网络桥，提交 `b8a0db56d827bd21f776cb5ef1835383bfcf1d9b` | GPL-2.0-or-later，本地补丁停用跟踪并将虚拟网关的 X11 连接转至私有 Unix 套接字 |
+| [linux-um-arm64 Debian Docker image](https://github.com/zalexdev/linux-um-arm64/releases/tag/prebuilt-20260816) | 离线 UML 初始磁盘，SHA-256 锁定在 `revisions.env` | Debian 与所含 Docker 软件包依各自上游许可证 |
+| [Electron](https://github.com/electron/electron/releases/tag/v45.7.0) | ARM64 独立示例，发行包 SHA-256 见 `revisions.env` | MIT 及 `/opt/electron` 内第三方许可 |
 
-Android 首次安装下载的 Debian 镜像必须与锁定的 SHA-256 一致。基础软件的安装通过 Debian 软件包管理器验证软件包签名。
+`uml-debs.sha256` 记录从 Debian Bookworm 和 Bookworm Security 签名源取得的 ARM64 与架构无关的离线包。构建时按文件名逐项校验，只将清单中的包交给客体 APT。内核构建保留单个 stub 装载段，替换上游 `-n` 来满足 ELF 对齐要求。ARM64 模拟测试中 `io_uring_mmap` 出现错误页映射，beta 在两个页大小配置中关闭 `CONFIG_IO_URING`。测试范围见 [验收记录](../docs/verification.md)。
+
+tawcroot 首次安装下载的 Debian 镜像必须与锁定的 SHA-256 一致。基础软件的安装通过 Debian 软件包管理器验证软件包签名。
+
+Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scripts/build-uml` 从固定提交构建 UML 与 umnetx，检查 AArch64 ELF、静态链接及 16 KiB load segment 对齐，并验证 Docker 所需 Kconfig。构建过程保留实际 `.config`、源提交、工具链版本和构建日志。
 
 - `tawc-debian-sudo.patch` 让 Debian 自带的 `/usr/bin/sudo` 在 tawcroot 中获得虚拟 root。执行时核对 ELF 的实际位置和 setuid 位，初始化辅助向量沿用虚拟用户 ID 并启用 glibc 的安全执行环境。Android 进程权限仍由应用 UID 决定。验证覆盖 `id -un`、`sudo -n id -u`、APT 和会话返回后的身份。
 - `tawc-tabs.patch` 在锁定版合成器上添加按主窗口关闭的 JNI 入口，并将 Warp 独立主目录纳入桌面应用扫描。通过原生 ARM64 编译、两种协议的窗口启动以及取消关闭场景验收。

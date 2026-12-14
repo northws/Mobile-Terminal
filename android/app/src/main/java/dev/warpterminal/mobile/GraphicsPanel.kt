@@ -57,7 +57,7 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                 DropdownMenuItem(text = { Text("打开程序坞") }, onClick = { dismiss(); actions.dock() })
                 DropdownMenuItem(text = { Text("切换会话") }, enabled = service.labels().size > 1,
                     onClick = { switcher = true })
-                DropdownMenuItem(text = { Text("创建桌面快捷方式") }, enabled = error == null,
+                if (service.backendChoice == LinuxBackendChoice.TAWCROOT) DropdownMenuItem(text = { Text("创建桌面快捷方式") }, enabled = error == null,
                     onClick = { dismiss(); actions.shortcut() })
                 DropdownMenuItem(text = { Text(if (actions.detached) "收回到主界面" else "在独立窗口打开") },
                     enabled = actions.detached || error == null, onClick = { dismiss(); actions.move() })
