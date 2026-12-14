@@ -15,7 +15,9 @@ checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"
 checkout termux https://github.com/termux/termux-app.git "$TERMUX_REV"
 export WARP_TERMUX_DIR="$cache/termux"
 export ANDROID_HOME="$sdk"
-run_gradle :app:assembleDebugAndroidTest
+gradle_args=()
+if [[ $package == *.preview ]]; then gradle_args+=(-PwarpIsolatedTest=true); fi
+run_gradle "${gradle_args[@]}" :app:assembleDebugAndroidTest
 "$adb" shell getprop ro.product.model
 "$adb" shell getprop ro.build.version.release
 "$adb" install -r "$(apk_path)"
@@ -29,4 +31,8 @@ fi
 if grep -Eq 'Process crashed|INSTRUMENTATION_FAILED|FAILURES!!!' "$artifacts/device-test.txt"; then
     exit 1
 fi
-grep -q 'OK (' "$artifacts/device-test.txt"
+if [[ ${1:-} == --uml ]]; then
+    grep -Fq 'OK (1 test)' "$artifacts/device-test.txt"
+else
+    grep -q 'OK (' "$artifacts/device-test.txt"
+fi

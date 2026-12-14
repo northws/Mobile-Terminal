@@ -19,7 +19,8 @@ import org.junit.runner.RunWith
 class UmlSessionTest {
     // Opt in to downloading APT indexes and hello-world. Never use an installed user's disk.
     @Test fun offlineInstallBootNetworkDockerAndPoweroff() = runBlocking {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("uml") == "true" && umlSupported())
+        assumeTrue(InstrumentationRegistry.getArguments().getString("uml") == "true")
+        assertTrue("UML needs ARM64 Android 11+ and a 4 or 16 KiB page size", umlSupported())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val temp = Files.createTempDirectory(context.filesDir.toPath(), "vm").toFile()
         val isolated = object : ContextWrapper(context) {
@@ -41,24 +42,28 @@ class UmlSessionTest {
                     var sent = false
                     var docker = false
                     var passed = false
+                    var remounted = false
                     process.inputStream.bufferedReader().useLines { lines ->
                         for (line in lines) {
                             if (!sent && line.contains("Mobile Terminal UML Debian.")) {
                                 sent = true
+                                // Separate the marker from the prompt and any partial progress line.
+                                // Echoing the command itself must never look like a completed test.
                                 val command = ("cp /host/Downloads/host /host/guest && mobile-terminal-verify " +
-                                    "&& echo UML-TEST-OK || echo UML-TEST-FAIL\r").toByteArray()
+                                    "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
                                 sink.writeInt(command.size)
                                 sink.write(command)
                                 sink.flush()
                             }
                             if (line.contains("Hello from Docker!")) docker = true
+                            if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
                                 passed = line == "UML-TEST-OK" && docker
                                 runtime.request(UmlAction.SHUTDOWN)
                             }
                         }
                     }
-                    passed
+                    passed && remounted
                 }
                 assertTrue(verified.get(20, TimeUnit.MINUTES))
                 assertTrue(process.waitFor(30, TimeUnit.SECONDS))

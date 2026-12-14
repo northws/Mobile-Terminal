@@ -1,5 +1,40 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta1 · ARM64 UML，2026-12-15
+
+从 `v0.2.15` 的 `5291821abeb7287fea67279cef3cdc858ae2a643` 创建 `beta`。使用独立包 `dev.warpterminal.mobile.beta`，版本号 18。未发布 Release。下列结果只适用于标明的测试环境。
+
+### 构建主机
+
+- Windows + WSL2 Debian 13 x86_64，JDK 21、Gradle 8.12、Android SDK 36、UML NDK r29。复用了隔离构建副本中的 v0.2.15 tawcroot、Warp 和 TAWC 原生构建缓存。分阶段构建 UML、镜像和 Android 应用，未在空缓存执行整条 `build-debug`。
+- 实际编译 4 KiB 和 16 KiB 两种 Linux 7.2.0-rc4 内核、对应 stub、umnetx 及 UML PTY。六个程序均为静态 AArch64 ELF，所有 LOAD 段至少按 16 KiB 对齐。用 `scripts/verify-uml-apk.py` 校验 APK 内文件与编译结果一致。Android 资源合并会自动解开 `.gz`，镜像改以 `.imgz` 保存，clean 构建避免增量打包保留旧镜像空洞。
+- 通过 QEMU user-mode 在 ARM64 chroot 中离线安装锁定的 189 个 Debian 包和 Electron 45.7.0。`dpkg --audit` 无输出，四个图形入口的动态链接依赖检查与 `e2fsck -fn` 通过。镜像解压后 17,179,869,184 字节，包内 803,776,341 字节。镜像 SHA-256 为 `833c428dd7c89934f1ceccfdd070647add7c3596826689774ca10219bddcb825`。
+- `scripts/test-host` 通过 2 个 Rust 协议测试、原 Bash PTY 回归、UML PTY 分片输入与 256 KiB 双向读写及尺寸测试、18 个 JVM 单元测试。磁盘测试覆盖稀疏写入、超长数据、摘要失败、取消清理与重试。另用 192 MiB JVM 堆运行本次编译的 `UmlDiskImage.inflate`，直接从最终 APK 解出 16 GiB 磁盘，WSL 实际分配约 1.9 GiB。`e2fsck -fn` 通过，`cmp` 与打包前的原始 ext4 逐字节一致。
+- Gradle `:app:clean :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` 成功。调试 APK 858,933,580 字节，APK v2 签名和 Windows 侧 SHA-256 复核通过。APK SHA-256 为 `7ab275437b9d895b2a378fe5417eed87d028b52b7ff35d81a26a8421c2cbb269`。测试 APK 编译成功。
+
+### ARM64 系统模拟
+
+在 QEMU 系统模拟的 ARM64 Linux 6.12.121 上运行 NDK 编译的 4 KiB Bionic UML 和 PTY，使用单独的可写磁盘副本。QEMU 仅用于主机测试。Android APK 直接运行 UML。分阶段测试使用了不同的磁盘副本。图形测试使用 Xvfb，外层通过 Unix 套接字转发显示流量。未把整个 APK 安装到 Android 模拟器。
+
+| 验收项 | 观察记录 |
+|---|---|
+| 内核与存储 | `seccomp=auto` 进入 SECCOMP，`uname -r` 为 `7.2.0-rc4-g32e5e10b81d8`，打入本地 PC 补丁后版本追加 `-dirty`，PID 1 为 `umarm-init`。默认 2 GiB 时 `MemTotal` 为 2,052,012 kB，根盘显示 16G。两次开机之间保留文件。 |
+| 文件通道 | 分开挂载 `exchange` 与 `control`。外层读到客体写入的 `shared`，客体读到宿主写入的 `import`。宿主在启动后创建请求文件可触发 Docker。 |
+| 网络 | `vec0` 地址与路由正确。DNS、Debian HTTPS 200、`apt-get -o APT::Update::Error-Mode=any update` 通过，APT 获取 15.6 MB，退出码 0。 |
+| Docker | 初次由 dockerd 拉起 containerd 超时。改为先启动 containerd，再启动 dockerd，使用 overlay2 和默认桥。全新拉取 `hello-world:latest`，清单摘要 `sha256:8c1bdbe92e92a6c632bd8ece95b3547a40c7607df1e44fd91f649a030a4abdd1`。`docker run --rm hello-world` 输出 `Hello from Docker!` 且退出码 0。新内核复测有一次 registry TLS 握手超时，重试后拉取和运行通过。 |
+| 关机 | 早期版本在 Electron 退出期间曾遇到根盘忙，UML 仍返回 0。修改后必须只读重挂载成功才发起关机。复测中保持 `/var/tmp/hold` 的可写文件描述符 110 秒，确认重试耗尽后回到原控制台，控制目录仍可启动 xeyes。占用释放后再次关机，内核确认 `ubda` 挂为 `ro`，打印 `Root remounted read-only.`，UML 退出码 0。 |
+| ARM64 信号 | 修复 `KSTK_EIP` 读取的寄存器后，`scripts/test-uml-sigsys.c` 在不同客体中均返回 0 并输出 `SIGSYS user PC matches`。默认沙箱下未再出现 Chromium 对 SIGSYS 用户 PC 的一致性报错。 |
+| X11 | 客体 X11 经 BESS 和补丁后的 umnetx 转至外层私有 Unix 套接字。测试转发到 Xvfb，禁用 MIT-SHM。xeyes 创建 150×100 窗口，Mousepad 创建 640×480 窗口并在输入后显示修改标记。 |
+| Electron | 首轮观察到 `io_uring_mmap` 页映射错误，关闭 `CONFIG_IO_URING` 后未复现。独立 GPU 子进程因 SIGSYS 退出，改为进程内软件合成。760×520 示例窗口读到 352,965 个预期背景色 `#182330` 像素。键盘输入后黑色像素从 245 增至 906，背景色数量保持一致。用 `req-electron` 复测时，清空输入框后黑色像素为 0，再输入 `Electron42` 后为 404。 |
+| Chromium 本地页面 | 156.0.8078.149 在普通 QEMU 时钟下曾出现 `Terminating current process after 15 seconds with no connection` 和网络服务重启。使用 `--ipc-connection-timeout=300` 后，1050×880 窗口出现 824,917 个预期的 `#182330` 像素，输入 `beta42` 后页面把标题从 `UMLWeb` 改成 `input-beta42`。独立的 QEMU 指令时钟对照组（`-icount shift=1,align=off,sleep=on`）用原超时也通过相同页面和输入测试。两组均保留 Chromium 沙箱。 |
+| Chromium 外部网页 | 指令时钟组用现有 Chromium 会话打开 `https://example.com/`，标题变为 `Example Domain - Chromium`。XGetImage 确认原页面的 `#182330` 背景消失。去掉顶部 130 行后的内容区域读到 742,119 个 `#eeeeee` 像素和 804 个黑色像素。使用最终 APK 解压出的磁盘和 `--ipc-connection-timeout=300` 直接加载 `https://deb.debian.org/debian/`（外层 `-icount shift=2,align=off,sleep=on`），标题为 `Index of /debian - Chromium`，内容区读到 7,982 个黑色像素和 3,723 个蓝色 `#0000ee` 链接像素。单核 CPU 模拟加载和绘制需要数分钟，不能据此推断真机性能。 |
+
+最后一次使用打包模板的全新磁盘副本运行 `mobile-terminal-verify`，按顺序观察到 ARM64 信号回归通过、APT 获取 15.6 MB、Docker 守护进程就绪、`Downloaded newer image for hello-world:latest`、`Hello from Docker!` 和单独一行 `UML-TEST-OK`。回读 `/host/guest` 得到 `exchange`。正常关机前打印 `Root remounted read-only.`，UML 退出码为 0。`scripts/test-device --uml` 同样要求观察到容器输出和根盘只读重挂载。显式指定 UML 时，设备不符合要求会报错。
+
+### ARM64 Android 真机
+
+Windows 与 WSL 的 `adb devices` 均无授权设备，`scripts/test-device --uml` 在设备检测处停止。没有可报告的 beta 实测机型和 Android 版本。待验证 Android 的应用 UID 和 SELinux 下启动、4/16 KiB 设备兼容性、首次选择和切换、前台通知、系统文件选择器、TAWC 窗口交互、应用重建、Chromium 和 Electron 以及独立 Adreno GLES 双重像素回读。下方 v0.2.15 的设备结果不计入 beta。
+
 ## v0.2.15 程序坞、设置与图形窗口
 
 2026-12-14，荣耀 MagicPad3 Pro 13.3（YLP-W00、Android 17、ARM64、Adreno 840）通过 USB ADB 验收。使用并存测试包 `dev.warpterminal.mobile.preview` 从 0.2.13 覆盖升级到 0.2.15。本次通过 11 项仪器测试，涵盖 Debian、Bash、输入、文件交换、图标、GPU 回退和 Wayland/X11 双指手势。

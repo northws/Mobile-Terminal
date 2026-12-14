@@ -21,6 +21,7 @@ tawcroot 首次安装下载的 Debian 镜像必须与锁定的 SHA-256 一致。
 
 Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scripts/build-uml` 从固定提交构建 UML 与 umnetx，检查 AArch64 ELF、静态链接及 16 KiB load segment 对齐，并验证 Docker 所需 Kconfig。构建过程保留实际 `.config`、源提交、工具链版本和构建日志。
 
+- `uml-arm64-user-pc.patch` 让 `KSTK_EIP` 读取客体用户寄存器中的 PC。原路径取自 UML 内核线程切换缓冲区的 x30，导致 `SIGSYS` 的 `si_call_addr` 与用户信号帧里的 PC 不一致。补丁保持 Chromium 沙箱开启。使用 `aarch64-linux-gnu-gcc -static -O2 scripts/test-uml-sigsys.c -o test-pc` 生成回归程序，放入客体交换目录并在客体内执行。它只在自身进程中拦截一次 `getppid`，预期输出 `SIGSYS user PC matches` 并返回 0。
 - `tawc-debian-sudo.patch` 让 Debian 自带的 `/usr/bin/sudo` 在 tawcroot 中获得虚拟 root。执行时核对 ELF 的实际位置和 setuid 位，初始化辅助向量沿用虚拟用户 ID 并启用 glibc 的安全执行环境。Android 进程权限仍由应用 UID 决定。验证覆盖 `id -un`、`sudo -n id -u`、APT 和会话返回后的身份。
 - `tawc-tabs.patch` 在锁定版合成器上添加按主窗口关闭的 JNI 入口，并将 Warp 独立主目录纳入桌面应用扫描。通过原生 ARM64 编译、两种协议的窗口启动以及取消关闭场景验收。
 - `tawc-window-origin.patch` 将 Wayland 客户端凭据或 X11 窗口提供的 PID 随窗口元数据传给 Android。创建快捷方式时，应用用它查找 Debian 内的工作目录，供从 Bash 打开时使用。通过 ARM64 合成器构建及图形窗口启动验证。

@@ -32,8 +32,10 @@ done
 
 checkout uml-kernel "$UML_KERNEL_REPO" "$kernel_revision"
 checkout umnetx "$UMNETX_REPO" "$net_revision"
-kernel_repo="$cache/uml-kernel"
-net_repo="$cache/umnetx"
+pc_patch="$root/upstream/uml-arm64-user-pc.patch"
+if ! git -C "$kernel_repo" apply --reverse --check "$pc_patch" 2>/dev/null; then
+    git -C "$kernel_repo" apply "$pc_patch"
+fi
 mkdir -p "$uml_build/kernel" "$uml_output" "$artifacts/android-assets/generated/uml" \
     "$artifacts/android-libs/arm64-v8a"
 
@@ -100,8 +102,8 @@ build_kernel() {
     cp "$out/.config" "$uml_output/kernel$suffix.config"
 }
 # The guest and host page sizes must match. Keep the upstream single RX stub segment.
-build_kernel 16 16k
 build_kernel 4 ''
+build_kernel 16 16k
 
 net_source="$uml_build/umnetx.cpp"
 cp "$net_repo/umnetx.cpp" "$net_source"
@@ -115,11 +117,14 @@ python3 "$root/scripts/patch-umnetx.py" "$net_source"
 
 check_android_elf() {
     local binary="$1"
-    "$ndk_bin/llvm-readelf" -h "$binary" | grep -q 'Machine:.*AArch64' || {
+    local header segments
+    header=$("$ndk_bin/llvm-readelf" -h "$binary")
+    segments=$("$ndk_bin/llvm-readelf" -l "$binary")
+    grep -q 'Machine:.*AArch64' <<<"$header" || {
         echo "$binary is not an AArch64 ELF." >&2
         return 1
     }
-    if "$ndk_bin/llvm-readelf" -l "$binary" | grep -q INTERP; then
+    if grep -q INTERP <<<"$segments"; then
         echo "$binary still requires a dynamic linker." >&2
         return 1
     fi
@@ -130,7 +135,7 @@ check_android_elf() {
             echo "$binary has a LOAD segment below 16 KiB alignment ($alignment)." >&2
             return 1
         }
-    done < <("$ndk_bin/llvm-readelf" -l "$binary" | awk '$1 == "LOAD" { print $NF }')
+    done < <(awk '$1 == "LOAD" { print $NF }' <<<"$segments")
     (( load_count > 0 )) || { echo "$binary has no LOAD segments." >&2; return 1; }
 }
 

@@ -53,8 +53,22 @@ shutdown_guest() {
         sleep 2
     fi
     sync
-    mount -o remount,ro / || echo 'Root still busy during shutdown.' >&2
-    /sbin/poweroff -f -d || /sbin/halt -f
+    # Desktop processes can still be closing writable files after TERM. Never
+    # report a clean shutdown while ext4 is writable, even if poweroff would succeed.
+    local attempt
+    for attempt in {1..31}; do
+        if mount -o remount,ro / 2>/dev/null; then
+            echo 'Root remounted read-only.'
+            /sbin/poweroff -f -d || /sbin/halt -f
+            break
+        fi
+        if (( attempt == 31 )); then
+            echo 'Shutdown paused. Close remaining writable files, then retry shutdown or type exit.' >&2
+            return 1
+        fi
+        if (( attempt == 1 )); then echo 'Waiting for writable files to close...'; fi
+        sleep 1
+    done
     echo 'Guest shutdown failed.' >&2
     while :; do sleep 60; done
 }
@@ -86,7 +100,9 @@ watch_requests() {
                 shutdown) kill -USR1 1; return ;;
                 start-docker) mobile-terminal-docker & ;;
                 mousepad|xeyes) desktop_app "$action" & ;;
-                chromium) desktop_app chromium --ozone-platform=x11 --in-process-gpu --disable-gpu --no-first-run about:blank & ;;
+                # The default 15 s IPC deadline expired during slow ARM64 UML boots.
+                chromium) desktop_app chromium --ozone-platform=x11 --in-process-gpu --disable-gpu \
+                    --no-first-run --ipc-connection-timeout=300 about:blank & ;;
                 electron) desktop_app /opt/electron/electron --ozone-platform=x11 --in-process-gpu --disable-gpu /opt/electron/demo.js & ;;
                 gles) gles_demo & ;;
             esac
@@ -95,14 +111,21 @@ watch_requests() {
     done
 }
 cd /root || exit 1
-trap shutdown_guest USR1 TERM
-if mount -t hostfs -o control none "$control"; then
-    watch_requests </dev/null &
-    watcher_pid=$!
-else
-    echo 'Control mount failed. Use exit to shut down.' >&2
-fi
+mount -t hostfs -o control none "$control" || echo 'Control mount failed. Use exit to shut down.' >&2
 echo 'Mobile Terminal UML Debian. Use exit to power off, mobile-terminal-verify to test networking and Docker.'
-setsid --ctty --wait /bin/bash --login -i </dev/console >/dev/console 2>&1 &
-wait "$!"
-shutdown_guest
+while :; do
+    # A shutdown request interrupts wait. If the disk stays busy, resume the
+    # existing login shell or create one if the user already exited it.
+    shutdown_requested=0
+    trap 'shutdown_requested=1' USR1 TERM
+    if [[ -z ${login_pid:-} ]] || ! kill -0 "$login_pid" 2>/dev/null; then
+        setsid --ctty --wait /bin/bash --login -i </dev/console >/dev/console 2>&1 &
+        login_pid=$!
+    fi
+    if mountpoint -q "$control"; then
+        watch_requests </dev/null &
+        watcher_pid=$!
+    fi
+    if (( !shutdown_requested )); then wait "$login_pid"; fi
+    shutdown_guest
+done
