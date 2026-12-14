@@ -1,0 +1,49 @@
+#!/bin/bash
+# Restrict virpipe to the requested program. The normal desktop stays on software GL.
+set -euo pipefail
+if (( $# == 0 )); then
+    echo 'Usage: uml-gpu --check | uml-gpu PROGRAM [ARG ...]' >&2
+    exit 2
+fi
+if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
+    echo 'Enable VirGL in the Android dock for this UML session first.' >&2
+    exit 1
+fi
+sock=/tmp/.virgl_test
+if [[ ! -S $sock ]]; then
+    # Mesa 22 hardcodes this socket. Use a single private listener per boot.
+    (
+        exec 9</run/desktop
+        flock 9
+        [[ ! -S $sock ]] || exit 0
+        owner=()
+        if [[ $EUID == 0 ]]; then owner=(runuser -u desktop --); fi
+        nohup setsid "${owner[@]}" socat "UNIX-LISTEN:$sock,mode=0600,fork,max-children=4" \
+            'TCP4:10.0.2.2:4050,nodelay,connect-timeout=5' 9>&- </dev/null >/dev/null 2>&1 &
+        for _ in {1..100}; do [[ -S $sock ]] && exit 0; sleep .03; done
+        echo 'Cannot create the Mesa vtest socket.' >&2
+        exit 1
+    )
+fi
+[[ $(stat -c %u "$sock") == "$(id -u desktop)" ]] || { echo 'Unexpected vtest socket owner' >&2; exit 1; }
+# Select the swrast loader, then the virpipe Gallium backend instead of llvmpipe.
+export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe
+# TAWC has no GLX extension. Xlib presents by XPutImage. SysV shm IDs
+# are local to UML even when the display advertises MIT-SHM.
+export LD_LIBRARY_PATH=/usr/local/lib/uml-gpu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export PATH=/usr/local/lib/uml-gpu/bin:$PATH
+export XLIB_NO_SHM=true
+export DISPLAY=${DISPLAY:-10.0.2.2:0}
+if [[ $1 == --check ]]; then
+    EGL_PLATFORM=surfaceless /usr/local/bin/uml-gpu-probe
+    # Xwayland starts lazily and may still be binding its socket.
+    for attempt in {1..10}; do
+        if info=$(glxinfo -B); then break; fi
+        [[ $attempt -lt 10 ]] || exit 1
+        sleep 1
+    done
+    printf '%s\n' "$info"
+    grep -Ei 'OpenGL renderer string: virgl .*Adreno' <<<"$info" >/dev/null
+    exit 0
+fi
+exec "$@"

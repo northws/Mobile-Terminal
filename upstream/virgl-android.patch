@@ -1,0 +1,190 @@
+--- a/meson.build
++++ b/meson.build
+@@ -295,7 +295,7 @@
+
+ if with_egl
+    if cc.has_header('epoxy/egl.h', dependencies: epoxy_dep) and epoxy_dep.get_variable(pkgconfig: 'epoxy_has_egl') == '1'
+-      if with_host_windows or with_host_darwin
++      if with_host_windows or with_host_darwin or host_machine.system() == 'android'
+          have_egl = true
+       else
+          if libdrm_dep.found()
+--- a/src/mesa/util/os_misc.c
++++ b/src/mesa/util/os_misc.c
+@@ -52,7 +52,10 @@
+ #endif
+
+
+-#if DETECT_OS_ANDROID
++/* NDK builds have neither platform log/log.h nor cutils/properties.h.
++ * Use stderr and getenv like the Linux build. */
++#define USE_PLATFORM_PROPERTIES 0
++#if USE_PLATFORM_PROPERTIES
+ #  define LOG_TAG "MESA"
+ #  include <unistd.h>
+ #  include <log/log.h>
+@@ -116,13 +119,13 @@
+    fflush(stdout);
+    fputs(message, fout);
+    fflush(fout);
+-#  if DETECT_OS_ANDROID
++#  if USE_PLATFORM_PROPERTIES
+    LOG_PRI(ANDROID_LOG_ERROR, LOG_TAG, "%s", message);
+ #  endif
+ #endif
+ }
+
+-#if DETECT_OS_ANDROID
++#if USE_PLATFORM_PROPERTIES
+ #  include <ctype.h>
+ #  include "hash_table.h"
+ #  include "ralloc.h"
+@@ -205,7 +208,7 @@
+ os_get_option(const char *name)
+ {
+    const char *opt = getenv(name);
+-#if DETECT_OS_ANDROID
++#if USE_PLATFORM_PROPERTIES
+    if (!opt) {
+       opt = os_get_android_option(name);
+    }
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -4046,6 +4046,8 @@
+    enum pipe_shader_type next_type = PIPE_SHADER_INVALID;
+
+    if (type == PIPE_SHADER_FRAGMENT) {
++      /* Adreno rejects broadcast outputs for unattached color targets. */
++      key->fs.active_color_buffers = MAX2(1u, sub_ctx->nr_cbufs);
+       key->fs.lower_left_origin = !sub_ctx->fbo_origin_upper_left;
+       key->fs.swizzle_output_rgb_to_bgr = sub_ctx->swizzle_output_rgb_to_bgr;
+       key->fs.needs_manual_srgb_encode_bitmask = sub_ctx->needs_manual_srgb_encode_bitmask;
+@@ -12384,6 +12386,8 @@
+     * host that help enable features in the guest. */
+    caps->v2.host_feature_check_version = 23;
+
++   /* Report only driver identity to the Android parent for diagnostics. */
++   fprintf(stderr, "UML-GPU %s / %s\n", (const char *)glGetString(GL_VENDOR), renderer);
+    /* Forward host GL_RENDERER to the guest. */
+    strncpy(caps->v2.renderer, renderer, sizeof(caps->v2.renderer) - 1);
+
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -2179,7 +2179,7 @@
+ {
+    int i;
+
+-   for (i = ctx->num_outputs; i < ctx->cfg->max_draw_buffers; i++) {
++   for (i = ctx->num_outputs; i < ctx->key->fs.active_color_buffers; i++) {
+       emit_buff(glsl_strbufs, "fsout_c%d = fsout_c0;\n", i);
+    }
+ }
+@@ -7323,7 +7323,7 @@
+       else if (ctx->key->fs.cbufs_signed_int_bitmask)
+          type = "ivec4";
+
+-      for (i = 0; i < (uint32_t)ctx->cfg->max_draw_buffers; i++) {
++      for (i = 0; i < (uint32_t)ctx->key->fs.active_color_buffers; i++) {
+          if (ctx->cfg->use_gles) {
+             if (ctx->key->fs.logicop_enabled)
+                emit_hdrf(glsl_strbufs, "%s fsout_tmp_c%d;\n", type, i);
+--- a/src/vrend/vrend_shader.h
++++ b/src/vrend/vrend_shader.h
+@@ -195,6 +195,7 @@
+          uint32_t coord_replace;
+          uint8_t swizzle_output_rgb_to_bgr;
+          uint8_t needs_manual_srgb_encode_bitmask;
++         uint8_t active_color_buffers;
+          uint8_t cbufs_are_a8_bitmask;
+          uint8_t cbufs_signed_int_bitmask;
+          uint8_t cbufs_unsigned_int_bitmask;
+--- a/src/vrend/vrend_winsys.c
++++ b/src/vrend/vrend_winsys.c
+@@ -76,6 +76,11 @@
+       }
+
+       use_context = CONTEXT_EGL;
++#elif defined(__ANDROID__) && defined(HAVE_EPOXY_EGL_H)
++      (void)preferred_fd;
++      egl = virgl_egl_init(EGL_DEFAULT_DISPLAY, true, true);
++      if (!egl) return -1;
++      use_context = CONTEXT_EGL;
+ #else
+       (void)preferred_fd;
+       virgl_error("EGL is not supported on this platform\n");
+@@ -98,6 +103,13 @@
+
+ void vrend_winsys_cleanup(void)
+ {
++#if defined(__ANDROID__) && !defined(ENABLE_GBM) && defined(HAVE_EPOXY_EGL_H)
++   if (use_context == CONTEXT_EGL) {
++      virgl_egl_destroy(egl);
++      egl = NULL;
++      use_context = CONTEXT_NONE;
++   }
++#endif
+ #ifdef ENABLE_GBM
+    if (use_context == CONTEXT_EGL) {
+       virgl_egl_destroy(egl);
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -893,24 +893,8 @@
+    if (ret != sizeof(version_buf))
+       return -1;
+
+-   version = MIN2(version_buf[VCMD_PROTOCOL_VERSION_VERSION],
+-                  VTEST_PROTOCOL_VERSION);
+-
+-   /*
+-    * We've deprecated protocol version 1. All of it's called sites are being
+-    * moved protocol version 2. If the server supports version 2 and the guest
+-    * supports verison 1, fall back to version 0.
+-    */
+-   if (version == 1) {
+-      printf("Older guest Mesa detected, fallbacking to protocol version 0\n");
+-      version = 0;
+-   }
+-
+-   /* Protocol version 2 requires shm support. */
+-   if (!vtest_shm_check()) {
+-      printf("Shared memory not supported, fallbacking to protocol version 0\n");
+-      version = 0;
+-   }
++   /* Independent kernels cannot exchange memfds or SCM_RIGHTS. */
++   version = 0;
+
+    if (renderer.multi_clients && version < 3)
+       return report_failed_call("protocol version too low", -EINVAL);
+--- a/vtest/vtest_server.c
++++ b/vtest/vtest_server.c
+@@ -33,6 +33,7 @@
+ #include <stdlib.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
++#include <sys/prctl.h>
+ #include <netinet/in.h>
+ #include <sys/un.h>
+ #include <fcntl.h>
+@@ -545,10 +546,13 @@
+
+ static pid_t vtest_server_fork(void)
+ {
++   pid_t parent = getpid();
+    pid_t pid = fork();
+
+    if (pid == 0) {
+-      /* child */
++      /* Do not outlive the private Android session listener. */
++      if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
++         _exit(1);
+       vtest_server_set_signal_segv();
+       vtest_server_close_socket();
+       server.main_server = false;
+@@ -764,5 +768,6 @@
+
+    vtest_poll_resource_busy_wait();
+-   if (header[1] <= 0 || header[1] >= ARRAY_SIZE(vtest_commands)) {
++   /* This endpoint accepts only the original stream protocol. */
++   if (header[1] == 0 || header[1] > VCMD_PROTOCOL_VERSION) {
+       return VTEST_CLIENT_ERROR_COMMAND_ID;
+    }

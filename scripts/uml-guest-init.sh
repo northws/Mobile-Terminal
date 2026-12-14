@@ -82,7 +82,7 @@ shutdown_guest() {
 desktop_app() {
     cd /home/desktop || return 1
     runuser -u desktop -- env HOME=/home/desktop XDG_RUNTIME_DIR=/run/desktop DISPLAY="$DISPLAY" \
-        dbus-run-session -- "$@" >/dev/null 2>&1 || echo "Unable to start $1. Check DISPLAY and Xwayland."
+        dbus-run-session -- "$@" >/dev/null 2>&1 || echo "$1 exited with status $?. If no window opened, check DISPLAY and Xwayland."
 }
 
 gles_demo() {
@@ -100,7 +100,7 @@ gles_demo() {
 
 watch_requests() {
     while :; do
-        for action in shutdown start-docker mousepad xeyes chromium electron gles; do
+        for action in shutdown start-docker mousepad xeyes chromium electron gles virgl; do
             [[ -f $control/req-$action ]] && rm "$control/req-$action" || continue
             case "$action" in
                 shutdown) kill -USR1 1; return ;;
@@ -111,6 +111,15 @@ watch_requests() {
                     --no-first-run --ipc-connection-timeout=300 about:blank & ;;
                 electron) desktop_app /opt/electron/electron --ozone-platform=x11 --in-process-gpu --disable-gpu /opt/electron/demo.js & ;;
                 gles) gles_demo & ;;
+                virgl)
+                    (
+                        if timeout 60 uml-gpu --check; then
+                            echo 'VirGL ready. Run uml-gpu PROGRAM to use it.'
+                            desktop_app uml-gpu glxgears -geometry 320x320
+                        else
+                            echo 'VirGL check failed. Use uml-gpu --check for diagnostics.' >&2
+                        fi
+                    ) & ;;
             esac
         done
         sleep 1
@@ -118,6 +127,7 @@ watch_requests() {
 }
 cd /root || exit 1
 mount -t hostfs -o control none "$control" || echo 'Control mount failed. Use exit to shut down.' >&2
+touch "$control/virgl-installed"
 echo 'Mobile Terminal UML Debian. Use exit to power off, mobile-terminal-verify to test networking and Docker.'
 while :; do
     # A shutdown request interrupts wait. If the disk stays busy, resume the

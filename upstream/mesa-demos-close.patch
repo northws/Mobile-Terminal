@@ -1,0 +1,56 @@
+--- a/src/xdemos/glxgears.c
++++ b/src/xdemos/glxgears.c
+@@ -91,4 +91,6 @@
+ #endif
+
++
++static Atom wm_protocols, wm_delete;
+
+ /** Event handler results: */
+@@ -697,4 +699,10 @@
+
+    switch (event->type) {
++   case ClientMessage:
++      if (event->xclient.window == win && event->xclient.format == 32 &&
++          event->xclient.message_type == wm_protocols &&
++          (Atom) event->xclient.data.l[0] == wm_delete)
++         return EXIT;
++      break;
+    case Expose:
+       return DRAW;
+@@ -836,4 +844,7 @@
+
+    make_window(dpy, "glxgears", x, y, winWidth, winHeight, &win, &ctx, &visId);
++   wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
++   wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
++   XSetWMProtocols(dpy, win, &wm_delete, 1);
+    XMapWindow(dpy, win);
+    glXMakeCurrent(dpy, win, ctx);
+--- a/src/egl/eglut/eglut_x11.c
++++ b/src/egl/eglut/eglut_x11.c
+@@ -29,4 +29,6 @@
+
+ #include "eglutint.h"
++
++static Atom wm_protocols, wm_delete;
+
+ void
+@@ -98,4 +100,7 @@
+    }
+
++   wm_protocols = XInternAtom(_eglut->native_dpy, "WM_PROTOCOLS", False);
++   wm_delete = XInternAtom(_eglut->native_dpy, "WM_DELETE_WINDOW", False);
++   XSetWMProtocols(_eglut->native_dpy, xwin, &wm_delete, 1);
+    XMapWindow(_eglut->native_dpy, xwin);
+
+@@ -199,4 +204,10 @@
+
+    switch (event.type) {
++   case ClientMessage:
++      if (event.xclient.window == win->native.u.window && event.xclient.format == 32 &&
++          event.xclient.message_type == wm_protocols &&
++          (Atom) event.xclient.data.l[0] == wm_delete && win->keyboard_cb)
++         win->keyboard_cb(27); /* es2gears uses eglut's normal Escape cleanup. */
++      break;
+    case Expose:
+       redraw = 1;

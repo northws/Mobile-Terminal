@@ -19,11 +19,12 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class UmlSessionTest {
     // Opt in to downloading APT indexes and hello-world. Never use an installed user's disk.
-    @Test fun offlineInstallBootNetworkDockerAndPoweroff() = runBlocking {
+    @Test fun offlineInstallBootAndVerify() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("uml") == "true")
         assertTrue("UML needs ARM64 Android 11+ and a 4 or 16 KiB page size", umlSupported())
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val gpu = InstrumentationRegistry.getArguments().getString("gpu") == "true"
         // ADB reverse terminates on Android loopback, exposed by umnetx over TCP at 10.0.2.3.
         // Scope the opt-in relay to this fresh test disk. Debian HTTPS and APT stay direct.
         val proxy = InstrumentationRegistry.getArguments().getString("dockerRelayPort")?.let {
@@ -54,10 +55,14 @@ class UmlSessionTest {
             runtime.beginSession()
             val process = runtime.spawn()
             try {
+                if (gpu) {
+                    record("virgl")
+                    runtime.startVirgl()
+                }
                 val verified = reader.submit<Boolean> {
                     val sink = DataOutputStream(process.outputStream)
                     var sent = false
-                    var docker = false
+                    var outputChecked = false
                     var passed = false
                     var remounted = false
                     process.inputStream.bufferedReader().useLines { lines ->
@@ -67,7 +72,11 @@ class UmlSessionTest {
                                 record("exchange")
                                 // Separate the marker from the prompt and any partial progress line.
                                 // Echoing the command itself must never look like a completed test.
-                                val command = ("cp /host/Downloads/host /host/guest && ${proxy}mobile-terminal-verify " +
+                                val check = if (gpu) {
+                                    record("guest-shader")
+                                    "EGL_PLATFORM=surfaceless timeout 60 uml-gpu /usr/local/bin/uml-gpu-probe"
+                                } else "${proxy}mobile-terminal-verify"
+                                val command = ("cp /host/Downloads/host /host/guest && $check " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
                                 sink.writeInt(command.size)
                                 sink.write(command)
@@ -77,13 +86,21 @@ class UmlSessionTest {
                                 val name = line.removePrefix("UML-CHECK ")
                                 if (name in stages) record(name)
                             }
-                            if (line.contains("Hello from Docker!")) {
-                                docker = true
+                            if (gpu && (line.startsWith("Guest GPU:") || line.startsWith("Frame ") ||
+                                    line.startsWith("GPU check failed:"))) {
+                                instrumentation.sendStatus(2, Bundle().apply { putString("guestGL", line.take(180)) })
+                            }
+                            if (gpu && line == "UML GPU shader readback passed.") {
+                                outputChecked = true
+                                record("shader-readback")
+                            }
+                            if (!gpu && line.contains("Hello from Docker!")) {
+                                outputChecked = true
                                 record("container-output")
                             }
                             if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
-                                passed = line == "UML-TEST-OK" && docker
+                                passed = line == "UML-TEST-OK" && outputChecked
                                 if (passed) record("shutdown")
                                 runtime.request(UmlAction.SHUTDOWN)
                             }
@@ -96,6 +113,11 @@ class UmlSessionTest {
                 assertTrue(process.waitFor(30, TimeUnit.SECONDS))
                 assertEquals(0, process.exitValue())
                 assertEquals("exchange", File(runtime.home, "guest").readText())
+                if (gpu) {
+                    val driver = runtime.gpuDriver.orEmpty()
+                    instrumentation.sendStatus(2, Bundle().apply { putString("hostGL", driver) })
+                    assertTrue(driver, "Qualcomm" in driver && "Adreno" in driver)
+                }
                 record("verified")
             } finally {
                 if (process.isAlive) {

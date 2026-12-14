@@ -293,6 +293,25 @@ class TerminalService : Service() {
                     graphics.activate()
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
+                if (action == UmlAction.VIRGL) {
+                    for (attempt in 1..200) {
+                        if (uml.booted()) break
+                        if (!uml.running()) return@launch
+                        delay(50)
+                    }
+                    uml.startVirgl()
+                    for (attempt in 1..200) {
+                        if (uml.hasVirglTools()) break
+                        if (!uml.booted()) return@launch
+                        delay(100)
+                    }
+                    if (!uml.hasVirglTools()) {
+                        uml.offerVirglTools()
+                        umlNotice = "VirGL 已启动。旧磁盘请按构建说明安装客体工具。"
+                        return@launch
+                    }
+                    umlNotice = "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"
+                }
                 uml.request(action)
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
                 if (action == UmlAction.GLES) {

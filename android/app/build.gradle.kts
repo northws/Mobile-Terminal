@@ -24,8 +24,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name_beta"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.3.0-beta2"
+        versionCode = 20
+        versionName = "0.3.0-beta3"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
@@ -60,7 +60,7 @@ android {
     androidResources.noCompress += "imgz"
     packaging {
         jniLibs.useLegacyPackaging = true
-        listOf("tawcroot", "uml", "uml16k", "stub", "stub16k", "umnetx", "umlconsole").forEach {
+        listOf("tawcroot", "uml", "uml16k", "stub", "stub16k", "umnetx", "umlconsole", "virgl").forEach {
             jniLibs.keepDebugSymbols.add("**/lib$it.so")
         }
     }

@@ -12,6 +12,10 @@
 | [Debian 镜像源码](https://github.com/debuerreotype/docker-debian-artifacts) | 首次安装所用 Debian 13 ARM64 基础文件 | Debian 各软件包的许可证见 guest 的 `/usr/share/doc` |
 | [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64) | beta 的 UML ARM64 内核，提交 `32e5e10b81d8882bdaf77b71e4106a941840c750`，合并上游 Docker 配置 | GPL-2.0-only，随包记录对应源提交 |
 | [umnetx](https://github.com/AAQWQ11/umnetx) | beta 的 BESS 用户态网络桥，提交 `b8a0db56d827bd21f776cb5ef1835383bfcf1d9b` | GPL-2.0-or-later，本地补丁停用跟踪并将虚拟网关的 X11 连接转至私有 Unix 套接字 |
+| [Mesa Demos 8.5.0](https://deb.debian.org/debian/pool/main/m/mesa-demos/) | 为两个示例增加 X11 窗口关闭事件处理 | MIT，源码归档 SHA-256 见 `revisions.env`，客体随工具附 `mesa-demos-COPYING` |
+| [Mesa 22.3.6](https://deb.debian.org/debian/pool/main/m/mesa/) | 与客体 Mesa 版本匹配的 Xlib GLX 前端和 Gallium virpipe | MIT、SGI Free Software License B 等，随库附 `docs/license.rst`，源码归档 SHA-256 见 `revisions.env` |
+| [virglrenderer 1.3.0](https://deb.debian.org/debian/pool/main/v/virglrenderer/) | UML 客体 GL 指令的 Android 端渲染器 | MIT，源码归档 SHA-256 见 `revisions.env`，随 APK 附 COPYING |
+| [libepoxy 1.5.10](https://deb.debian.org/debian/pool/main/libe/libepoxy/) | 在 Android 上解析 EGL 和 GLES 入口 | MIT，源码归档 SHA-256 见 `revisions.env`，随 APK 附 COPYING |
 | [linux-um-arm64 Debian Docker image](https://github.com/zalexdev/linux-um-arm64/releases/tag/prebuilt-20260816) | 离线 UML 初始磁盘，SHA-256 锁定在 `revisions.env` | Debian 与所含 Docker 软件包依各自上游许可证 |
 | [Electron](https://github.com/electron/electron/releases/tag/v45.7.0) | ARM64 独立示例，发行包 SHA-256 见 `revisions.env` | MIT 及 `/opt/electron` 内第三方许可 |
 
@@ -21,7 +25,10 @@ tawcroot 首次安装下载的 Debian 镜像必须与锁定的 SHA-256 一致。
 
 Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scripts/build-uml` 从固定提交构建 UML 与 umnetx，检查 AArch64 ELF、静态链接及 16 KiB load segment 对齐，并验证 Docker 所需 Kconfig。构建过程保留实际 `.config`、源提交、工具链版本和构建日志。
 
-- `scripts/patch-umnetx.py` 将虚拟网关的 X11 连接转至私有 Xwayland 套接字，关闭跟踪并支持指定日志路径。宿主读到 EOF 后，`poll` 会持续返回可读或 `POLLHUP`，即使 `events` 为 0 也可能唤醒。补丁移除已读到 EOF 或待发队列已满的连接的读轮询，待队列腾出空间后恢复读取，并停止无条件刷新半关闭连接的活动时间。`scripts/test-host` 在已有锁定源码缓存时运行 `scripts/test-umnetx.py`，经 BESS 向模拟显示服务建连，检查数据和 FIN 的交付以及半关闭后的 CPU 时间。
+- `mesa-demos-close.patch` 为单窗口客户端 `glxgears` 和 `es2gears_x11` 注册 X11 `WM_DELETE_WINDOW`，收到请求后分别走原有 EXIT 和 Esc 清理路径。原版退出时可能出现 XPutImage 对已销毁窗口返回 BadDrawable，或 EGL 循环留在后台。补丁只用于启动器的私有示例。回归时通过 TAWC 窗口菜单关闭，检查进程退出码和渲染器子进程。
+- `mesa-virpipe-xlib.patch` 修复 Xlib 前端探测未知核心配置和提交交换缓冲时的两个崩溃。创建核心上下文前查询驱动支持的版本，Xlib 已经 flush 且未传入 pipe context 时跳过重复 flush。`scripts/build-uml-glx` 仅生成客体程序专用的 libGL，交叉编译时使用 Debian 12 可用的 strtol 和 scanf 符号。使用未修改的 `glxinfo -B` 和 `glxgears` 验证。`XLIB_NO_SHM=true` 避免向 Android 传递客体的 SysV 共享内存 ID。
+- `virgl-android.patch` 在无 GBM 的 Android NDK 环境中用 EGL 默认显示和 GLES 上下文，避免依赖系统私有头文件。vtest 固定使用数据流协议，渲染子进程跟随监听进程退出。Adreno 840 拒绝把单输出着色器广播到所有可能的颜色附件，报 `Output fsout_c1 location or component exceeds max allowed`。把当前颜色缓冲数加入着色器缓存键，只为绑定的附件生成广播声明和赋值，保留多目标能力。回归用 `scripts/uml-gpu-probe.c` 在两帧之间改变 uniform 并实际读取三角形和背景色。`uml-gpu-debs.sha256` 锁定 Debian Bookworm 的 socat、libwrap0、libgles2 和 Mesa 工具，包内许可证见 `/usr/share/doc`。
+- `scripts/patch-umnetx.py` 将虚拟网关的 X11 和 VirGL 连接分别转至私有 Xwayland 和渲染器套接字，关闭跟踪并支持指定日志路径。宿主读到 EOF 后，`poll` 会持续返回可读或 `POLLHUP`，即使 `events` 为 0 也可能唤醒。补丁移除已读到 EOF 或待发队列已满的连接的读轮询，待队列腾出空间后恢复读取，并停止无条件刷新半关闭连接的活动时间。`scripts/test-host` 在已有锁定源码缓存时运行 `scripts/test-umnetx.py`，经 BESS 向模拟显示服务建连，检查数据和 FIN 的交付以及半关闭后的 CPU 时间。
 - `uml-arm64-user-pc.patch` 让 `KSTK_EIP` 读取客体用户寄存器中的 PC。原路径取自 UML 内核线程切换缓冲区的 x30，导致 `SIGSYS` 的 `si_call_addr` 与用户信号帧里的 PC 不一致。补丁保持 Chromium 沙箱开启。使用 `aarch64-linux-gnu-gcc -static -O2 scripts/test-uml-sigsys.c -o test-pc` 生成回归程序，放入客体交换目录并在客体内执行。它只在自身进程中拦截一次 `getppid`，预期输出 `SIGSYS user PC matches` 并返回 0。
 - `tawc-debian-sudo.patch` 让 Debian 自带的 `/usr/bin/sudo` 在 tawcroot 中获得虚拟 root。执行时核对 ELF 的实际位置和 setuid 位，初始化辅助向量沿用虚拟用户 ID 并启用 glibc 的安全执行环境。Android 进程权限仍由应用 UID 决定。验证覆盖 `id -un`、`sudo -n id -u`、APT 和会话返回后的身份。
 - `tawc-tabs.patch` 在锁定版合成器上添加按主窗口关闭的 JNI 入口，并将 Warp 独立主目录纳入桌面应用扫描。通过原生 ARM64 编译、两种协议的窗口启动以及取消关闭场景验收。

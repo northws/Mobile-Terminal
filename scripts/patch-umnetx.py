@@ -26,11 +26,13 @@ replacements = (
     ),
     (
         '        c.fd = socket(AF_INET, SOCK_STREAM, 0);',
-        """        // Only the virtual gateway display is special. Never bind an Android TCP port.
+        """        // Route only these virtual gateway ports to private Unix sockets.
         const bool x11 = dst_ip == g_gw_ip && dport == 6000;
+        const bool virgl = dst_ip == g_gw_ip && dport == 4050;
+        const bool local = x11 || virgl;
         struct sockaddr_un display = {};
-        if (x11) {
-            const char *path = getenv("UMNETX_X11_PATH");
+        if (local) {
+            const char *path = getenv(virgl ? "UMNETX_VIRGL_PATH" : "UMNETX_X11_PATH");
             if (!path || !*path || strlen(path) >= sizeof(display.sun_path)) {
                 tcp_reset(src_mac, dst_ip, src_ip, dport, sport, 0, seq + 1, true);
                 return;
@@ -38,11 +40,11 @@ replacements = (
             display.sun_family = AF_UNIX;
             memcpy(display.sun_path, path, strlen(path) + 1);
         }
-        c.fd = socket(x11 ? AF_UNIX : AF_INET, SOCK_STREAM, 0);""",
+        c.fd = socket(local ? AF_UNIX : AF_INET, SOCK_STREAM, 0);""",
     ),
     (
         '        int r = connect(c.fd, (struct sockaddr *)&sa, sizeof(sa));',
-        """        int r = x11 ? connect(c.fd, (struct sockaddr *)&display, sizeof(display))
+        """        int r = local ? connect(c.fd, (struct sockaddr *)&display, sizeof(display))
                     : connect(c.fd, (struct sockaddr *)&sa, sizeof(sa));""",
     ),
     (

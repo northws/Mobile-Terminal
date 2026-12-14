@@ -80,7 +80,11 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                 Section.Appearance -> AppearanceControls(appearance, change)
                                 Section.Gpu -> {
                                     if (service.backendChoice == LinuxBackendChoice.UML) {
-                                        Text("UML 图形应用通过 Xwayland 显示。首页的 Adreno GLES 独立示例可检测 Android 端渲染和像素回读。")
+                                        Text("VirGL 加速（实验性）", style = MaterialTheme.typography.titleMedium)
+                                        Text("在程序坞点击「VirGL 加速」，为当前 UML 会话启动 Android 渲染器。仅运行可信程序。关机后服务自动退出。")
+                                        Text("在终端用 uml-gpu --check 检测 Adreno，用 uml-gpu glxgears 或 uml-gpu 程序名 启动应用。Chromium 和 Electron 默认使用软件合成。")
+                                        service.uml.gpuDriver?.let { Text("宿主驱动  $it") }
+                                        Text("旧版磁盘可在启用 VirGL 后按构建说明离线安装工具。独立 Adreno GLES 示例只检测 Android 绘制。")
                                     } else {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             FilterChip(gpu.automatic, { graphics.setAutomaticGraphics(true) }, { Text("自动检测") })

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression for umnetx idle CPU after Xwayland closes its half of a stream."""
+"""Regression for umnetx idle CPU after Xwayland or VirGL closes a stream."""
 import os
 from pathlib import Path
 import shutil
@@ -11,12 +11,12 @@ import tempfile
 import time
 
 
-def guest_packet(flags, acknowledgement=0):
-    # The BESS socket carries Ethernet packets. Only the private X11 route is used.
+def guest_packet(port, flags, acknowledgement=0):
+    # The BESS socket carries Ethernet packets. Both display services use private gateway routes.
     ethernet = bytes.fromhex('020000000002 020000000001 0800')
     ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40, 1, 0, 64, 6, 0,
                      socket.inet_aton('10.0.2.15'), socket.inet_aton('10.0.2.2'))
-    tcp = struct.pack('!HHIIBBHHH', 32000, 6000, 1 if flags == 2 else 2,
+    tcp = struct.pack('!HHIIBBHHH', 32000, port, 1 if flags == 2 else 2,
                       acknowledgement, 0x50, flags, 65535, 0, 0)
     return ethernet + ip + tcp
 
@@ -26,7 +26,7 @@ def cpu_seconds(process):
     return (int(fields[13]) + int(fields[14])) / os.sysconf('SC_CLK_TCK')
 
 
-def exercise(process, listener, path):
+def exercise(process, listener, path, port):
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as guest:
         guest.settimeout(3)
         for _ in range(100):
@@ -39,13 +39,13 @@ def exercise(process, listener, path):
                 time.sleep(0.02)
         else:
             raise TimeoutError('BESS listener missing')
-        guest.sendall(guest_packet(2))
+        guest.sendall(guest_packet(port, 2))
         peer, _ = listener.accept()
         with peer:
             synack = guest.recv(2048)
             assert synack[47] & 0x12 == 0x12
             ack = (struct.unpack_from('!I', synack, 38)[0] + 1) & 0xffffffff
-            guest.sendall(guest_packet(16, ack))
+            guest.sendall(guest_packet(port, 16, ack))
             peer.sendall(b'hello')
             peer.shutdown(socket.SHUT_WR)
             data = bytearray()
@@ -62,24 +62,26 @@ def exercise(process, listener, path):
             time.sleep(0.8)
             elapsed = cpu_seconds(process) - before
             assert process.poll() is None and elapsed < 0.2, f'busy after EOF: {elapsed:.2f}s CPU'
-            print(f'umnetx delivered data and FIN, idle CPU {elapsed:.2f}s in 0.8s')
+            print(f'umnetx port {port} delivered data and FIN, idle CPU {elapsed:.2f}s in 0.8s')
 
 
-with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
-    path = str(Path(tmp) / 'bess')
-    display = str(Path(tmp) / 'X0')
-    listener.bind(display)
-    listener.settimeout(3)
-    listener.listen(1)
+with tempfile.TemporaryDirectory() as tmp:
     binary = Path(tmp) / 'umnetx'
     source = Path(tmp) / 'umnetx.cpp'
     shutil.copyfile(sys.argv[1], source)
     patch = Path(__file__).with_name('patch-umnetx.py')
     subprocess.run([sys.executable, patch, source], check=True)
     subprocess.run(['g++', '-std=c++17', '-O2', source, '-o', binary], check=True)
-    env = {**os.environ, 'UMNETX_X11_PATH': display, 'UMNETX_LOG_PATH': os.devnull}
-    with subprocess.Popen([binary, '--listen', path], cwd=tmp, env=env) as helper:
-        try:
-            exercise(helper, listener, path)
-        finally:
-            helper.terminate()
+    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH')]:
+        path = str(Path(tmp) / f'bess{port}')
+        display = str(Path(tmp) / f'socket{port}')
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(display)
+            listener.settimeout(3)
+            listener.listen(1)
+            env = {**os.environ, route: display, 'UMNETX_LOG_PATH': os.devnull}
+            with subprocess.Popen([binary, '--listen', path], cwd=tmp, env=env) as helper:
+                try:
+                    exercise(helper, listener, path, port)
+                finally:
+                    helper.terminate()

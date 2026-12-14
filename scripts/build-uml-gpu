@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# NDK renderer and Bookworm guest utilities, built without a host DRM node.
+source "$(dirname "$0")/common"
+ndk=${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}
+bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+assets="$artifacts/android-assets/generated/uml"
+libs="$artifacts/android-libs/arm64-v8a"
+output="$artifacts/uml"
+mkdir -p "$output" "$libs" "$assets" "$cache/virgl"
+work=$(mktemp -d "$artifacts/virgl.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+fetch() {
+    local file="$cache/virgl/${1##*/}"
+    if [[ ! -f $file ]]; then
+        curl -fsSL --retry 3 "https://deb.debian.org/debian/pool/main/$1" -o "$file.part"
+        echo "$2  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+    echo "$2  $file" | sha256sum -c -
+    ln -s "$file" "${1##*/}"
+}
+fetch "libe/libepoxy/libepoxy_$UML_EPOXY_VERSION.orig.tar.gz" "$UML_EPOXY_SHA256"
+fetch "v/virglrenderer/virglrenderer_$UML_VIRGL_VERSION.orig.tar.bz2" "$UML_VIRGL_SHA256"
+tar xf "libepoxy_$UML_EPOXY_VERSION.orig.tar.gz"
+tar xf "virglrenderer_$UML_VIRGL_VERSION.orig.tar.bz2"
+virgl="virglrenderer-$UML_VIRGL_VERSION"
+epoxy="libepoxy-$UML_EPOXY_VERSION"
+patch --batch -d "$virgl" -p1 <"$root/upstream/virgl-android.patch"
+cat >ndk.ini <<INI
+[binaries]
+c = '$bin/aarch64-linux-android$UML_NDK_API-clang'
+cpp = '$bin/aarch64-linux-android$UML_NDK_API-clang++'
+ar = '$bin/llvm-ar'
+strip = '$bin/llvm-strip'
+pkg-config = '/usr/bin/pkg-config'
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'armv8-a'
+endian = 'little'
+[properties]
+needs_exe_wrapper = true
+pkg_config_libdir = '$work/local/lib/pkgconfig'
+[built-in options]
+c_link_args = ['-Wl,-z,max-page-size=16384', '-ldl', '-lm']
+INI
+opts=(--cross-file "$work/ndk.ini" --prefix="$work/local" --libdir=lib --buildtype=release
+      -Ddefault_library=static --wrap-mode=nodownload)
+meson setup eb "$epoxy" "${opts[@]}" -Dglx=no -Dx11=false -Degl=yes -Dtests=false
+ninja -C eb install
+meson setup vb "$virgl" "${opts[@]}" -Dplatforms=egl
+ninja -C vb vtest/virgl_test_server
+"$bin/llvm-strip" -o "$output/virgl-bionic" vb/vtest/virgl_test_server
+for name in "$epoxy" "$virgl"; do install -m644 "$name/COPYING" "$assets/$name-COPYING"; done
+install -m755 "$output/virgl-bionic" "$libs/libvirgl.so"
+mkdir guest
+fetch "m/mesa/mesa_$UML_MESA_VERSION.orig.tar.gz" "$UML_MESA_SHA256"
+tar xf "mesa_$UML_MESA_VERSION.orig.tar.gz"
+patch --batch -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-virpipe-xlib.patch"
+bash "$root/scripts/build-uml-glx" "mesa-$UML_MESA_VERSION"
+# Debian's gears clients do not handle WM_DELETE_WINDOW. Build private
+# versions so the compositor can request a clean exit from either demo.
+fetch "m/mesa-demos/mesa-demos_$UML_MESA_DEMOS_VERSION.orig.tar.gz" "$UML_MESA_DEMOS_SHA256"
+tar xf "mesa-demos_$UML_MESA_DEMOS_VERSION.orig.tar.gz"
+demos="mesa-demos-$UML_MESA_DEMOS_VERSION"
+patch --batch --fuzz=0 -d "$demos" -p1 <"$root/upstream/mesa-demos-close.patch"
+src="$demos/src"
+eglut="$src/egl/eglut"
+cc=(aarch64-linux-gnu-gcc -O2 -D_GNU_SOURCE= -include "$work/bookworm.h")
+"${cc[@]}" "$src/xdemos/glxgears.c" -lGL -lX11 -lm -o guest/glxgears
+"${cc[@]}" -I"$eglut" "$src/egl/opengles2/es2gears.c" "$eglut"/{eglut,eglut_x11}.c \
+    -lEGL -lGLESv2 -lX11 -lm -o guest/es2gears_x11
+for file in "$src/xdemos/glxgears.c" "$src/egl/opengles2/es2gears.c" "$eglut/eglut_x11.c"; do
+    sed -n '1,/^ \*\//p' "$file" >>guest/mesa-demos-COPYING
+done
+while read -r sha path; do
+    fetch "$path" "$sha"
+    cp "${path##*/}" guest/
+done <"$root/upstream/uml-gpu-debs.sha256"
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$root/scripts/uml-gpu-probe.c" -lEGL -lGLESv2 -o guest/uml-gpu-probe
+install -m755 "$root/scripts/uml-gpu" guest/uml-gpu
+cat >guest/install.sh <<'INSTALL'
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+dpkg -i ./*.deb
+install -d /usr/local/lib/uml-gpu/bin
+install -m644 libGL.so.1 Mesa-license.rst mesa-demos-COPYING /usr/local/lib/uml-gpu/
+install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
+install -m755 uml-gpu uml-gpu-probe /usr/local/bin/
+INSTALL
+tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$assets/virgl-guest.tar" -C guest .

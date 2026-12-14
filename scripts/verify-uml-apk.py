@@ -26,10 +26,11 @@ with ZipFile(apk) as package:
     expected = package.read(assets + 'rootfs.sha256').decode().split()[0]
     if sha256(package.open(image)) != expected:
         raise SystemExit('UML disk checksum mismatch in APK')
-    for name in ('uml', 'uml16k', 'stub', 'stub16k', 'umlconsole', 'umnetx'):
+    for name in ('uml', 'uml16k', 'stub', 'stub16k', 'umlconsole', 'umnetx', 'virgl'):
         path = f'arm64-v8a/lib{name}.so'
         if sha256(package.open('lib/' + path)) != sha256((libs / path).open('rb')):
             raise SystemExit(f'Packaged program differs from the checked ELF: {path}')
     for name in ('tawcroot', 'compositor', 'xwayland'):
         package.getinfo(f'lib/arm64-v8a/lib{name}.so')
-    print(f'Verified 6 UML executables and {image.file_size} disk bytes ({expected})')
+    package.getinfo(assets + 'virgl-guest.tar')
+    print(f'Verified 7 UML executables and {image.file_size} disk bytes ({expected})')

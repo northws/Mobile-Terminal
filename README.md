@@ -10,7 +10,9 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认使用 2 GiB 内存、16 GiB 稀疏磁盘。支持 1、2、4 GiB 内存预设，关机后可调。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、xeyes、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta2 真机结果**　荣耀 MagicPad3 Pro 13.3（Android 17，4 KiB 页）已启动 UML，验证了 Debian 联网、Docker 容器、Chromium 网页导航、Electron 输入和 Adreno 840 独立 GLES 示例。Chromium 与 Electron 使用软件合成。测试网络直连 Docker Hub 超时，拉取时使用了临时 ADB 转发，重启后可离线运行缓存的 `hello-world`。16 KiB 页设备尚待实测。
+**0.3.0-beta3 增加实验性 VirGL 加速。** 选择 UML 后点击程序坞的「VirGL 加速」。新装磁盘会先检测 Adreno，再运行齿轮示例。终端可用 `uml-gpu --check`、`uml-gpu glxinfo -B`、`uml-gpu es2gears_x11`，也可以将 `uml-gpu` 放在其他系统 Mesa 应用命令前。请仅在可信的客体环境启用。参阅[跨内核图形路径与旧磁盘离线安装说明](docs/uml-runtime.md#旧磁盘安装)。
+
+**0.3.0-beta3 真机结果**　独立预览包在荣耀 MagicPad3 Pro 13.3（Android 17，4 KiB 页）上通过客体 EGL 双帧读回，Debian 原版 `es2tri` 和 `glxheads` 均报告 `virgl (Adreno (TM) 840)`。实测桌面 OpenGL 2.1 和 OpenGL ES 3.2，窗口显示依赖像素回读和 X11 传输。Chromium 网页导航和 Electron 输入通过，两者仍使用软件合成。Docker 通过临时 ADB 转发拉取并运行 `hello-world`，设备直连 Docker Hub 超时。16 KiB 页设备尚待实测。
 
 当前版本和验证边界见 [UML 实现](docs/uml-runtime.md) 和 [测试记录](docs/verification.md)。下方正式版下载链接指向稳定版，不包含本分支的 UML 功能。
 
@@ -57,9 +59,10 @@ sudo apt-get install git curl unzip file make build-essential pkg-config python3
     openjdk-21-jdk-headless g++-aarch64-linux-gnu libc6-dev-arm64-cross \
     libfontconfig-dev libfontconfig-dev:arm64 libssl-dev libssl-dev:arm64 \
     meson ninja-build autoconf automake libtool libtool-bin bison flex gperf \
-    gettext libexpat1-dev libxml2-dev xsltproc xz-utils \
+    gettext libexpat1-dev libxml2-dev xsltproc xz-utils patch python3-mako \
+    libxext-dev:arm64 libxcb-randr0-dev:arm64 libdrm-dev:arm64 libexpat1-dev:arm64 zlib1g-dev:arm64 \
     patchelf libvulkan-dev libwayland-dev libwayland-bin wayland-protocols \
-    libx11-xcb-dev libegl-dev:arm64 libgles-dev:arm64 libwayland-dev:arm64 libx11-dev:arm64
+    libx11-xcb-dev libgl-dev:arm64 libegl-dev:arm64 libgles-dev:arm64 libwayland-dev:arm64 libx11-dev:arm64
 ```
 
 通过 rustup 安装 Rust 1.94.0 及 `aarch64-unknown-linux-gnu`、`aarch64-linux-android` 目标。通过 Android SDK Manager 安装 `platforms;android-36`、`build-tools;36.0.0`、`ndk;27.2.12479018` 和 `platform-tools`。将 `ANDROID_SDK_ROOT` 指向 SDK。TAWC 的构建包装器使用 Gradle 8.12，已有同版本 Gradle 时可设置 `WARP_GRADLE` 为其绝对路径。
@@ -72,11 +75,14 @@ bash scripts/build-debug
 bash scripts/test-host
 bash scripts/test-device
 bash scripts/test-device --uml
+bash scripts/test-device --uml --gpu
 ```
 
 APK 和 SHA-256 默认位于 `build/mobile-terminal-arm64-debug.apk` 和 `build/mobile-terminal-arm64-debug.apk.sha256`。只运行 Rust 和真实 Bash 主机测试时使用 `bash scripts/test-host --backend-only`。`--uml` 在专用目录内初始化临时磁盘并联网验证 APT、Docker 和关机。设备测试需要授权的 USB 或无线 ADB 设备。多台设备同时连接时可使用 `ANDROID_SERIAL` 指定目标。
 
 `bash scripts/test-device --uml` 默认直连 Docker Hub。若设备无法访问 Docker Hub 而构建机可以，使用 `bash scripts/test-device --uml --docker-via-adb` 单独验证拉取和运行。该选项仅给本次仪器测试的临时磁盘提供 Docker Hub HTTPS 转发，保留 TLS 校验，结束后移除端口映射。测试输出包含 `umlStage`，最终应出现 `umlStage=verified` 和 `OK (1 test)`。图形操作需另外在真机上验证。
+
+`--uml --gpu` 使用另一块临时盘，离线检查 Adreno 与客体着色器读回，和 Docker 测试分开执行。`scripts/build-uml-gpu` 和 `scripts/build-uml-glx` 构建 Android 渲染器和客体 Xlib 版 libGL，校验四个源码归档及五个 Debian 包。Mesa 默认使用 8 个编译任务，可用 `WARP_JOBS` 调整。
 
 工程需要联网获取锁定的上游提交、Gradle 依赖和 Cargo 依赖。上游缓存默认在 `.upstream/`，通过 `WARP_UPSTREAM_DIR` 可指定 Linux 文件系统上的专用缓存。构建产物目录可通过 `WARP_BUILD_DIR` 指定。
 

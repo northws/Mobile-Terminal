@@ -1,5 +1,35 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta3 · UML 客体 VirGL，2026-12-15
+
+设备为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。原 `dev.warpterminal.mobile.beta` 正在运行 UML，保留其进程和磁盘。本次通过 USB ADB 安装并测试 `dev.warpterminal.mobile.beta.preview`（版本 20），使用独立应用目录。普通 `beta` 包完成构建和包内校验，未覆盖安装。未发布 Release。
+
+### 修复与对照
+
+- 先在 WSL2 运行 ARM64 Debian 客户端，用 Xvfb 和临时 ADB 数据流连接平板 GPU。原版 `glxinfo` 能显示 `virgl (Adreno (TM) 840)`，实际着色器链接却报 `Output fsout_c1 location or component exceeds max allowed`。在真机 UML 也复现了读回失败。按实际颜色附件数生成片元广播输出后，原程序成功读回两帧。最终 APK 的 GPU 流量全部在平板本地传输。
+- Android 实际窗口中，`es2_info` 和 `es2gears_x11` 可直接使用 Debian 的 EGL/GLES，系统 GLX 加载器因 TAWC 不提供 GLX visual 而失败。编译了独立 Mesa 22.3.6 Xlib 前端，修复核心上下文探测和 Xlib 交换缓冲时的两个崩溃。在相同 Xwayland 会话，软件对照组报告 `softpipe`，通过启动器则报告 `virgl (Adreno (TM) 840)`。
+- Xwayland 声明支持 MIT-SHM，但跨内核使用时连接断开。VirGL 在 `XLIB_NO_SHM=true` 下持续运行，320×320 的 `glxgears` 共记录 9 组约 5 秒的输出，范围 10.667 至 11.880 FPS。此数据来自适配阶段的测试窗口，包含像素回读和 X11 传输成本。未用作 GPU 原生性能基准。
+- 在修复窗口关闭前，用新建的预览测试盘演练手动升级。复制当时的随包 `virgl-guest.tar` 到私有控制目录，客体校验摘要并安装。`uml-gpu --check`、`glxinfo -B` 和 `es2_info` 通过。该盘已有早期 VirGL 工具，未对用户的原 Beta2 盘执行升级。
+- Debian 自带的 `glxgears` 和 `es2gears_x11` 没有注册 `WM_DELETE_WINDOW`。用 TAWC 窗口菜单关闭时，前者对已销毁的窗口调用 `X_PutImage`，报 `BadDrawable` 并退出 1。后者在窗口消失后继续运行到测试超时。为启动器单独编译了带关闭事件处理的两个示例，保留 Debian 程序。修补后复测两个程序均退出 0。控制台对异常退出显示退出码。
+
+### 最终包真机结果
+
+- 通过 USB ADB 复核已安装预览版 `base.apk` 的 SHA-256 与构建产物相同。预览版与标准版的镜像、校验文件和客体工具包逐项比对 SHA-256 一致。两个 `UmlSessionTest` 分别使用全新临时盘。运行参数与 `scripts/test-device` 对应选项相同，安装和仪器测试分步执行。
+- `--uml --gpu` 耗时 71.434 秒，`OK (1 test)`。客体 `virgl (Adreno (TM) 840) / OpenGL ES 3.2 Mesa 22.3.6`，宿主 `Qualcomm / Adreno (TM) 840`。两帧三角形像素分别为 `(255,0,0)` 和 `(0,255,0)`，背景均为 `(0,0,255)`。通过文件回读、根盘只读重挂载和内核退出码 0 检查。此项离线运行，没有使用 ADB 数据转发。
+- `--uml --docker-via-adb` 耗时 114.721 秒，`OK (1 test)`。文件、DNS、Debian HTTPS、APT、容器服务、拉取、运行、`Hello from Docker!`、正常关机和宿主文件回读均通过。Docker Hub 使用临时 ADB 转发，TLS 由客体校验。撤掉转发后从持久盘直连仓库和认证站点，均在 9 秒后超时。**本次未通过设备直连 Docker Hub 验收**。转发只用于临时盘，持久盘没有预拉取镜像。
+- 用预览包初始化独立 16 GiB 持久盘，程序坞点「VirGL 加速」后自动检测并显示彩色齿轮。设置页报告 `Qualcomm / Adreno (TM) 840`。关闭后在控制台重新运行两种齿轮程序，`glxgears` 的四组采样为 10.481 至 16.085 FPS，`es2gears_x11` 为 10.344 至 13.831 FPS，每组约 5 秒。两者均从窗口菜单关闭，退出码 0，独立渲染子进程退出。
+- 通过 `uml-gpu /usr/bin/es2tri -info` 和 `uml-gpu /usr/bin/glxheads` 运行 Debian 原版二进制。两者都报告 `virgl (Adreno (TM) 840)`，分别为 OpenGL ES 3.2 和桌面 OpenGL 2.1。方向键可旋转彩色三角形，GLX 绿色三角形持续旋转。两者按 Esc 退出，退出码 0。在缩放后的截图中取相同的 980×650 区域，任一 RGB 通道变化超过 25 的像素分别有 48,269 和 150,349 个。
+- `vec0` 在密集传输期间出现一次 `Budget exhausted after napi rescheduled` 内核警告。完成图形和网络测试后核对 `ip -s link show vec0`，收发两侧错误数与丢包数均为 0。仍需评估高负载时的调度和传输开销。
+- 同一会话从程序坞运行 Electron 45.7.0 和 Chromium 156.0.8078.149。输入英文和数字，再打开 `https://deb.debian.org/debian/`，点击 `dists/` 后地址、标题和内容均更新。关闭 Chromium 后切回 Electron，输入仍保留。两个窗口正常关闭。二者仍使用软件合成。独立「Adreno GLES」示例的 GL 三色与 Android 表面回读同时通过。
+- 关闭图形窗口后预览版的服务仍在前台。执行 `exit` 后 UML 内核、VirGL 监听器、子进程及私有套接字均已退出或移除。重新启动同一持久盘时 Docker 和 VirGL 默认关闭，`uml-gpu --check` 提示先启用。启用后在相同 X11 显示和 Xlib 版 libGL 上对照，`GALLIUM_DRIVER=softpipe` 报告 `softpipe`，`uml-gpu glxinfo -B` 报告 `virgl (Adreno (TM) 840)`。再次正常关机后仅保留预览版新盘，实占约 1.9 GiB。原 Beta2 的 UML 进程仍在运行。ADB 正向与反向转发列表均为空。
+
+### 构建与边界
+
+- WSL2 x86_64 分阶段构建，复用 0.2.15 原生依赖、前一版两个 UML 内核和 Debian 基础模板。用 NDK r29 编译 libepoxy 与 virglrenderer，重编 umnetx 和控制台。交叉编译 Linux ARM64 的 Mesa Xlib、窗口示例与 EGL 探针。客体 `dpkg --audit`、动态链接依赖和 `e2fsck -fn` 检查通过。压缩磁盘 814,597,638 字节，SHA-256 为 `927bdbe68d2d4352b789638d782b6f30471c6fa723af29a9eff4b824e2b7ae48`。
+- 两个调试 APK 均通过 Gradle clean 构建、v2 签名、七个 UML 可执行程序及随包工具校验。标准包 875,001,993 字节，SHA-256 为 `8866e9da3e0d057e6160ccefb4ede01a39561bb8340d20a8a8db81490c179ed5`。独立预览包 875,002,009 字节，SHA-256 为 `ebe6c4e95f63888f4305dd0e0929866b6fe7d2a89b26b9efa1370b8bc8676712`。
+- `scripts/test-host` 通过 18 个 JVM、2 个 Rust 测试及两种 PTY 回归。另通过 8 项脚本语法和 7 项命令行边界检查。私有 X11 和 VirGL 两条 BESS 路由都交付了数据与 FIN，半关闭后 0.8 秒窗口的 CPU 时间均为 0.00 秒。
+- GPU 真机验证限于本机 Mesa GLX、EGL 和 GLES。本轮未使用 Android 模拟器。没有向客体直接暴露高通 KGSL 或 Vulkan，未覆盖 16 KiB 页设备、其他 GPU、复杂多目标渲染、Chromium/Electron GPU 合成或完整 tawcroot 回归。独立 Android GLES 示例与客体程序的结果分开记录。
+
 ## 0.3.0-beta2 · 荣耀 MagicPad3 Pro 13.3，2026-12-15
 
 本轮通过 USB ADB 在 YLP-W00（SM8850P、ARM64、Android 17 / API 37、4 KiB 页、SELinux Enforcing、PC 模式）安装 `dev.warpterminal.mobile.beta`，从版本 18 覆盖安装到 19。测试使用独立的 beta 数据目录，保留原有正式版和预览版数据。没有发布 Release。

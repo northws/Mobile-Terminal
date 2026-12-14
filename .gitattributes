@@ -5,3 +5,4 @@ scripts/* text eol=lf
 graphics/warp-x11-egl text eol=lf
 upstream/revisions.env text eol=lf
 upstream/uml-debs.sha256 text eol=lf
+upstream/uml-gpu-debs.sha256 text eol=lf

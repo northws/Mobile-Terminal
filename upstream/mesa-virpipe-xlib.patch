@@ -1,0 +1,30 @@
+--- a/src/gallium/drivers/virgl/virgl_screen.c
++++ b/src/gallium/drivers/virgl/virgl_screen.c
+@@ -900,7 +900,9 @@
+    struct virgl_context *vctx = virgl_context(ctx);
+
+    if (vws->flush_frontbuffer) {
+-      virgl_flush_eq(vctx, vctx, NULL);
++      /* Xlib swaps have already flushed the context and pass NULL. */
++      if (ctx)
++         virgl_flush_eq(vctx, vctx, NULL);
+       vws->flush_frontbuffer(vws, vres->hw_res, level, layer, winsys_drawable_handle,
+                              sub_box);
+    }
+--- a/src/gallium/frontends/glx/xlib/xm_api.c
++++ b/src/gallium/frontends/glx/xlib/xm_api.c
+@@ -1004,6 +1004,14 @@
+       goto no_st;
+    }
+
++   /* Avoid constructing a core context when the screen reports none. */
++   if (attribs.profile == ST_PROFILE_OPENGL_CORE) {
++      int core, compat, es1, es2;
++      st_api_query_versions(xmdpy->smapi, &attribs.options, &core, &compat, &es1, &es2);
++      if (core < (int)(major * 10 + minor))
++         goto no_st;
++   }
++
+    c->st = st_api_create_context(xmdpy->smapi, &attribs,
+          &ctx_err, (share_list) ? share_list->st : NULL);
+    if (c->st == NULL)

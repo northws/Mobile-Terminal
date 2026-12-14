@@ -4,7 +4,7 @@
 
 [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64/tree/32e5e10b81d8882bdaf77b71e4106a941840c750/tools/um-arm64) 把 Linux 的 UML 架构移植到 AArch64。以 `ARCH=um SUBARCH=arm64 LLVM=1` 构建，得到 Android 应用 UID 可以执行的 Bionic ELF。Android 继续调度宿主进程，UML 用宿主文件和 `mmap` 提供客体内存，用 SKAS 和 `stub_exe` 管理客体用户地址空间。ARM64 用户程序直接执行指令，系统调用经 seccomp 或 ptrace 交给 UML 内核处理。`seccomp=auto` 在启动时探测可用路径。ARM64 用户 PC 补丁让客体对应用报告的 `SIGSYS.si_call_addr` 与信号帧一致，详见[上游补丁说明](../upstream/README.md)。客体有自己的调度、系统调用实现、PID 1、VFS、网络栈、命名空间和 cgroup。Android 无需 root、KVM 或加载内核模块。
 
-Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so` 和 `libumlconsole.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件是独立的静态可执行程序。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均使用单核配置。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
+Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so`、`libumlconsole.so` 和 `libvirgl.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件均为独立可执行程序。内核、stub、umnetx 和控制台静态链接，VirGL 程序使用 Android 系统动态链接器。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均使用单核配置。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
 
 `ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。镜像不运行 udev，PID 1 在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。控制台默认是客体 root。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
 
@@ -49,6 +49,58 @@ docker run --rm hello-world
 两个内核无法直接共享 Wayland 套接字或 GPU 文件描述符。图形入口准备原有 TAWC 合成器，客体以普通用户 `desktop` 运行 X11 客户端。`DISPLAY=10.0.2.2:0` 经 `scripts/patch-umnetx.py` 的固定目标规则转到应用私有 Xwayland `share/xtmp/.X11-unix/X0`，不会在宿主监听 TCP 6000。TAWC 的原生窗口回调建立标签并负责输入、表面重绑及窗口关闭。Chromium 和 Electron 使用 `--in-process-gpu --disable-gpu` 进行软件合成，保留渲染进程沙箱。Chromium 使用 `--ipc-connection-timeout=300`，给慢速启动的子进程留出连接时间。应用不把 UML PID 当成 Android PID 保存快捷方式。
 
 「Adreno GLES」是一个独立示例。客体收到请求后发起固定三色画面绘制，Android `GLSurfaceView` 创建 EGL 上下文并执行 GLES 2 绘制。只有厂商和渲染器包含 Qualcomm 和 Adreno、三色 `glReadPixels` 与 Android `PixelCopy` 均正确，界面才显示通过。关闭示例会将结果返回控制台。该路径只验证一次跨内核请求和宿主绘制，没有为任意客体 OpenGL 应用提供 GPU 驱动。
+
+## VirGL 客体图形加速（实验性）
+
+在程序坞点击「VirGL 加速」，Android 为本次 UML 会话启动 Xwayland 和独立的 `libvirgl.so`。新装磁盘会运行检测，通过后以 `desktop` 身份打开 `glxgears`。在「设置 → 硬件加速」可以查看宿主驱动。关机后需要再次点击。只有明确使用 `uml-gpu` 的进程和它的子进程选择 VirGL，普通启动的图形应用保持原配置。
+
+```sh
+uml-gpu --check
+uml-gpu glxinfo -B
+uml-gpu es2_info
+uml-gpu glxgears
+uml-gpu es2gears_x11
+```
+
+可把最后两行的程序名替换为其他使用系统 Mesa 的 GLX 或 EGL/GLES 应用，参数原样传给程序。测试非交互式命令时也可使用 `EGL_PLATFORM=surfaceless uml-gpu /usr/local/bin/uml-gpu-probe`。程序自带的 ANGLE、SwiftShader 或 Vulkan 实现不一定经过 Mesa。Chromium 和 Electron 的默认入口仍保留软件合成。
+
+### 跨内核调用路径
+
+1. `uml-gpu` 用 `LIBGL_ALWAYS_SOFTWARE=1` 选择 Mesa 的 swrast 装载路径，再用 `GALLIUM_DRIVER=virpipe` 选择远程 Gallium 驱动。单看第一个变量不能确定实际渲染设备。Mesa 22.3.6 将 GPU 命令写入客体的 `/tmp/.virgl_test`。套接字由 `desktop` 持有，权限 0600。
+2. 客体 `socat` 将字节流送到 `10.0.2.2:4050`，umnetx 只在这个虚拟地址和端口上路由到应用私有 `gpu.sock`。Android 不监听 TCP 4050。只有用户启用后才有渲染器接收连接。UML 与 Android 无法互传 `SCM_RIGHTS` 文件描述符，因此补丁只协商 vtest 0，并拒绝较新版本的命令。
+3. 宿主 virglrenderer 通过 libepoxy 调用 Android 系统 EGL 和 GLES。它把客体的 Gallium 状态、资源和着色器翻译成宿主 GL 调用。每次客户端连接有独立的渲染子进程。结束会话会关闭监听器，子进程随父进程退出。
+4. 应用通过 Mesa 将渲染结果读回客体，再经 X11 和 TAWC Xwayland 显示。像素读回和传输有开销，尤其是高分辨率窗口。此实现不共享 DMA-BUF，不向客体开放 KGSL、DRM 或 Vulkan 设备。vtest 面向可信客户端，启用后请仅在该 UML 环境运行可信程序。
+
+### Xwayland 兼容性
+
+TAWC 使用 `-Dglx=false` 的 Xwayland。客体系统的 GLX 加载器无法从它取得 GLX visual，程序会报告 `couldn't find RGB GLX visual or fbconfig`。`uml-gpu` 临时在 `LD_LIBRARY_PATH` 前加入 `/usr/local/lib/uml-gpu`。该目录提供 Mesa 22.3.6 Xlib 版 `libGL.so.1`。Xlib 在客户端实现常用 GLX 接口并用 XPutImage 呈现，EGL/GLES 仍经过 Debian 系统库。这里没有为 X 服务器添加 GLX 扩展，直接查询服务端扩展或要求 GLX 服务器端功能的程序仍可能不兼容。
+
+Xwayland 虽然声明了 MIT-SHM，UML 与 Android 仍然各有独立的 System V 共享内存 ID。启动器设置 `XLIB_NO_SHM=true`，避免把客体的共享内存段交给宿主。不要去掉这个变量。GLX 诊断时在同一显示上对照 `uml-gpu glxinfo -B` 和 `uml-gpu es2_info`，再分别打开窗口确认内容实际在变化。
+
+`uml-gpu` 把 `/usr/local/lib/uml-gpu/bin` 放在 `PATH` 最前面。该目录只包含 `glxgears` 和 `es2gears_x11`。这两个 Mesa Demos 8.5.0 示例补上了 `WM_DELETE_WINDOW` 处理，使用「关闭图形应用」时会停止绘制并释放窗口和上下文。渲染代码保持原样。Debian 原程序仍在 `/usr/bin`，可用绝对路径对照，建议按 Esc 退出原版齿轮程序。`glxinfo` 和 `es2_info` 使用原包程序。
+
+### 旧磁盘安装
+
+Beta1 和 Beta2 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它们。先正常关闭 UML 并备份磁盘，安装新版 APK 后点击「VirGL 加速」。若没有 `uml-gpu`，等待约 20 秒，Android 会把随包工具放入私有控制目录。下列步骤针对本项目原始 Debian 12 ARM64 磁盘，先核对工具包摘要再安装。若已自行更换 Debian 版本或升级过 GLVND，请先核实包版本，避免降级。以下摘要适用于本轮调试包，自行编译时使用对应 APK 的 `assets/generated/uml/virgl-guest.tar` 摘要。
+
+```sh
+(
+    set -eu
+    dir=$(mktemp -d)
+    cd "$dir"
+    cp /mnt/mobile-terminal-control/virgl-guest.tar .
+    echo '558ae92dd001eae92e4b1fdcec60c9675d691f5c9a9d93c7a8538d6b9fbd7863  virgl-guest.tar' | sha256sum -c -
+    tar xf virgl-guest.tar
+    bash install.sh
+)
+uml-gpu --check
+```
+
+这条升级路径只安装客体工具，保留 `/umarm-init`。旧启动脚本不会处理自动打开齿轮的请求，每次冷启动先从程序坞启用渲染器，再从终端手动运行 `uml-gpu`。磁盘使用 `/tmp` 的 tmpfs 存放临时安装目录，关机后释放。
+
+### 如何判定加速生效
+
+`bash scripts/test-device --uml --gpu` 在独立临时盘运行离屏 EGL 检测。需要宿主报告 Qualcomm Adreno、客体报告 `virgl` 和 Adreno、两帧着色器实际绘制的三角形从红色变为绿色且背景保持蓝色。三个条件同时满足，并且文件回读、只读重挂载和正常退出通过，才会报告 `verified`。此测试无需 ADB 端口转发或外部网络。GLX 与 GLES 窗口还需在程序坞验证。检测失败时，可直接运行原始程序以使用软件渲染。
 
 ## 图形回归步骤
 

@@ -11,6 +11,8 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlin.concurrent.thread
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -22,7 +24,7 @@ internal enum class UmlMemory(val mebibytes: Int, val label: String) {
 
 internal enum class UmlAction(val request: String) {
     DOCKER("start-docker"), MOUSEPAD("mousepad"), XEYES("xeyes"), CHROMIUM("chromium"),
-    ELECTRON("electron"), GLES("gles"), SHUTDOWN("shutdown"),
+    ELECTRON("electron"), GLES("gles"), VIRGL("virgl"), SHUTDOWN("shutdown"),
 }
 
 internal fun umlSupported() = Build.VERSION.SDK_INT >= 30 && "arm64-v8a" in Build.SUPPORTED_ABIS &&
@@ -49,6 +51,11 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     @Volatile private var guest: Process? = null
     private var networkProcess: Process? = null
     private val installationMutex = Mutex()
+    private val gpuSocket = File(runtimeDir, "gpu.sock")
+    private val gpuMutex = Mutex()
+    @Volatile private var renderer: Process? = null
+    var gpuDriver by mutableStateOf<String?>(null)
+        private set
 
     var memory by mutableStateOf(UmlMemory.entries.firstOrNull {
         it.name == preferences.getString("memory", UmlMemory.TWO.name)
@@ -106,7 +113,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     fun beginSession() {
         check(!active)
         prepareRunner()
-        val markers = UmlAction.entries.map { "req-${it.request}" } + listOf("draw-rgb", "gles-pass", "gles-fail")
+        val markers = UmlAction.entries.map { "req-${it.request}" } + listOf("draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
@@ -129,6 +136,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             .redirectOutput(netLog)
             .apply {
                 environment()["UMNETX_LOG_PATH"] = netLog.path
+                environment()["UMNETX_VIRGL_PATH"] = gpuSocket.path
                 environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
                     "share/xtmp/.X11-unix/X0").path
             }
@@ -183,6 +191,68 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         File(control, "req-${action.request}").createNewFile()
     }
 
+    // The guest cannot start a renderer by sending packets. Only an explicit dock
+    // request starts the listener, in the app cache, for the current UML process.
+    suspend fun startVirgl() = gpuMutex.withLock {
+        val session = guest ?: throw IOException("等待 UML 启动后再试")
+        withContext(Dispatchers.IO) {
+            val process = synchronized(this@UmlEnvironment) {
+                check(guest === session && session.isAlive) { "UML 已关闭" }
+                renderer?.takeIf { it.isAlive } ?: launchRenderer()
+            }
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!gpuSocket.exists() && process.isAlive && System.nanoTime() < deadline) delay(25)
+            if (!process.isAlive || !gpuSocket.exists()) {
+                process.destroyForcibly()
+                throw IOException("VirGL 渲染器启动失败")
+            }
+            synchronized(this@UmlEnvironment) {
+                check(guest === session && session.isAlive && renderer === process) { "UML 已关闭" }
+                File(control, "virgl-ready").createNewFile()
+            }
+        }
+    }
+
+    private fun launchRenderer(): Process {
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libvirgl.so")
+        gpuSocket.delete()
+        gpuDriver = null
+        val process = ProcessBuilder(binary.path, "--use-egl-surfaceless", "--use-gles",
+            "--socket-path", gpuSocket.path).directory(runtimeDir)
+            .redirectOutput(File("/dev/null")).start()
+        renderer = process
+        thread(isDaemon = true, name = "uml-virgl") {
+            // Discard driver/compiler diagnostics. Keep just the renderer identity in memory.
+            runCatching {
+                process.errorStream.bufferedReader().useLines { lines ->
+                    for (line in lines) if (line.startsWith("UML-GPU ")) {
+                        synchronized(this@UmlEnvironment) {
+                            if (renderer === process) gpuDriver = line.removePrefix("UML-GPU ").take(160)
+                        }
+                    }
+                }
+            }
+        }
+        return process
+    }
+
+    fun booted() = guest?.isAlive == true
+    fun hasVirglTools() = File(control, "virgl-installed").isFile
+
+    // Existing disks keep their own init. Offer a manual, offline upgrade without
+    // writing anything to the running ext4 filesystem from Android.
+    suspend fun offerVirglTools() = withContext(Dispatchers.IO) {
+        val tmp = File.createTempFile("virgl-", ".tmp", control)
+        try {
+            context.assets.open("generated/uml/virgl-guest.tar").use { src ->
+                tmp.outputStream().use { dst -> src.copyTo(dst) }
+            }
+            Os.rename(tmp.path, File(control, "virgl-guest.tar").path)
+        } finally {
+            tmp.delete()
+        }
+    }
+
     fun takeDrawRequest() = active && File(control, "draw-rgb").delete()
 
     fun reportDrawResult(passed: Boolean) {
@@ -191,9 +261,13 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     fun running(): Boolean = active
 
-    fun guestExited(process: Process?) {
+    @Synchronized fun guestExited(process: Process?) {
         if (guest !== process) return
         guest = null
+        renderer?.destroyForcibly()
+        File(control, "virgl-ready").delete()
+        renderer = null
+        gpuDriver = null
         networkProcess?.destroy()
         networkProcess = null
         cleanupSockets()
@@ -206,6 +280,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         ?: throw IOException("Beta APK 缺少 UML 磁盘校验值")
 
     private fun cleanupSockets() {
+        gpuSocket.delete()
         File(runtimeDir, "net.sock").delete()
         File(runtimeDir, "uml.sock").delete()
     }
