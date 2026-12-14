@@ -44,6 +44,13 @@ internal sealed interface Installation {
 }
 
 internal data class TerminalApp(val name: String, val command: String) {
+    // Resolve inside the interactive shell so a user installation always wins over Desktop's bundled CLI.
+    val startupCommand get() = if (this == OpenCode) {
+        "if command -v opencode >/dev/null; then opencode; " +
+            "elif [[ -x /opt/OpenCode/resources/opencode-cli ]]; then /opt/OpenCode/resources/opencode-cli; " +
+            "else printf '%s\\n' '未找到 OpenCode，请先在 Debian 安装 OpenCode CLI 或 Desktop。' >&2; (exit 127); fi"
+    } else command
+
     companion object {
         val OpenCode = TerminalApp("OpenCode", "opencode")
         val Vim = TerminalApp("Vim", "vim")
@@ -80,6 +87,9 @@ class TerminalService : Service() {
     private var triedSudoUpgrade = false
     internal var selected by mutableIntStateOf(0)
         private set
+    internal var dockOpen by mutableStateOf(true)
+        private set
+    internal var settingsOpen by mutableStateOf(false)
     internal var interrupted by mutableStateOf(false)
         private set
     private var nextId = 1
@@ -142,7 +152,8 @@ class TerminalService : Service() {
                 }
                 installation = Installation.Ready
                 needsSudo = !linux.sudoInstalled()
-                addTab()
+                openDock()
+                finishIfIdle()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -222,10 +233,19 @@ class TerminalService : Service() {
         sessionEnded()
     }
 
+    internal fun openDock() {
+        dockOpen = true
+        settingsOpen = false
+    }
+
     internal fun selectTab(id: Int) {
         recentTabs.remove(id)
         recentTabs.add(id)
-        if (windowFor(id) == null) selected = id
+        if (windowFor(id) == null) {
+            selected = id
+            dockOpen = false
+            settingsOpen = false
+        }
     }
 
     internal fun openTerminalApp(tab: TerminalTab): Int? = showTerminalApp(tab, focus = true)
@@ -323,6 +343,7 @@ class TerminalService : Service() {
             selected = recentTabs.lastOrNull { windowFor(it) == null }
                 ?: openIds.lastOrNull { windowFor(it) == null } ?: 0
         }
+        if (selected == 0) dockOpen = true
     }
 
     private fun graphicsChanged() {
@@ -558,8 +579,8 @@ internal class TerminalTab(
                 ready = true
                 if (!value.isNull("directory")) directory = value.getString("directory")
                 if (firstPrompt && app != null) {
-                    draft = app.command
-                    submit()
+                    draft = app.startupCommand
+                    submit(app.command)
                 } else {
                     showingStartupApp = false
                     onTerminalAppChanged(this, false)
@@ -574,9 +595,11 @@ internal class TerminalTab(
         }
     }
 
-    fun submit() {
+    fun submit() = submit(draft)
+
+    private fun submit(label: String) {
         if (!ready || draft.isBlank() || pendingCommand != null) return
-        pendingCommand = draft
+        pendingCommand = label
         emulator.paste(draft)
         input(byteArrayOf(13))
         draft = ""

@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -56,8 +55,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -93,7 +90,8 @@ abstract class SessionActivity : ComponentActivity() {
         bindService(Intent(this, TerminalService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent {
             val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
-            fun readAppearance() = Appearance.restore(prefs.getString("palette", null), prefs.getString("size", null))
+            fun readAppearance() = Appearance.restore(prefs.getString("palette", null), prefs.getString("size", null),
+                prefs.getInt("transparency", 35))
             var appearance by remember { mutableStateOf(readAppearance()) }
             DisposableEffect(prefs) {
                 val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -108,17 +106,22 @@ abstract class SessionActivity : ComponentActivity() {
                 bars.isAppearanceLightNavigationBars = appearance.palette == Palette.Paper
             }
             MaterialTheme(colorScheme = appearance.palette.colors) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    val service = terminal
-                    if (service == null) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    GlassBackground(appearance.palette)
+                    CompositionLocalProvider(LocalTransparency provides appearance.transparency,
+                        LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                        val service = terminal
+                        if (service == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        } else {
+                            SessionContent(service, bars, appearance, changeAppearance = { next ->
+                                appearance = next
+                                prefs.edit().putString("palette", next.palette.name).putString("size", next.size.name)
+                                    .putInt("transparency", next.transparency).apply()
+                            })
                         }
-                    } else {
-                        SessionContent(service, bars, appearance, changeAppearance = { next ->
-                            appearance = next
-                            prefs.edit().putString("palette", next.palette.name).putString("size", next.size.name).apply()
-                        })
                     }
                 }
             }
@@ -148,13 +151,14 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     changeAppearance: (Appearance) -> Unit, start: (Intent) -> Unit) {
     val notices = remember { SnackbarHostState() }
     val activity = LocalContext.current as Activity
-    val tab = service.tabs.firstOrNull { it.id == service.selected }
     val graphics = service.graphics
-    val window = graphics.tabs.firstOrNull { it.id == service.selected }
-    val application = service.terminalAppTabs.firstOrNull { it.id == service.selected }
-    val selected = (tab?.id ?: window?.id ?: application?.id).takeIf { service.installation == Installation.Ready }
+    val ready = service.installation == Installation.Ready
+    val selected = service.selected.takeIf { it != 0 && ready }
+    val dock = ready && (service.dockOpen || selected == null)
+    val settings = service.settingsOpen
+    val gui = !dock && graphics.tabs.any { it.id == selected }
     var owner by rememberSaveable { mutableStateOf<Int?>(null) }
-    val activeOwner = fullscreenOwner(owner, selected)
+    val activeOwner = fullscreenOwner(owner, selected.takeUnless { dock || settings || gui })
     val fullscreen = activeOwner != null
     if (owner != activeOwner) SideEffect { owner = activeOwner }
     DisposableEffect(fullscreen, bars) {
@@ -170,87 +174,75 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     BackHandler(enabled = fullscreen && !imeOpen) { owner = null }
-    var settings by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = !settings && dock && selected != null && !imeOpen) { selected?.let(service::selectTab) }
+    BackHandler(enabled = !settings && gui && !imeOpen) { service.openDock() }
     var shortcutTab by rememberSaveable { mutableStateOf<Int?>(null) }
-    var showApps by rememberSaveable { mutableStateOf(false) }
     var showCommand by rememberSaveable { mutableStateOf(false) }
     var confirmApp by remember { mutableStateOf<LinuxApp?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(service.selected) { keyboard?.hide() }
+    LaunchedEffect(service.selected, dock, settings) { keyboard?.hide() }
+    var apps by remember { mutableStateOf<List<LinuxApp>?>(null) }
+    var scanError by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val scanning = ready && (dock || settings)
+    LaunchedEffect(scanning, graphics.installRevision, refresh) {
+        if (!scanning) return@LaunchedEffect
+        graphics.detectGraphics(includeChromium = true)
+        scanError = false
+        try {
+            apps = graphics.apps()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            scanError = true
+        } catch (_: LinkageError) {
+            scanError = true
+        }
+        if (scanError) apps = emptyList()
+    }
     fun activateTab(id: Int) {
         val windowKey = service.windowFor(id)
         if (windowKey == null) service.selectTab(id) else WindowLinks.open(activity, windowKey)
     }
-    fun bash() = start(Intent(TerminalService.ADD_TAB))
     fun openApp(app: TerminalApp) {
-        keyboard?.hide()
         start(Intent(TerminalService.ADD_TERMINAL_APP)
             .putExtra(TerminalService.APP_NAME, app.name)
             .putExtra(TerminalService.APP_COMMAND, app.command))
     }
-    fun openGraphics(action: String, app: LinuxApp, rendering: ChromiumRendering = ChromiumRendering.AUTOMATIC) =
-        start(Intent(action)
-        .putExtra(TerminalService.APP_ID, app.id)
-        .putExtra(TerminalService.APP_NAME, app.name)
-        .putExtra(TerminalService.APP_FILE, app.desktopFile)
-        .putExtra(TerminalService.CHROMIUM_RENDERING, rendering.name))
+    fun openGraphics(app: LinuxApp, rendering: ChromiumRendering) {
+        start(Intent(TerminalService.KEEP_ALIVE))
+        service.launchGraphics(app, app.isDebianChromium, rendering)
+    }
+    fun detach(id: Int) {
+        keyboard?.hide()
+        WindowLinks.open(activity, service.keyForTab(id), adjacent = true)
+    }
+    val showHeader = !fullscreen && !settings && !gui
     TabViewport(appearance.size, fullscreen, exit = { owner = null }) {
-        Row(
-            Modifier.fillMaxWidth().then(if (fullscreen) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 6.dp)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!fullscreen) Text(stringResource(R.string.app_name), Modifier.weight(1f), maxLines = 1,
+        // Keep the activity-result launchers and active transfers alive across page changes.
+        Row(Modifier.fillMaxWidth().then(if (showHeader) Modifier.padding(horizontal = 12.dp, vertical = 4.dp) else Modifier),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (showHeader) Text(stringResource(R.string.app_name), Modifier.weight(1f), maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (service.installation == Installation.Ready) {
-                FileActions(service.linux, notices, visible = !fullscreen)
-                if (!fullscreen) ToolbarMenuButton(button = { open ->
-                    FilledTonalButton(onClick = open) { Text("＋ 新标签") }
+            if (ready) FileActions(service.linux, notices, visible = showHeader)
+            if (showHeader) {
+                if (!dock && selected != null) ToolbarMenuButton(button = { open ->
+                    IconButton(onClick = open) { Glyph(Symbol.More, "更多") }
                 }) { dismiss ->
-                    DropdownMenuItem(text = { Text("Bash") }, enabled = service.tabs.size < TerminalService.MAX_TABS,
-                        onClick = { dismiss(); bash() })
-                    DropdownMenuItem(text = { Text("OpenCode") }, enabled = service.tabs.size < TerminalService.MAX_TABS,
-                        onClick = { dismiss(); openApp(TerminalApp.OpenCode) })
-                    DropdownMenuItem(text = { Text("Vim") }, enabled = service.tabs.size < TerminalService.MAX_TABS,
-                        onClick = { dismiss(); openApp(TerminalApp.Vim) })
-                    DropdownMenuItem(text = { Text("其他终端应用") }, enabled = service.tabs.size < TerminalService.MAX_TABS,
-                        onClick = { dismiss(); showCommand = true })
-                    DropdownMenuItem(text = { Text("图形应用") },
-                        onClick = { dismiss(); showApps = true })
+                    DropdownMenuItem(text = { Text("当前标签全屏") }, onClick = { dismiss(); owner = selected })
+                    DropdownMenuItem(text = { Text("在独立窗口打开") },
+                        enabled = service.tabs.none { it.id == selected && it.exited },
+                        onClick = { dismiss(); detach(selected) })
+                    DropdownMenuItem(text = { Text("创建桌面快捷方式") }, onClick = { dismiss(); shortcutTab = selected })
                 }
-            }
-            if (!fullscreen) ToolbarMenuButton(button = { open ->
-                TextButton(onClick = open) { Text("更多") }
-            }) { dismiss ->
-                DropdownMenuItem(text = { Text("当前标签全屏") }, enabled = selected != null,
-                    onClick = { dismiss(); owner = selected })
-                DropdownMenuItem(text = { Text("在独立窗口打开") },
-                    enabled = selected != null && tab?.exited != true && window?.error == null,
-                    onClick = {
-                        dismiss()
-                        keyboard?.hide()
-                        selected?.let { WindowLinks.open(activity, service.keyForTab(it), adjacent = true) }
-                    })
-                DropdownMenuItem(text = { Text("创建桌面快捷方式") }, enabled = selected != null,
-                    onClick = { dismiss(); shortcutTab = selected })
-                DropdownMenuItem(text = { Text("外观设置") }, onClick = { dismiss(); settings = true })
-                if (service.needsSudo) {
-                    DropdownMenuItem(
-                        text = { Text(if (service.installingSudo) "正在安装 sudo" else "安装 sudo") },
-                        enabled = !service.installingSudo,
-                        onClick = { dismiss(); start(Intent(TerminalService.INSTALL_SUDO)) },
-                    )
-                }
+                IconButton(onClick = { service.settingsOpen = true }) { Glyph(Symbol.Settings, "设置") }
             }
         }
-        if (!fullscreen) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-            service.sudoInstallError?.let {
-                Text(it, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    color = MaterialTheme.colorScheme.error)
-            }
-        }
-
-        when (val state = service.installation) {
+        if (settings) {
+            SettingsPage(service, if (ready) apps else emptyList(), scanError, { refresh++ }, appearance, changeAppearance,
+                installGraphics = { start(Intent(TerminalService.INSTALL_GRAPHICS)) },
+                installSudo = { start(Intent(TerminalService.INSTALL_SUDO)) })
+        } else when (val state = service.installation) {
             Installation.Absent -> InstallCard("在手机上安装 Debian", "首次安装需要联网和 600 MB 可用空间。") {
                 start(Intent(TerminalService.INSTALL))
             }
@@ -263,111 +255,78 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 start(Intent(TerminalService.INSTALL))
             }
             Installation.Ready -> {
-                if (!fullscreen) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    service.labels().forEach { (id, label) ->
-                        val detached = service.windowFor(id) != null
-                        FilterChip(selected = id == service.selected,
-                            onClick = { activateTab(id) },
-                            label = { Text(if (detached) "$label · 独立窗口" else label, Modifier.widthIn(max = 220.dp), maxLines = 1,
-                                overflow = TextOverflow.MiddleEllipsis) })
-                    }
+                if (dock) {
+                    if (service.interrupted) Text("上次会话已结束", Modifier.padding(horizontal = 16.dp))
+                    service.sudoInstallError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+                    Dock(apps, scanError, { refresh++ }, graphics, service.tabs.size < TerminalService.MAX_TABS,
+                        builtin = { item ->
+                            when (item) {
+                                Builtin.Bash -> start(Intent(TerminalService.ADD_TAB))
+                                Builtin.OpenCode -> openApp(TerminalApp.OpenCode)
+                                Builtin.Vim -> openApp(TerminalApp.Vim)
+                                Builtin.Command -> showCommand = true
+                            }
+                        }, open = { app ->
+                            keyboard?.hide()
+                            val existing = graphics.existingElectron(app)
+                            when {
+                                existing != null -> activateTab(existing)
+                                app.confirmLaunch -> confirmApp = app
+                                else -> openGraphics(app, ChromiumRendering.AUTOMATIC)
+                            }
+                        }, modifier = Modifier.weight(1f).fillMaxWidth())
+                } else if (selected != null) {
+                    HostedTab(service, selected, Modifier.weight(1f), !fullscreen,
+                        guiActions = GuiActions(service::openDock, { shortcutTab = selected }, { detach(selected) }),
+                        activate = ::activateTab)
                 }
-                if (selected == null) {
-                    InstallCard(if (service.interrupted) "上次会话已结束" else "打开本地终端",
-                        "Linux 主目录保存在此设备上。", "打开 Bash", ::bash)
-                } else HostedTab(service, selected, Modifier.weight(1f), !fullscreen, activate = ::activateTab)
+                if (!fullscreen && !gui) SessionBar(service, selected.takeUnless { dock }, ::activateTab)
             }
         }
         SnackbarHost(notices)
     }
     shortcutTab?.let { id -> TabShortcutDialog(service, id) { shortcutTab = null } }
-    if (settings) AppearanceDialog(appearance, changeAppearance) { settings = false }
-    if (showCommand && service.installation == Installation.Ready) {
-        TerminalCommandPicker(close = { showCommand = false }, open = {
-            showCommand = false
-            openApp(it)
-        })
-    }
-    if (showApps && service.installation == Installation.Ready) {
-        GraphicsPicker(graphics, close = { showApps = false },
-            install = { start(Intent(TerminalService.INSTALL_GRAPHICS)) },
-            open = { app ->
-                showApps = false
-                keyboard?.hide()
-                val existing = graphics.existingElectron(app)
-                when {
-                    existing != null -> activateTab(existing)
-                    app.confirmLaunch -> confirmApp = app
-                    else -> openGraphics(TerminalService.ADD_GRAPHICS, app)
-                }
-            })
-    }
+    if (showCommand && ready) TerminalCommandPicker(close = { showCommand = false }, open = {
+        showCommand = false
+        openApp(it)
+    })
     confirmApp?.let { app ->
-        GraphicsLaunchConfirmation(app, graphics.acceleration, cancel = { confirmApp = null }) { rendering ->
+        GraphicsLaunchConfirmation(app, graphics, cancel = { confirmApp = null }) { mode ->
             confirmApp = null
-            if (app.electron != null) {
-                start(Intent(TerminalService.KEEP_ALIVE))
-                service.launchGraphics(app, false, rendering)
-            } else openGraphics(TerminalService.ADD_COMPATIBLE_CHROMIUM, app, rendering)
+            openGraphics(app, mode)
         }
     }
 }
 
 @Composable
-internal fun GraphicsLaunchConfirmation(app: LinuxApp, gpu: GraphicsAcceleration, preferred: ChromiumRendering = ChromiumRendering.AUTOMATIC,
-    cancel: () -> Unit, launch: (ChromiumRendering) -> Unit) {
-    if (app.electron != null) {
-        AlertDialog(onDismissRequest = cancel, title = { Text("以兼容模式启动 ${app.name}？") },
-            text = { Text("${app.name} 将以 Debian 普通用户运行，关闭 Electron 沙箱，使用软件渲染。请只打开可信内容。") },
-            confirmButton = { TextButton(onClick = { launch(ChromiumRendering.SOFTWARE) }) { Text("兼容启动") } },
-            dismissButton = { TextButton(onClick = cancel) { Text("取消") } })
-        return
+private fun SessionBar(service: TerminalService, selected: Int?, activate: (Int) -> Unit) {
+    val labels = service.labels()
+    if (labels.isEmpty()) return
+    val state = rememberLazyListState()
+    LaunchedEffect(selected, labels.size) {
+        val index = labels.indexOfFirst { it.first == selected }
+        if (index >= 0) state.scrollToItem(index)
     }
-    val result = gpu.result(GpuPath.CHROMIUM)?.takeIf { gpu.automatic }
-    val webGl2Only = result?.webGl2Only == true
-    AlertDialog(
-        onDismissRequest = cancel,
-        title = { Text("以兼容模式启动 Chromium？") },
-        text = {
-            Column {
-                Text("此 Linux 环境无法启用 Chromium 的沙箱。兼容模式会关闭 Chromium 沙箱，使用独立的浏览器配置。请只打开可信页面。")
-                if (webGl2Only) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Adreno 已通过 WebGL 2 检测。WebGL 1 仍无法使用。")
-                    TextButton(onClick = {
-                        launch(ChromiumRendering.WEBGL2)
-                    }) { Text("WebGL 2 硬件启动") }
-                }
-                if (result?.xwaylandCompositor?.let(gpu::canProbeChromium) == true) {
-                    TextButton(onClick = {
-                        launch(ChromiumRendering.XWAYLAND_COMPOSITING)
-                    }) { Text("XWayland 硬件合成") }
-                }
-                if (result?.softwareCompositor?.let(gpu::canProbeChromium) == true) {
-                    TextButton(onClick = {
-                        launch(ChromiumRendering.SOFTWARE_COMPOSITING)
-                    }) { Text("软件合成（保留 WebGL 加速）") }
+    GlassPanel(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.lazy.LazyRow(Modifier.weight(1f), state = state,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(labels, key = { it.first }) { (id, label) ->
+                    val detached = service.windowFor(id) != null
+                    FilterChip(selected = id == selected, onClick = { activate(id) },
+                        label = { Text(if (detached) "$label · 独立窗口" else label, Modifier.widthIn(max = 210.dp),
+                            maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
+                        border = null, shape = MaterialTheme.shapes.large)
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { launch(preferred) }) {
-                Text(if (preferred == ChromiumRendering.AUTOMATIC) "兼容启动" else "按快捷方式设置启动")
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(onClick = cancel) { Text("取消") }
-                TextButton(onClick = { launch(ChromiumRendering.SOFTWARE) }) { Text("软件启动") }
-            }
-        },
-    )
+            FilledTonalIconButton(onClick = service::openDock) { Glyph(Symbol.Add, "打开程序坞") }
+        }
+    }
 }
 
 @Composable
 internal fun HostedTab(service: TerminalService, id: Int, modifier: Modifier, showToolbar: Boolean,
+    guiActions: GuiActions,
     windowMenu: (@Composable () -> Unit)? = null,
     activate: (Int) -> Unit) = key(id) {
     val terminal = service.tabs.firstOrNull { it.id == id }
@@ -383,7 +342,7 @@ internal fun HostedTab(service: TerminalService, id: Int, modifier: Modifier, sh
         application != null -> TerminalAppPanel(application.title, application.session, modifier, showToolbar, windowMenu) {
             service.closeTerminalApp(application)
         }
-        graphics != null -> GraphicsPanel(graphics, modifier, showToolbar, windowMenu) { service.graphics.close(graphics) }
+        graphics != null -> GraphicsPanel(graphics, modifier, service, guiActions, activate)
         else -> Unit
     }
 }
@@ -407,6 +366,7 @@ internal fun TabViewport(size: TerminalSize, fullscreen: Boolean, exit: () -> Un
 private fun TerminalCommandPicker(close: () -> Unit, open: (TerminalApp) -> Unit) {
     var command by rememberSaveable { mutableStateOf("") }
     AlertDialog(
+        containerColor = glassColor(overlay = true),
         onDismissRequest = close,
         title = { Text("打开终端应用") },
         text = {
@@ -424,110 +384,9 @@ private fun TerminalCommandPicker(close: () -> Unit, open: (TerminalApp) -> Unit
 }
 
 @Composable
-private fun GraphicsPicker(graphics: GraphicsSessions, close: () -> Unit, install: () -> Unit, open: (LinuxApp) -> Unit) {
-    var apps by remember { mutableStateOf<List<LinuxApp>?>(null) }
-    var scanError by remember { mutableStateOf(false) }
-    LaunchedEffect(graphics.installRevision) {
-        graphics.detectGraphics(includeChromium = true)
-        scanError = false
-        try {
-            apps = graphics.apps()
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            scanError = true
-        } catch (_: LinkageError) {
-            scanError = true
-        }
-    }
-    var settings by rememberSaveable { mutableStateOf(false) }
-    val gpu = graphics.acceleration
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.padding(12.dp).widthIn(max = 720.dp).fillMaxWidth().heightIn(max = 560.dp),
-            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("图形应用", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = { settings = !settings }) { Text(if (settings) "返回应用" else "渲染设置") }
-                }
-                if (settings) Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("图形渲染", Modifier.weight(1f))
-                        TextButton(onClick = { graphics.setAutomaticGraphics(true) }, enabled = !gpu.automatic) {
-                            Text("自动")
-                        }
-                        TextButton(onClick = { graphics.setAutomaticGraphics(false) }, enabled = gpu.automatic) {
-                            Text("软件")
-                        }
-                    }
-                    if (gpu.automatic && gpu.potentialAdreno) {
-                        for (path in GpuPath.entries) {
-                            val result = gpu.result(path)
-                            if (result != null || gpu.running == path) {
-                                val mode = when {
-                                    gpu.running == path -> "正在检测"
-                                    result?.hardware == true -> result.detail
-                                    else -> "软件渲染（${result?.detail.orEmpty()}）"
-                                }
-                                Text("${path.label} · $mode", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        TextButton(onClick = { graphics.detectGraphics(includeChromium = true, retry = true) },
-                            enabled = gpu.running == null) { Text("重新检测") }
-                    } else {
-                        Text("新启动的程序使用软件渲染", style = MaterialTheme.typography.bodySmall)
-                    }
-                } else when {
-                    scanError -> Text("无法读取已安装的图形应用")
-                    apps == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    apps?.isEmpty() == true -> Text("Debian 中还没有图形应用。")
-                    else -> LinuxAppGrid(apps.orEmpty(), graphics.appIcons,
-                        Modifier.fillMaxWidth().weight(1f, fill = false), open)
-                }
-                graphics.installStatus?.let {
-                    Text(it)
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                graphics.installError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = install, enabled = graphics.installStatus == null) { Text("安装示例应用") }
-                    TextButton(onClick = close) { Text("完成") }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, showToolbar: Boolean,
-    windowMenu: (@Composable () -> Unit)?, close: () -> Unit) {
-    var view by remember { mutableStateOf<GraphicsView?>(null) }
-    Box(modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxSize()) {
-            if (showToolbar) AppTabToolbar(tab.title, view != null, { view?.showKeyboard() }, close, windowMenu)
-            val error = tab.error
-            when {
-                error != null -> Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-                tab.pending -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("正在打开 ${tab.title}")
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                else -> AndroidView(
-                    factory = { context -> GraphicsView(context, tab.windowId).also { view = it } },
-                    modifier = Modifier.fillMaxSize(),
-                    onRelease = { view = null },
-                )
-            }
-        }
-        if (!showToolbar && windowMenu == null && view != null) FilledTonalButton(onClick = { view?.showKeyboard() },
-            modifier = Modifier.align(Alignment.BottomEnd)) { Text("键盘") }
-    }
-}
-
-@Composable
 private fun AppTabToolbar(title: String, keyboardReady: Boolean, keyboard: () -> Unit, close: () -> Unit,
     windowMenu: (@Composable () -> Unit)?) {
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp),
+    Row(Modifier.fillMaxWidth().background(glassColor()).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         TextButton(onClick = keyboard, enabled = keyboardReady) { Text("键盘") }
@@ -556,6 +415,7 @@ private fun TerminalAppPanel(
     }
     if (confirmClose) {
         AlertDialog(
+            containerColor = glassColor(overlay = true),
             onDismissRequest = { confirmClose = false },
             title = { Text("关闭终端应用？") },
             text = { Text("如有未保存的更改，请先在应用内保存。关闭标签将结束此会话。") },
@@ -632,7 +492,7 @@ private fun SessionPanel(
         }
     }
     Column(modifier) {
-        if (showToolbar) BoxWithConstraints(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+        if (showToolbar) BoxWithConstraints(Modifier.fillMaxWidth().background(glassColor())
             .padding(start = 12.dp, end = 4.dp)) {
             val compact = maxWidth < if (windowMenu == null) 400.dp else 500.dp
             val modeTitle = if (appActive) "打开终端应用" else if (raw) "命令块" else "终端"
@@ -704,6 +564,9 @@ private fun SessionPanel(
                     verticalAlignment = Alignment.CenterVertically) {
                     key(running) {
                         OutlinedTextField(
+                            shape = MaterialTheme.shapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = glassColor(),
+                                unfocusedContainerColor = glassColor(), unfocusedBorderColor = glassEdge()),
                             value = if (running) tab.replyDraft else tab.draft,
                             onValueChange = {
                                 if (it.length <= 16_384) {
@@ -775,7 +638,7 @@ private fun Shortcut(label: String, key: Int, tab: TerminalTab) {
 private fun BlockCard(block: CommandBlock) {
     val clipboard = LocalClipboardManager.current
     val output = block.lines
-    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp)) {
+    GlassPanel(shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SelectionContainer(Modifier.weight(1f)) {
@@ -881,6 +744,7 @@ private fun HomePicker(exchange: FileExchange, close: () -> Unit, choose: (List<
         }
     }
     AlertDialog(
+        containerColor = glassColor(overlay = true),
         onDismissRequest = close,
         title = { Text("~/${path.joinToString("/")}", fontFamily = FontFamily.Monospace) },
         text = {

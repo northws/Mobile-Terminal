@@ -33,10 +33,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import me.phie.tawc.compositor.NativeBridge
 import org.json.JSONArray
 
+internal const val CHROMIUM_DESKTOP = "/usr/share/applications/chromium.desktop"
+
 internal data class LinuxApp(val id: String, val name: String, val desktopFile: String?,
-    val electron: ElectronLaunch? = null) {
-    val isDebianChromium get() = desktopFile == "/usr/share/applications/chromium.desktop"
+    val electron: ElectronLaunch? = null, val launchIdentity: String? = null) {
+    val isDebianChromium get() = desktopFile == CHROMIUM_DESKTOP
     val confirmLaunch get() = isDebianChromium || electron != null
+    val displayName get() = if (electron != null && name.equals("OpenCode", true)) "OpenCode Desktop" else name
 }
 
 internal class GraphicsTab(val id: Int, val windowId: String, name: String, waiting: Boolean) {
@@ -50,6 +53,9 @@ internal class GraphicsTab(val id: Int, val windowId: String, name: String, wait
     var electron: ElectronLaunch? = null
     var launcher: Job? = null
     var timeout: Job? = null
+    var controlsHidden by mutableStateOf(false)
+    var controlsAtStart by mutableStateOf(false)
+    var controlsHeight by mutableStateOf(1f)
 }
 
 internal class GraphicsSessions(
@@ -73,6 +79,7 @@ internal class GraphicsSessions(
     private var prepared = false
     private var compositorStarted = false
     val acceleration get() = linux.acceleration
+    val launchPreferences = LaunchPreferences(context)
     val appIcons by lazy { ShortcutIcon(linux.desktopRoot, linux.home) }
     private var gpuCheck: Job? = null
     private var checkChromium = false
@@ -161,8 +168,10 @@ internal class GraphicsSessions(
                     path.startsWith("$root/") -> path.removePrefix(root)
                     else -> continue
                 }
-                add(LinuxApp(entry.getString("id"), entry.getString("name"), desktopFile,
-                    linux.electronDesktop.read(desktopFile, entry.getString("name"))))
+                val name = entry.getString("name")
+                val electron = linux.electronDesktop.read(desktopFile, name)
+                add(LinuxApp(entry.getString("id"), name, desktopFile, electron,
+                    linux.electronDesktop.launchIdentity(desktopFile, electron)))
             }
             if (File(root, "usr/bin/xeyes").canExecute() && none { it.id.equals("xeyes", ignoreCase = true) }) {
                 add(LinuxApp("xeyes", "xeyes", null))

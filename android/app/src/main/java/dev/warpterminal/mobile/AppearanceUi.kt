@@ -5,17 +5,25 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import android.os.Build
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 internal val LocalTerminalSize = staticCompositionLocalOf { TerminalSize.Standard }
 
@@ -54,29 +62,77 @@ internal val Palette.colors get() = when (this) {
 }
 
 @Composable
-internal fun AppearanceDialog(value: Appearance, change: (Appearance) -> Unit, close: () -> Unit) {
-    AlertDialog(onDismissRequest = close, title = { Text("外观设置") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("界面配色")
-            Palette.entries.forEach { palette ->
-                FilterChip(selected = palette == value.palette, onClick = { change(value.copy(palette = palette)) },
-                    label = { Text(palette.label) }, leadingIcon = {
-                        Box(Modifier.size(22.dp).background(palette.colors.background, CircleShape),
-                            contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(12.dp).background(palette.colors.primary, CircleShape))
-                        }
-                    })
-            }
-            Text("终端字号")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TerminalSize.entries.forEach { size ->
-                    FilterChip(selected = size == value.size, onClick = { change(value.copy(size = size)) },
-                        label = { Text(size.label) })
-                }
-            }
-            Text("$ echo 你好", fontFamily = FontFamily.Monospace, fontSize = value.size.blockSp.sp,
-                color = MaterialTheme.colorScheme.primary)
+internal fun AppearanceControls(value: Appearance, change: (Appearance) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("界面配色", style = MaterialTheme.typography.titleMedium)
+        Palette.entries.forEach { palette ->
+            FilterChip(selected = palette == value.palette, onClick = { change(value.copy(palette = palette)) },
+                label = { Text(palette.label) }, leadingIcon = {
+                    Box(Modifier.size(22.dp).background(palette.colors.background, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(12.dp).background(palette.colors.primary, CircleShape))
+                    }
+                })
         }
-    }, dismissButton = { TextButton(onClick = { change(Appearance()) }) { Text("恢复默认") } },
-        confirmButton = { TextButton(onClick = close) { Text("完成") } })
+        HorizontalDivider(color = glassEdge())
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("玻璃透明度", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text("${value.transparency}%", color = MaterialTheme.colorScheme.primary)
+        }
+        Slider(value.transparency.toFloat(), onValueChange = { change(value.copy(transparency = it.roundToInt())) },
+            valueRange = 0f..80f)
+        Text("终端字号", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TerminalSize.entries.forEach { size ->
+                FilterChip(selected = size == value.size, onClick = { change(value.copy(size = size)) },
+                    label = { Text(size.label) })
+            }
+        }
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Text("$ echo 你好", Modifier.padding(16.dp), fontFamily = FontFamily.Monospace,
+                fontSize = value.size.blockSp.sp, color = MaterialTheme.colorScheme.primary)
+        }
+        TextButton(onClick = { change(Appearance()) }) { Text("恢复默认") }
+    }
+}
+
+internal val LocalTransparency = staticCompositionLocalOf { 35 }
+
+@Composable
+internal fun glassColor(overlay: Boolean = false): Color {
+    val amount = LocalTransparency.current / 100f
+    // Menus can sit over arbitrary Linux content, including a white browser canvas.
+    return MaterialTheme.colorScheme.surface.copy(alpha = 1f - amount * if (overlay) .28f else 1f)
+}
+
+@Composable
+internal fun glassEdge() = MaterialTheme.colorScheme.onSurface.copy(alpha = .14f)
+
+@Composable
+internal fun GlassPanel(modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(22.dp),
+    overlay: Boolean = false, content: @Composable () -> Unit) {
+    Surface(modifier, shape = shape, color = glassColor(overlay), contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, glassEdge()), shadowElevation = if (overlay) 6.dp else 0.dp, content = content)
+}
+
+/** Draw the diffuse color fields behind Compose only. The Linux surface owns its pixels. */
+@Composable
+internal fun GlassBackground(palette: Palette) {
+    val colors = remember(palette) {
+        when (palette) {
+            Palette.Mint -> listOf(Color(0xFF226C60), Color(0xFF283F61), Color(0xFF364E37))
+            Palette.Ocean -> listOf(Color(0xFF234C82), Color(0xFF353560), Color(0xFF165464))
+            Palette.Paper -> listOf(Color(0xFFFFD89F), Color(0xFFCBDDE5), Color(0xFFDBE3B6))
+        }
+    }
+    val blur = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(32.dp) else Modifier
+    Spacer(Modifier.fillMaxSize().graphicsLayer().then(blur).drawWithCache {
+        val radius = size.maxDimension * .75f
+        val centers = listOf(Offset(size.width * .14f, 0f), Offset(size.width, size.height * .52f),
+            Offset(size.width * .18f, size.height))
+        val lights = colors.mapIndexed { i, color ->
+            Brush.radialGradient(listOf(color, color.copy(alpha = 0f)), centers[i], radius.coerceAtLeast(1f))
+        }
+        onDrawBehind { lights.forEach { drawRect(it) } }
+    })
 }

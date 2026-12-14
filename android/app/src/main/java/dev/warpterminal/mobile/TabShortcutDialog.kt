@@ -68,6 +68,7 @@ internal fun TabShortcutDialog(service: TerminalService, id: Int, close: () -> U
         ?: TabLaunch.Shell(chosenDirectory?.trim()?.takeIf { it.startsWith("/") } ?: windowDirectory ?: directory,
             command.trim().takeIf { it.isNotBlank() }?.let { TerminalApp(it.take(80), it) })
     AlertDialog(
+        containerColor = glassColor(overlay = true),
         onDismissRequest = { if (!saving) close() },
         title = { Text("创建桌面快捷方式") },
         text = {

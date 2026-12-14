@@ -5,6 +5,8 @@ import java.nio.file.Files
 import java.nio.file.Paths
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -65,5 +67,18 @@ class ElectronDesktopTest {
         assertEquals(listOf("launcher") + flags, entry(path, "launcher %U", "X-Mobile-Terminal-Electron=true")?.arguments)
         assertNull(entry(path, "launcher %X", "X-Mobile-Terminal-Electron=true"))
         assertNull(entry("/usr/share/applications/chromium.desktop", "launcher", "X-Mobile-Terminal-Electron=true"))
+    }
+
+    @Test fun changingLauncherOrDesktopArgumentsInvalidatesApproval() {
+        val launcher = file("usr/bin/electron").apply { setExecutable(true) }
+        val path = "/usr/share/applications/test.desktop"
+        val desktop = ElectronDesktop(root, home)
+        fun identity(exec: String) = desktop.launchIdentity(path, entry(path, exec))
+        val previous = identity("electron app.asar")
+        assertNotNull(previous)
+        assertEquals(previous, identity("electron app.asar"))
+        assertNotEquals(previous, identity("electron other.asar"))
+        launcher.writeText("updated launcher")
+        assertNotEquals(previous, identity("electron app.asar"))
     }
 }

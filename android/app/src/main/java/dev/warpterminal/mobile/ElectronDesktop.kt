@@ -3,13 +3,35 @@ package dev.warpterminal.mobile
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
 
-internal data class ElectronLaunch(val arguments: List<String>, val directory: String, val windowClass: String?)
+internal data class ElectronLaunch(val arguments: List<String>, val directory: String, val windowClass: String?,
+    val executableStamp: String)
 
 /** Inspect the guest installation. Read paths and symlinks relative to Debian's mounts. */
 internal class ElectronDesktop(private val root: File, private val home: File) {
+    private fun stamp(file: File): String {
+        val attributes = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        return "${file.path}:${attributes.fileKey()}:${attributes.size()}:${attributes.lastModifiedTime()}"
+    }
+
+    fun launchIdentity(path: String, electron: ElectronLaunch?): String? {
+        if (path != CHROMIUM_DESKTOP && electron == null) return null
+        return try {
+            val entry = resolve(path)?.takeIf { it.isFile && it.length() <= 1024 * 1024 } ?: return null
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(entry.readBytes())
+            val program = electron?.executableStamp ?: listOf("/usr/bin/chromium", "/usr/lib/chromium/chromium")
+                .joinToString { stamp(resolve(it) ?: throw IOException("缺少 Chromium")) }
+            digest.digest(program.toByteArray()).joinToString("") { "%02x".format(it) }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     fun read(path: String, name: String): ElectronLaunch? {
-        if (path == "/usr/share/applications/chromium.desktop") return null
+        if (path == CHROMIUM_DESKTOP) return null
         return try {
             val file = resolve(path) ?: return null
             if (!file.isFile || file.length() > 1024 * 1024) return null
@@ -48,7 +70,7 @@ internal class ElectronDesktop(private val root: File, private val home: File) {
                 if (i == index) args.addAll(listOf("--no-sandbox", "--ozone-platform=wayland", "--disable-gpu"))
             }
             val cwd = fields["Path"]?.let(::unescape)?.takeIf { it.startsWith('/') } ?: DEBIAN_HOME
-            ElectronLaunch(args, cwd, fields["StartupWMClass"]?.trim()?.takeIf(String::isNotEmpty))
+            ElectronLaunch(args, cwd, fields["StartupWMClass"]?.trim()?.takeIf(String::isNotEmpty), stamp(executable))
         } catch (_: IOException) {
             null
         }

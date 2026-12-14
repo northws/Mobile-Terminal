@@ -195,6 +195,10 @@ internal class LinuxEnvironment(private val context: Context) {
     fun launchGraphics(app: LinuxApp, token: String, chromiumCompatibility: Boolean,
         rendering: ChromiumRendering,
     ): Process {
+        if (app.launchIdentity != null && app.desktopFile != null &&
+            electronDesktop.launchIdentity(app.desktopFile, app.electron) != app.launchIdentity) {
+            throw IOException("应用的启动入口已变更，请从程序坞重新打开。")
+        }
         val chromiumBackend = if (chromiumCompatibility) {
             acceleration.chromiumBackend(chromiumBinary, rendering)
         } else null
@@ -207,7 +211,7 @@ internal class LinuxEnvironment(private val context: Context) {
         val command = when {
             app.electron != null -> {
                 if (app.desktopFile == null || electronDesktop.read(app.desktopFile, app.name) != app.electron) {
-                    throw IOException("应用的安装已变更，请重新打开图形应用列表。")
+                    throw IOException("应用的安装已变更，请从程序坞重新打开。")
                 }
                 app.electron.arguments.toTypedArray()
             }

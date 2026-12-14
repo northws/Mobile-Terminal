@@ -1,5 +1,21 @@
 # Mobile Terminal 验证记录
 
+## v0.2.15 程序坞、设置与图形窗口
+
+2026-12-14，荣耀 MagicPad3 Pro 13.3（YLP-W00、Android 17、ARM64、Adreno 840）通过 USB ADB 验收。使用并存测试包 `dev.warpterminal.mobile.preview` 从 0.2.13 覆盖升级到 0.2.15。本次通过 11 项仪器测试，涵盖 Debian、Bash、输入、文件交换、图标、GPU 回退和 Wayland/X11 双指手势。
+
+| 真机场景 | 观察结果 |
+|---|---|
+| 升级与首页 | 升级前后 `.bashrc`、外观配置和快捷方式配置的 SHA-256 一致。冷启动进入程序坞，能打开 Bash 和 Vim。「＋」直接返回程序坞，输入 `xe` 找到 xeyes。 |
+| PC 模式与外观 | 窗口缩窄时网格由 8 列改为 3 列，双栏设置切换为逐级页面。切换纸白、薄荷、海蓝和调整透明度可即时预览。 |
+| 图形窗口 | xeyes 支持拖动悬浮按钮、贴边、隐藏、恢复、移出和收回。独立窗口能唤起程序坞。与 Mousepad 同时运行时，缩放后 Mousepad 表面从 2430 × 1705 调整为 1670 × 1389。用平板软键盘提交「你好」后取消关闭，切换会话后仍保留草稿。 |
+| Electron | OpenCode Desktop 显示会话页。ChatGPT 能记住启动选择，恢复询问后再次弹出确认框。启动时遇到窗口首帧超时，原因待确认。 |
+| Chromium | `chrome://gpu` 显示页面合成和 WebGL 硬件加速。检测结果为原生 Wayland，测试页显示 ANGLE / Adreno 840，WebGL 1 和 2 均读回 `[[0,0,255,255],[0,255,0,255]]`。 |
+
+平板的 PATH 中缺少 `opencode`，终端入口最初返回 127。确认桌面版自带的 `/opt/OpenCode/resources/opencode-cli --version` 返回 2.4.2，随后加入启动回退。最终 APK 的回退入口、正式包覆盖安装、分屏、旋转、桌面快捷方式重开和飞行模式冷启动仍待复测。本轮未使用模拟器。
+
+主机通过 `./scripts/test-host` 的 2 项 Rust 协议测试、Bash PTY 回归和 14 项 Android JVM 用例。正式包名 `dev.warpterminal.mobile`，版本 0.2.15（17），ARM64 调试 APK 的 v2 签名通过校验，证书和 87 项原生库及资源与 v0.2.14 一致。SHA-256 为 `be0b5d2771626c433b622db82fb2f6455d8463b9bc58b437bf568fd620752d53`。
+
 ## v0.2.14 发布包
 
 2026-11-28，正式包名 `dev.warpterminal.mobile` 的 ARM64 调试 APK 已重新构建，`versionName=0.2.14`、`versionCode=16`、最低 Android 10。APK 的 SHA-256 为 `058080e6cce0c164a2906606d983ac3329eb8dcce3cd82445d5d16a6acb9850f`。APK v2 签名验证通过，签名证书与 GitHub 上的 v0.2.13 相同。

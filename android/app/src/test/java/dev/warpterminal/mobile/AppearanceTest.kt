@@ -17,6 +17,13 @@ class AppearanceTest {
         }
     }
 
+    @Test fun upgradeAndTransparencyLimitsPreserveOtherAppearanceChoices() {
+        assertEquals(35, Appearance.restore("Mint", "Standard").transparency)
+        assertEquals(Appearance(Palette.Ocean, TerminalSize.Large, 80), Appearance.restore("Ocean", "Large", 100))
+        assertEquals(0, Appearance.restore(null, null, -10).transparency)
+        assertEquals(57, Appearance.restore("Paper", "Compact", 57).transparency)
+    }
+
     @Test fun fullscreenSurvivesOnlyOnTheSameLiveTab() {
         assertEquals(7, fullscreenOwner(7, 7))
         assertNull(fullscreenOwner(null, 7))

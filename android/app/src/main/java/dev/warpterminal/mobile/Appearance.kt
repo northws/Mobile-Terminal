@@ -11,11 +11,13 @@ internal enum class TerminalSize(val label: String, val blockSp: Int, val gridSp
 internal data class Appearance(
     val palette: Palette = Palette.Mint,
     val size: TerminalSize = TerminalSize.Standard,
+    val transparency: Int = 35,
 ) {
     companion object {
-        fun restore(palette: String?, size: String?) = Appearance(
+        fun restore(palette: String?, size: String?, transparency: Int = 35) = Appearance(
             Palette.entries.find { it.name == palette } ?: Palette.Mint,
             TerminalSize.entries.find { it.name == size } ?: TerminalSize.Standard,
+            transparency.coerceIn(0, 80),
         )
     }
 }

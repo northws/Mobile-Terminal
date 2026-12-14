@@ -66,10 +66,16 @@ class TabWindowActivity : SessionActivity() {
         fun launch(start: () -> Int?) {
             try {
                 startTerminal(Intent(TerminalService.KEEP_ALIVE))
+                val onDock = service.dockOpen
+                val inSettings = service.settingsOpen
                 val id = start()
                 if (id == null) {
                     failure = "无法新建标签。请关闭一个 Bash 标签，或等待图形程序启动后重试。"
-                } else attach(service.claimWindow(current.key, taskId, id))
+                } else {
+                    attach(service.claimWindow(current.key, taskId, id))
+                    if (onDock) service.openDock()
+                    if (inSettings) service.settingsOpen = true
+                }
             } catch (error: Exception) {
                 failure = error.localizedMessage ?: "无法启动 Linux 会话"
             }
@@ -123,14 +129,17 @@ class TabWindowActivity : SessionActivity() {
         LaunchedEffect(id, hosted) {
             if (id != null && !hosted) finishAndRemoveTask()
         }
-        fun returnToMain() {
-            id?.let { service.returnWindow(it, taskId) }
+        fun bringMainToFront() {
             val tasks = getSystemService(ActivityManager::class.java).appTasks
             val main = tasks.firstOrNull { task ->
                 runCatching { task.taskInfo.baseActivity?.className == MainActivity::class.java.name }.getOrDefault(false)
             }
             val moved = main?.let { task -> runCatching { task.moveToFront() }.isSuccess } == true
             if (!moved) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        fun returnToMain() {
+            id?.let { service.returnWindow(it, taskId) }
+            bringMainToFront()
             finishAndRemoveTask()
         }
         val title = if (hosted && id != null) service.labels().firstOrNull { it.first == service.shownInWindow(id) }?.second
@@ -142,7 +151,10 @@ class TabWindowActivity : SessionActivity() {
             when {
                 hosted && id != null -> Box(Modifier.fillMaxSize()) {
                     val shown = service.shownInWindow(id)
-                    HostedTab(service, shown, Modifier.fillMaxSize(), showToolbar, windowMenu = {
+                    val gui = service.graphics.tabs.any { it.id == shown }
+                    HostedTab(service, shown, Modifier.fillMaxSize(), showToolbar,
+                        guiActions = GuiActions(dock = { service.openDock(); bringMainToFront() },
+                            shortcut = { shortcutTab = shown }, move = ::returnToMain, detached = true), windowMenu = {
                         ToolbarMenuButton(button = { open ->
                             TextButton(onClick = open) { Text("窗口") }
                         }) { dismiss ->
@@ -154,9 +166,13 @@ class TabWindowActivity : SessionActivity() {
                                 onClick = { dismiss(); returnToMain() })
                         }
                     }) { next ->
-                        service.windowFor(next)?.takeIf { it != current.key }?.let { WindowLinks.open(this@TabWindowActivity, it) }
+                        val key = service.windowFor(next)
+                        if (key == null) {
+                            service.selectTab(next)
+                            bringMainToFront()
+                        } else if (key != current.key) WindowLinks.open(this@TabWindowActivity, key)
                     }
-                    if (!showToolbar) Box(
+                    if (!gui && !showToolbar) Box(
                         Modifier.align(Alignment.TopCenter).size(48.dp, 24.dp)
                             .clickable(role = Role.Button) { showToolbar = true }
                             .semantics { contentDescription = "显示工具栏" },
@@ -180,7 +196,7 @@ class TabWindowActivity : SessionActivity() {
         }
         shortcutTab?.let { TabShortcutDialog(service, it) { shortcutTab = null } }
         confirm?.let { (app, rendering) ->
-            GraphicsLaunchConfirmation(app, service.graphics.acceleration, rendering, cancel = { finishAndRemoveTask() }) { mode ->
+            GraphicsLaunchConfirmation(app, service.graphics, rendering, cancel = { finishAndRemoveTask() }) { mode ->
                 confirm = null
                 launch { service.launchGraphics(app, app.isDebianChromium, mode, reusePending = false) }
             }
