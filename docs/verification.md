@@ -1,5 +1,11 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta8 · 前台常亮，2026-12-16
+
+同一台 YLP-W00，Android 17，PC 模式。上一构建单独保留 Chromium 后，前 86 次同负载采样的主进程 RSS 在 269,720 至 270,404 KiB，文件描述符 264 至 265 个。平板熄屏后，01:22 至 01:49 之间直显计数有约 26 分钟停顿，恢复到 `AHB=36960 fallback=0 fence=1`。无线调试断线前最后采样在 9,290 秒。02:31 再连接时，主进程和 UML 仍为原 PID，窗口尺寸变化后 `AHB=37680 fallback=0`。Chromium 仍能显示 WebGL 结果并打开 `chrome://gpu`，合成、光栅化和 WebGL 均报告硬件加速。关窗后仍有 Chromium 子进程，正常关机后该 UID 下只剩 Android 主进程。这轮跨越三小时，包含休眠和采样空档。
+
+增加可选的窗口常亮开关后重新 clean 构建，标准 APK 902,929,300 字节，SHA-256 为 `0259d5805505a572c8ba896f6e3f07f8da107af97af72acb8dc8231b98a0cfd2`。隔离 APK 902,929,316 字节，SHA-256 为 `2684b474c7eb9d09c1c54d913a22da508b1f5897151f3211e4ec4c3591e61c5c`，与设备上的 `base.apk` 一致。签名、镜像和原生库检查通过。`UmlSessionTest` 在新的临时盘上用 70.714 秒完成安装、启动、文件交换、Adreno GLES、系统 Vulkan、客体 SPIR-V、Turnip 及关机检查，`umlStage=verified`，`OK (1 test)`。
+
 ## 0.3.0-beta8 · Vulkan 直显和缓冲区复用，2026-12-15
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00、SM8850P、Adreno 840），Android 17 / API 37，ARM64，4 KiB 页，PC 模式。无线 ADB 只安装调试包 `dev.warpterminal.mobile.beta.vkqa` 和配套测试包，版本号 25，使用独立 UID、2 GiB UML 内存和 16 GiB 稀疏测试盘。标准包只做构建和比对。没有覆盖已有会话或发布 Release。

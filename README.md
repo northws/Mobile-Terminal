@@ -37,7 +37,9 @@ uml-gpu-bench --turnip
 
 在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）上，原生 Wayland 的 480×320 EGL 示例两次各提交 120 帧，开启 AHB 后 `vec0` 双向流量减少约 99.66%。Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧读回、硬件合成与光栅化通过。系统 Vulkan 和 Turnip 分别完成 90 帧 FIFO 直显，较同驱动的 SHM 对照减少约 99.7% 的 `vec0` 双向流量。其他设备和 16 KiB 页仍待验证。
 
-后台测试可用 `python3 scripts/uml-gpu-soak.py --package dev.warpterminal.mobile.beta > soak.csv` 记录已启动的调试包。默认每 30 秒采一次，持续 3 小时。使用 `--seconds` 和 `--interval` 调整时间。采集期间 Android 或 UML 重启会让脚本报错。第三方 Electron 的可选退出延迟见 [UML 说明](docs/uml-runtime.md)，可用 `node scripts/test-uml-electron-drain.cjs` 回放取消退出和重新打开窗口等情形。
+长时间运行时，可在「设置 → Linux 环境」打开「UML 前台保持屏幕常亮」。开关默认关闭，保存在本机。仅当 UML 正在运行且本应用窗口处于前台时阻止自动息屏。可以手动锁屏，切换应用或正常关机后恢复系统策略。长时间亮屏会增加耗电。
+
+后台测试可用 `python3 scripts/uml-gpu-soak.py --package dev.warpterminal.mobile.beta --check-display --retry-seconds 120 > soak.csv` 记录已启动的调试包。默认每 30 秒采一次，持续 3 小时。使用 `--seconds` 和 `--interval` 调整时间。`--check-display` 附加屏幕唤醒状态和窗口常亮标志。`--retry-seconds` 允许 ADB 中断后等待重连，默认不重试。重连时报告采样空档，若 Android 应用或 UML 的 PID 变化则停止。第三方 Electron 的可选退出延迟见 [UML 说明](docs/uml-runtime.md)，可用 `node scripts/test-uml-electron-drain.cjs` 回放取消退出和重新打开窗口等情形。
 
 当前版本和验证边界见 [UML 实现](docs/uml-runtime.md) 和 [测试记录](docs/verification.md)。下方正式版下载链接指向稳定版，不包含本分支的 UML 功能。
 

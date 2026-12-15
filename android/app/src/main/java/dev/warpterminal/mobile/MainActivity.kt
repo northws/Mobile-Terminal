@@ -8,6 +8,7 @@ import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -74,6 +75,21 @@ abstract class SessionActivity : ComponentActivity() {
 
     private var terminal by mutableStateOf<TerminalService?>(null)
     protected val boundService get() = terminal
+    // Multiple freeform activities can be RESUMED. Only the active one owns the flag.
+    private var topResumed = false
+    private var keepScreenRequested = false
+
+    private fun updateScreenOn() {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (topResumed && keepScreenRequested) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        topResumed = isTopResumedActivity
+        updateScreenOn()
+    }
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             terminal = (service as TerminalService.LocalBinder).service
@@ -111,6 +127,17 @@ abstract class SessionActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalTransparency provides appearance.transparency,
                         LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                         val service = terminal
+                        if (service?.backendChoice == LinuxBackendChoice.UML &&
+                            service.uml.running() && service.uml.keepScreenOn) {
+                            DisposableEffect(window) {
+                                keepScreenRequested = true
+                                updateScreenOn()
+                                onDispose {
+                                    keepScreenRequested = false
+                                    updateScreenOn()
+                                }
+                            }
+                        }
                         if (service == null) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()

@@ -72,6 +72,14 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         preferences.edit().putBoolean("nativeWayland", enabled).apply()
     }
 
+    var keepScreenOn by mutableStateOf(preferences.getBoolean("keepScreenOn", false))
+        private set
+
+    fun changeKeepScreenOn(enabled: Boolean) {
+        keepScreenOn = enabled
+        preferences.edit().putBoolean("keepScreenOn", enabled).apply()
+    }
+
     var vulkanIcd by mutableStateOf(preferences.getBoolean("vulkanIcd", false))
         private set
 

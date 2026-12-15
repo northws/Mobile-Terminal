@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -192,6 +193,21 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                                     label = { Text(memory.label) },
                                                 )
                                             }
+                                        }
+                                        Row(
+                                            Modifier.fillMaxWidth().toggleable(
+                                                value = service.uml.keepScreenOn,
+                                                role = Role.Switch,
+                                                onValueChange = service.uml::changeKeepScreenOn,
+                                            ).padding(vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                                                Text("UML 前台保持屏幕常亮", style = MaterialTheme.typography.titleMedium)
+                                                Text("UML 运行时生效。切到其他应用或关机后恢复自动息屏。长时间常亮会增加耗电。",
+                                                    style = MaterialTheme.typography.bodyMedium)
+                                            }
+                                            Switch(checked = service.uml.keepScreenOn, onCheckedChange = null)
                                         }
                                         if (service.uml.running()) {
                                             OutlinedButton(onClick = shutdownUml) { Text("正常关闭 UML") }
