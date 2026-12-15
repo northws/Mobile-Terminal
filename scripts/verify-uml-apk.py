@@ -27,7 +27,7 @@ with ZipFile(apk) as package:
     expected = package.read(assets + 'rootfs.sha256').decode().split()[0]
     if sha256(package.open(image)) != expected:
         raise SystemExit('UML disk checksum mismatch in APK')
-    for name in ('uml', 'uml16k', 'stub', 'stub16k', 'umlconsole', 'umnetx', 'virgl'):
+    for name in ('uml', 'uml16k', 'stub', 'stub16k', 'umlconsole', 'umnetx', 'virgl', 'vulkan_freedreno'):
         path = f'arm64-v8a/lib{name}.so'
         if sha256(package.open('lib/' + path)) != sha256((libs / path).open('rb')):
             raise SystemExit(f'Packaged program differs from the checked ELF: {path}')
@@ -36,7 +36,7 @@ with ZipFile(apk) as package:
     with package.open(assets + 'virgl-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size}
         required = {'libGL.so.1', 'libEGL.so.1', 'libGLESv2.so.2', 'swrast_dri.so', 'uml-gpu-probe',
-                    'uml-vk-check', 'uml-gpu', 'uml-gpu-bench', 'uml-gpu-electron.js', 'webgl.html', 'install.sh'}
+                    'uml-vk-check', 'uml-vk-dispatch', 'libvulkan_uml.so', 'uml.json', 'uml-gpu', 'uml-gpu-bench', 'uml-gpu-electron.js', 'webgl.html', 'install.sh'}
         if required - names:
             raise SystemExit(f'Missing GPU tools: {sorted(required - names)}')
-    print(f'Verified 7 UML executables and {image.file_size} disk bytes ({expected})')
+    print(f'Verified 8 UML executables and {image.file_size} disk bytes ({expected})')

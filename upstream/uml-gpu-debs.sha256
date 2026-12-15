@@ -3,3 +3,5 @@ d09d9db1f94efb357b47800ccde6a57ff0267d3bed2b709a56c90e0e425a5ea8  m/mesa-demos/m
 efeb2717380f8411d66b3f669bb99bbd83ff09db3d4a1661533aa31af659608c  libg/libglvnd/libgles2_1.6.0-1_arm64.deb
 068a29cfeefee80d5b96b13049d15f7e76e1ff86db39e55a33cbcdf7fff543b3  s/socat/socat_1.7.4.4-2_arm64.deb
 c5f02a234b481e7016d10188822b8d84420cc5978db19c0d253eb222452cffe7  t/tcp-wrappers/libwrap0_7.6.q-32_arm64.deb
+3a21d49fef3a9799a21ffd5faa5bd7a1bd35604417cd9f5cf74155afd3b5282e  v/vulkan-loader/libvulkan1_1.3.239.0-1_arm64.deb
+962404252adab9f4722250741b40f688f092baa810fa041c42d181340e0a19bc  v/vulkan-tools/vulkan-tools_1.3.239.0+dfsg1-1_arm64.deb

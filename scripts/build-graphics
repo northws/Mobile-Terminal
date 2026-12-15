@@ -10,11 +10,12 @@ project="$(dirname "$patches")"
 
 cd "$tawc"
 for patch_file in "$patches/tawc-libtool.patch" "$patches/tawc-tabs.patch" "$patches/tawc-libhybris.patch" \
-    "$patches/tawc-window-origin.patch"; do
+    "$patches/tawc-window-origin.patch" "$patches/tawc-uml-present.patch"; do
     if ! git apply --reverse --check "$patch_file" 2>/dev/null; then
         git apply "$patch_file"
     fi
 done
+install -m644 "$project/scripts/uml-present.rs" compositor/src/uml_present.rs
 case "${4:-all}" in
     x11)
         bash scripts/build-xwayland.sh --abi=aarch64

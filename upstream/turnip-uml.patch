@@ -1,0 +1,18 @@
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -59,7 +59,8 @@
+ static void
+ vk_android_init_ugralloc_once(void)
+ {
+-   _gralloc = u_gralloc_create(U_GRALLOC_TYPE_AUTO);
++   /* Offscreen KGSL only. Android apps cannot load the private gralloc HAL. */
++   _gralloc = NULL;
+ }
+
+ struct u_gralloc *
+--- a/src/vulkan/vulkan-android.sym
++++ b/src/vulkan/vulkan-android.sym
+@@ -6 +6,2 @@
+-		HMI;
++		HMI;
++		vk_icdGetInstanceProcAddr;

@@ -83,7 +83,17 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                         Text("VirGL 加速（实验性）", style = MaterialTheme.typography.titleMedium)
                                         Text("在程序坞点击「VirGL 加速」，为当前 UML 会话启动 Android 渲染器。仅运行可信程序。关机后服务自动退出。")
                                         Text("新磁盘可直接点击「Chromium GPU」或「Electron GPU」验证 WebGL。普通入口仍使用软件合成。")
-                                        Text("终端用 uml-gpu --check 检测 Adreno，uml-gpu-bench 对照传输量。uml-gpu --vulkan-check 只测试宿主计算，不提供客体 Vulkan 驱动。")
+                                        Text("终端用 uml-gpu --check 检测 Adreno，uml-gpu-bench 对照传输量。")
+                                        FilterChip(selected = service.uml.vulkanIcd,
+                                            onClick = { service.uml.setVulkanWhileStopped(!service.uml.vulkanIcd) },
+                                            enabled = !service.uml.running(),
+                                            label = { Text("客体 Vulkan ICD（实验性，关机后可切换）") })
+                                        Text("启用后客体可向 Android 驱动提交着色器和命令，仅限可信环境。启动 VirGL 后用 uml-gpu --vulkan uml-vk-dispatch 测试系统驱动，或把 --vulkan 改为 --turnip 测试 Mesa KGSL。暂不支持 Vulkan 窗口显示。")
+                                        FilterChip(selected = service.uml.directDisplay,
+                                            onClick = { service.uml.setDirectDisplayWhileStopped(!service.uml.directDisplay) },
+                                            enabled = !service.uml.running(),
+                                            label = { Text("AHardwareBuffer 直显（关机后可切换）") })
+                                        service.uml.presentation?.let { Text("最近呈现  $it") }
                                         service.uml.gpuDriver?.let { Text("宿主驱动  $it") }
                                         Text("旧版磁盘可在启用 VirGL 后按构建说明离线安装工具。独立 Adreno GLES 示例只检测 Android 绘制。")
                                     } else {

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Invoked in build-uml-gpu's private directory, after the NDK cross file is written.
+source "$(dirname "$0")/common"
+ndk=${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}
+bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+source_dir="mesa-$UML_TURNIP_VERSION"
+archive="$cache/virgl/$source_dir.tar.xz"
+if [[ ! -f $archive ]]; then
+    curl -fsSL --retry 3 "https://archive.mesa3d.org/$source_dir.tar.xz" -o "$archive.part"
+    echo "$UML_TURNIP_SHA256  $archive.part" | sha256sum -c -
+    mv "$archive.part" "$archive"
+fi
+echo "$UML_TURNIP_SHA256  $archive" | sha256sum -c -
+tar xf "$archive"
+patch --batch --fuzz=0 -d "$source_dir" -p1 <"$root/upstream/turnip-uml.patch"
+# Do not pick up host pkg-config files or the renderer's XCB libraries.
+sed '/^pkg_config_libdir/,$d' ndk.ini >tu.ini
+cat >>tu.ini <<'INI'
+pkg_config_libdir = '/dev/null'
+[built-in options]
+c_link_args = ['-Wl,-z,max-page-size=16384', '-ldl', '-lm']
+cpp_link_args = ['-Wl,-z,max-page-size=16384', '-static-libstdc++', '-ldl', '-lm']
+INI
+meson setup tu "$source_dir" --cross-file tu.ini --wrap-mode=nodownload -Dbuildtype=release \
+    -Dplatforms=android -Dplatform-sdk-version="$UML_NDK_API" -Dandroid-stub=true \
+    -Dfreedreno-kmds=kgsl -Dvulkan-drivers=freedreno -Dgallium-drivers= -Degl=disabled \
+    -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dlibunwind=disabled -Dzstd=disabled \
+    -Dvalgrind=disabled -Dbuild-tests=false -Doptimization=2
+target=src/freedreno/vulkan/libvulkan_freedreno.so
+ninja -C tu -j "${WARP_JOBS:-8}" "$target"
+# HAL-only symbols would silently break the app's direct ICD loader.
+"$bin/llvm-readelf" --dyn-syms --wide "tu/$target" | grep 'GLOBAL .* vk_icdGetInstanceProcAddr$' >/dev/null
+if "$bin/llvm-readelf" -d "tu/$target" | grep -E 'libhardware.so|libc\+\+_shared.so' >/dev/null; then
+    echo 'Unexpected private Android dependency in Turnip' >&2
+    exit 1
+fi
+"$bin/llvm-strip" -o "$artifacts/android-libs/arm64-v8a/libvulkan_freedreno.so" "tu/$target"
+install -m644 "$source_dir/docs/license.rst" "$artifacts/android-assets/generated/uml/$source_dir-license.rst"

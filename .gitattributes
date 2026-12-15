@@ -1,5 +1,5 @@
 * text=auto
-scripts/* text eol=lf
+scripts/** text eol=lf
 *.sh text eol=lf
 *.patch text eol=lf
 graphics/warp-x11-egl text eol=lf

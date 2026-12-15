@@ -1,0 +1,7 @@
+#version 450
+layout(local_size_x=64) in;
+layout(set=0, binding=0, std430) buffer Data { uint items[]; } data;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    data.items[i] = (data.items[i] ^ 0x31415926u) + (i * i);
+}

@@ -2,7 +2,7 @@
 # Restrict virpipe to the requested program. The normal desktop stays on software GL.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --check | --vulkan-check | --chromium [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan PROGRAM [ARGS...] | --turnip PROGRAM [ARGS...] | --chromium [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
@@ -26,6 +26,14 @@ if [[ ! -S $sock ]]; then
     )
 fi
 [[ $(stat -c %u "$sock") == "$(id -u desktop)" ]] || { echo 'Unexpected vtest socket owner' >&2; exit 1; }
+if [[ $1 == --vulkan || $1 == --turnip ]]; then
+    export UML_VK_DRIVER=${1#--}
+    shift
+    (( $# )) || { echo 'Usage: uml-gpu --vulkan|--turnip PROGRAM [ARGS...]' >&2; exit 2; }
+    export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml.json
+    export VK_ICD_FILENAMES=$VK_DRIVER_FILES
+    exec "$@"
+fi
 if [[ $1 == --vulkan-check ]]; then exec /usr/local/bin/uml-vk-check; fi
 if [[ $1 == --chromium || $1 == --electron ]]; then
     # Do not inherit root's profile. Re-enter after runuser has sanitized the

@@ -35,7 +35,17 @@ virgl="virglrenderer-$UML_VIRGL_VERSION"
 epoxy="libepoxy-$UML_EPOXY_VERSION"
 patch --batch -d "$virgl" -p1 <"$root/upstream/virgl-android.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-present.patch"
-cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c} "$virgl/vtest/"
+patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-ahb.patch"
+fetch "m/mesa/mesa_$UML_MESA_VERSION.orig.tar.gz" "$UML_MESA_SHA256"
+tar xf "mesa_$UML_MESA_VERSION.orig.tar.gz"
+patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-icd.patch"
+icd="$root/scripts/uml-vulkan"
+wire="$virgl/vtest/uml-icd"
+mkdir "$wire"
+cp "$icd/"{protocol.h,wire.h,server.c} "$wire/"
+python3 "$icd/generate.py" "mesa-$UML_MESA_VERSION/src/vulkan/registry/vk.xml" "$wire"
+cp "$root/scripts/uml-ahb.c" "$virgl/src/vrend/"
+cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c,uml-send-frame.c} "$virgl/vtest/"
 "$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.0 -O -mfmt=c \
     "$root/scripts/uml-vk.comp" -o "$virgl/vtest/uml-vk.inc"
 cat >ndk.ini <<INI
@@ -55,7 +65,7 @@ needs_exe_wrapper = true
 pkg_config_libdir = '$work/local/lib/pkgconfig'
 [built-in options]
 c_args = ['-I$x11/include']
-c_link_args = ['-Wl,-z,max-page-size=16384', '-ldl', '-lm', '-L$x11/lib', '-lxcb', '-lvulkan']
+c_link_args = ['-Wl,-z,max-page-size=16384', '-ldl', '-lm', '-L$x11/lib', '-lxcb', '-landroid', '-lvulkan']
 INI
 opts=(--cross-file "$work/ndk.ini" --prefix="$work/local" --libdir=lib --buildtype=release
       -Ddefault_library=static --wrap-mode=nodownload)
@@ -66,9 +76,8 @@ ninja -C vb vtest/virgl_test_server
 "$bin/llvm-strip" -o "$output/virgl-bionic" vb/vtest/virgl_test_server
 for name in "$epoxy" "$virgl"; do install -m644 "$name/COPYING" "$assets/$name-COPYING"; done
 install -m755 "$output/virgl-bionic" "$libs/libvirgl.so"
+bash "$root/scripts/build-uml-turnip"
 mkdir guest
-fetch "m/mesa/mesa_$UML_MESA_VERSION.orig.tar.gz" "$UML_MESA_SHA256"
-tar xf "mesa_$UML_MESA_VERSION.orig.tar.gz"
 patch --batch -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-virpipe-xlib.patch"
 patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-present.patch"
 bash "$root/scripts/build-uml-glx" "mesa-$UML_MESA_VERSION"
@@ -93,6 +102,16 @@ while read -r sha path; do
 done <"$root/upstream/uml-gpu-debs.sha256"
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$root/scripts/uml-gpu-probe.c" -lEGL -lGLESv2 -o guest/uml-gpu-probe
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$root/scripts/uml-vk-check.c" -o guest/uml-vk-check
+# The guest ICD has no dependency on the loader. Link the test application
+# against the exact Bookworm SONAME that will be installed in the image.
+dpkg-deb -x guest/libvulkan1_*.deb loader
+"$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.0 -O -mfmt=c \
+    "$icd/dispatch.comp" -o "$wire/dispatch.inc"
+vkcc=(aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h"
+      -I"mesa-$UML_MESA_VERSION/include" -I"$wire")
+"${vkcc[@]}" -Wno-unused-parameter -Wno-clobbered -fPIC -shared "$icd/client.c" -pthread -o guest/libvulkan_uml.so
+"${vkcc[@]}" "$icd/dispatch.c" -Lloader/usr/lib/aarch64-linux-gnu -l:libvulkan.so.1 -o guest/uml-vk-dispatch
+install -m644 "$icd/uml.json" guest/
 install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench} guest/
 install -m644 "$root/scripts/uml-gpu-electron.js" "$root/graphics/webgl.html" guest/
 cat >guest/install.sh <<'INSTALL'
@@ -102,8 +121,8 @@ cd "$(dirname "$0")"
 dpkg -i ./*.deb
 install -d /usr/local/lib/uml-gpu/bin
 install -m644 libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst mesa-demos-COPYING \
-    webgl.html uml-gpu-electron.js /usr/local/lib/uml-gpu/
+    uml.json libvulkan_uml.so webgl.html uml-gpu-electron.js /usr/local/lib/uml-gpu/
 install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
-install -m755 uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
+install -m755 uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
 INSTALL
 tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$assets/virgl-guest.tar" -C guest .

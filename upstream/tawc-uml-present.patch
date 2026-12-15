@@ -1,0 +1,110 @@
+--- a/compositor/src/lib.rs
++++ b/compositor/src/lib.rs
+@@ -23,6 +23,7 @@
+ #[cfg(feature = "gfxstream")]
+ mod gfxstream_present;
+ mod gl_import;
++mod uml_present;
+ mod host;
+ mod pointer_emulation;
+ mod protocol;
+--- a/compositor/src/event_loop.rs
++++ b/compositor/src/event_loop.rs
+@@ -743,6 +743,9 @@
+     // listening socket's lock) past this function's return. See
+     // TawcState::loop_handle.
+     state.loop_handle = Some(loop_handle.clone());
++    if let Err(err) = crate::uml_present::listen(&loop_handle) {
++        warn!("UML direct display unavailable: {err}");
++    }
+
+     // --- Source 1: Wayland display fd ---
+     // When clients send protocol messages, this fd becomes readable.
+@@ -1349,7 +1352,7 @@
+     }
+ }
+
+-fn render_visible_host(data: &mut TawcState) -> bool {
++pub(crate) fn render_visible_host(data: &mut TawcState) -> bool {
+     let Some(id) = data.desktop_visible_host_id() else {
+         return false;
+     };
+--- a/compositor/src/render.rs
++++ b/compositor/src/render.rs
+@@ -105,6 +105,7 @@
+ pub struct RenderState {
+     pub renderer: GlesRenderer,
+     pub importer: AhbTextureImporter,
++    pub uml_frame: Option<crate::uml_present::Frame>,
+     /// Texture shader with a `force_opaque` uniform but no tinting. Used for
+     /// every surface when `TINT_BUFFERS_BY_TYPE` is off, so no-alpha buffer
+     /// formats can be drawn opaque even with the custom shader.
+@@ -169,6 +170,7 @@
+         Ok(RenderState {
+             renderer,
+             importer,
++            uml_frame: None,
+             plain_shader,
+             tint_shader,
+             egl_display,
+@@ -428,6 +430,7 @@
+
+ struct TawcWaylandRenderElement<'a> {
+     inner: WaylandSurfaceRenderElement<GlesRenderer>,
++    direct: Option<&'a crate::uml_present::Frame>,
+     shader: Option<&'a GlesTexProgram>,
+     uniforms: Vec<Uniform<'static>>,
+     /// The window's placement scale. Smithay sizes surface elements from
+@@ -494,6 +497,12 @@
+         opaque_regions: &[Rectangle<i32, Physical>],
+         _cache: Option<&UserDataMap>,
+     ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
++        if let Some(direct) = self.direct {
++            frame.render_texture_from_to(&direct.texture, src, dst, damage, opaque_regions,
++                self.inner.transform(), self.inner.alpha(), self.shader, &self.uniforms)?;
++            direct.drawn.set(true);
++            return Ok(());
++        }
+         match self.inner.texture() {
+             WaylandSurfaceTexture::Texture(texture) => frame.render_texture_from_to(
+                 texture,
+@@ -531,9 +540,10 @@
+     plain_shader: Option<&'a GlesTexProgram>,
+     tint_shader: Option<&'a GlesTexProgram>,
+     tint_enabled: bool,
++    direct: Option<&'a crate::uml_present::Frame>,
+ ) -> TawcWaylandRenderElement<'a> {
+     let (kind, implicit_opaque) = surface_kind_for_buffer(inner.buffer());
+-    let force_opaque = if implicit_opaque { 1.0 } else { 0.0 };
++    let force_opaque = if direct.map_or(implicit_opaque, |f| f.opaque) { 1.0 } else { 0.0 };
+     let (shader, uniforms): (Option<&GlesTexProgram>, Vec<Uniform>) = if tint_enabled {
+         let [r, g, b] = kind.tint_color();
+         (
+@@ -553,6 +563,7 @@
+
+     TawcWaylandRenderElement {
+         inner,
++        direct,
+         shader,
+         uniforms: uniforms.into_iter().map(|u| u.into_owned()).collect(),
+         window_scale,
+@@ -708,6 +719,11 @@
+                     Scale::from(scale.fractional() * placement.scale),
+                     1.0,
+                 );
++            let direct = render.uml_frame.as_ref().filter(|frame| {
++                surfaces.len() == 1 && entry.window.x11_surface().is_some_and(|x| x.window_id() == frame.xid)
++                    && surfaces[0].src().size.w == frame.size.0 as f64
++                    && surfaces[0].src().size.h == frame.size.1 as f64
++            });
+             elements.extend(surfaces.into_iter().map(|surface| {
+                 TawcRenderElement::Wayland(wrap_wayland_render_element(
+                     surface,
+@@ -715,6 +731,7 @@
+                     plain_shader,
+                     tint_shader,
+                     tint_enabled,
++                    direct,
+                 ))
+             }));
+             if layout.scrim_below == Some(i) {

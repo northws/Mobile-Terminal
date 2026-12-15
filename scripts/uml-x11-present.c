@@ -2,6 +2,9 @@
  * Keep the transfer inside Android. Never open a caller-selected display. */
 #include <sys/un.h>
 #include <xcb/xcb.h>
+#ifdef __ANDROID__
+#include "uml-send-frame.c"
+#endif
 
 static xcb_connection_t *uml_display(void)
 {
@@ -55,6 +58,16 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
    if (!match || (depth != 24 && depth != 32))
       return 5;
 
+#ifdef __ANDROID__
+   AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id);
+   static uint32_t direct, readbacks;
+   bool shown = buffer && uml_send_frame(buffer, xid, w, h, depth);
+   if (shown) ++direct; else ++readbacks;
+   if ((shown ? direct : readbacks) == 1 || (direct + readbacks) % 240 == 0)
+      fprintf(stderr, "UML-DISPLAY %s %ux%u AHB=%u XCB=%u\n",
+              shown ? "direct" : buffer ? "import-fallback" : "texture-fallback", w, h, direct, readbacks);
+   if (shown) return 0;
+#endif
    /* Bounded scratch space, reused for identical frame sizes. Keep one
     * synchronous completion per frame for backpressure and X error handling. */
    static struct iovec pixels;

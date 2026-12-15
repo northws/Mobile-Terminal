@@ -1,0 +1,36 @@
+--- a/vtest/meson.build
++++ b/vtest/meson.build
+@@ -23,6 +23,7 @@
+
+ vtest_sources = [
+    'uml-vk-host.c',
++   'uml-icd/server.c',
+    'threadpool.c',
+    'util.c',
+    'util.h',
+--- a/vtest/vtest_server.c
++++ b/vtest/vtest_server.c
+@@ -750,6 +750,13 @@
+       return VTEST_CLIENT_ERROR_INPUT_READ;
+
+    if (!client->context) {
++      /* The ICD is opt-in and owns this private forked worker until EOF. */
++      if ((header[1] == UML_ICD_MAGIC || header[1] == UML_TURNIP_MAGIC) &&
++          header[0] == UML_ICD_VERSION && !server.main_server &&
++          !server.multi_clients && client->in_fd == client->out_fd && getenv("UML_ICD")) {
++         uml_icd_serve(client->in_fd, header[1]);
++         return VTEST_CLIENT_DISCONNECTED;
++      }
+       /* A dedicated one-shot probe accepts only a fixed-size data vector. */
+       if (header[1] == UML_VK_COMPUTE && header[0] == UML_VK_COUNT) {
+          ret = vtest_uml_vk(&client->input, client->out_fd);
+--- a/vtest/vtest.h
++++ b/vtest/vtest.h
+@@ -82,6 +82,7 @@
+
+ int vtest_ping_protocol_version(uint32_t length_dw);
+ #include "uml-vk.h"
++#include "uml-icd/protocol.h"
+ int vtest_uml_vk(struct vtest_input *input, int fd);
+ #define UML_PRESENT 0x554d4c31u
+ int vtest_uml_present(uint32_t length_dw);

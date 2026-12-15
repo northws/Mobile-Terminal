@@ -306,10 +306,10 @@ class TerminalService : Service() {
                         if (!uml.booted()) return@launch
                         delay(100)
                     }
-                    if (!uml.hasVirglDock()) {
+                    if (!uml.hasVirglDock() || (uml.vulkanIcd && !uml.hasVulkanTools())) {
                         uml.offerVirglTools()
-                        umlNotice = "旧磁盘请按构建说明升级工具，再用 uml-gpu --chromium 或 --electron。"
-                        if (gpuBrowser || !uml.hasVirglTools()) return@launch
+                        umlNotice = "旧磁盘可按构建说明离线升级 GPU 工具。"
+                        if ((gpuBrowser && !uml.hasVirglDock()) || !uml.hasVirglTools()) return@launch
                     } else {
                         umlNotice = if (gpuBrowser) "正在通过 VirGL 启动 WebGL 示例。"
                             else "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"

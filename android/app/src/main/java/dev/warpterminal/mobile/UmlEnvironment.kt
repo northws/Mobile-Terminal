@@ -58,6 +58,26 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     var gpuDriver by mutableStateOf<String?>(null)
         private set
 
+    var vulkanIcd by mutableStateOf(preferences.getBoolean("vulkanIcd", false))
+        private set
+
+    fun setVulkanWhileStopped(enabled: Boolean) {
+        if (running()) return
+        vulkanIcd = enabled
+        preferences.edit().putBoolean("vulkanIcd", enabled).apply()
+    }
+
+    var directDisplay by mutableStateOf(preferences.getBoolean("directDisplay", true))
+        private set
+    var presentation by mutableStateOf<String?>(null)
+        private set
+
+    fun setDirectDisplayWhileStopped(enabled: Boolean) {
+        if (running()) return
+        directDisplay = enabled
+        preferences.edit().putBoolean("directDisplay", enabled).apply()
+    }
+
     var memory by mutableStateOf(UmlMemory.entries.firstOrNull {
         it.name == preferences.getString("memory", UmlMemory.TWO.name)
     } ?: UmlMemory.TWO)
@@ -115,7 +135,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         check(!active)
         prepareRunner()
         val markers = UmlAction.entries.map { "req-${it.request}" } +
-            listOf("draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4")
+            listOf("draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
@@ -195,12 +215,12 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     // The guest cannot start a renderer by sending packets. Only an explicit dock
     // request starts the listener, in the app cache, for the current UML process.
-    suspend fun startVirgl() = gpuMutex.withLock {
+    suspend fun startVirgl(enableIcd: Boolean = vulkanIcd) = gpuMutex.withLock {
         val session = guest ?: throw IOException("等待 UML 启动后再试")
         withContext(Dispatchers.IO) {
             val process = synchronized(this@UmlEnvironment) {
                 check(guest === session && session.isAlive) { "UML 已关闭" }
-                renderer?.takeIf { it.isAlive } ?: launchRenderer()
+                renderer?.takeIf { it.isAlive } ?: launchRenderer(enableIcd)
             }
             val deadline = System.nanoTime() + 5_000_000_000L
             while (!gpuSocket.exists() && process.isAlive && System.nanoTime() < deadline) delay(25)
@@ -215,13 +235,17 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         }
     }
 
-    private fun launchRenderer(): Process {
+    private fun launchRenderer(enableIcd: Boolean): Process {
         val binary = File(context.applicationInfo.nativeLibraryDir, "libvirgl.so")
         gpuSocket.delete()
         gpuDriver = null
+        presentation = null
         val process = ProcessBuilder(binary.path, "--use-egl-surfaceless", "--use-gles",
             "--socket-path", gpuSocket.path).directory(runtimeDir)
             .apply {
+                if (enableIcd) environment()["UML_ICD"] = "1"
+                if (directDisplay) environment()["UML_DISPLAY_SOCKET"] =
+                    File(context.cacheDir, "uml-display.sock").path
                 environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
                 environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
                     "share/xtmp/.X11-unix/X0").path
@@ -229,10 +253,16 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             .redirectOutput(File("/dev/null")).start()
         renderer = process
         thread(isDaemon = true, name = "uml-virgl") {
-            // Discard driver/compiler diagnostics. Keep just the renderer identity in memory.
+            // Only consume renderer identity and presentation counters.
             runCatching {
                 process.errorStream.bufferedReader().useLines { lines ->
-                    for (line in lines) if (line.startsWith("UML-GPU ")) {
+                    for (line in lines) if (line.startsWith("UML-DISPLAY ")) {
+                        val status = line.removePrefix("UML-DISPLAY ").take(80)
+                        synchronized(this@UmlEnvironment) {
+                            if (renderer === process) presentation = status
+                        }
+                        if (BuildConfig.DEBUG) android.util.Log.i("UmlDisplay", status)
+                    } else if (line.startsWith("UML-GPU ")) {
                         synchronized(this@UmlEnvironment) {
                             if (renderer === process) gpuDriver = line.removePrefix("UML-GPU ").take(160)
                         }
@@ -245,6 +275,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     fun booted() = guest?.isAlive == true
     fun hasVirglTools() = File(control, "virgl-installed").isFile
+
+    fun hasVulkanTools() = File(control, "virgl-icd-v5").isFile
 
     fun hasVirglDock() = File(control, "virgl-dock-v4").isFile
 

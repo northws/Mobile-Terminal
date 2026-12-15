@@ -8,7 +8,7 @@ require() {
     fi
 }
 [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || { echo "Build host must be Linux x86_64."; missing=1; }
-for tool in git java cargo rustup aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-strip \
+for tool in git java glslangValidator xz cargo rustup aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-strip \
     make patch pkg-config python3 e2fsck resize2fs unzip curl gzip losetup apt-get cpio bc meson ninja autoreconf libtool bison flex gperf patchelf wayland-scanner file; do
     require "$tool"
 done
@@ -20,8 +20,8 @@ if command -v aarch64-linux-gnu-gcc >/dev/null; then
         fi
     done
 fi
-if ! python3 -c 'import mako' 2>/dev/null; then
-    echo 'Mesa Xlib requires python3-mako.'
+if ! python3 -c 'import mako, yaml, packaging' 2>/dev/null; then
+    echo 'Mesa requires python3-mako, python3-yaml and python3-packaging.'
     missing=1
 fi
 arm_pc=${PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu:-/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig}

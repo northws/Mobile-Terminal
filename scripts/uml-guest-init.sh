@@ -128,7 +128,7 @@ watch_requests() {
 }
 cd /root || exit 1
 mount -t hostfs -o control none "$control" || echo 'Control mount failed. Use exit to shut down.' >&2
-touch "$control/virgl-dock-v4" "$control/virgl-installed"
+touch "$control/virgl-icd-v5" "$control/virgl-dock-v4" "$control/virgl-installed"
 echo 'Mobile Terminal UML Debian. Use exit to power off, mobile-terminal-verify to test networking and Docker.'
 while :; do
     # A shutdown request interrupts wait. If the disk stays busy, resume the

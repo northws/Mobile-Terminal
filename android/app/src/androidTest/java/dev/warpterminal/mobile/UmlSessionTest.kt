@@ -26,6 +26,8 @@ class UmlSessionTest {
         val context = instrumentation.targetContext
         val gpu = InstrumentationRegistry.getArguments().getString("gpu") == "true"
         val vulkan = InstrumentationRegistry.getArguments().getString("vulkan") == "true"
+        val turnip = InstrumentationRegistry.getArguments().getString("turnip") == "true"
+        require(!turnip || vulkan)
         require(!vulkan || gpu)
         // ADB reverse terminates on Android loopback, exposed by umnetx over TCP at 10.0.2.3.
         // Scope the opt-in relay to this fresh test disk. Debian HTTPS and APT stay direct.
@@ -59,13 +61,17 @@ class UmlSessionTest {
             try {
                 if (gpu) {
                     record("virgl")
-                    runtime.startVirgl()
+                    runtime.startVirgl(enableIcd = vulkan)
                 }
                 val verified = reader.submit<Boolean> {
                     val sink = DataOutputStream(process.outputStream)
                     var sent = false
                     var outputChecked = false
                     var computeChecked = !vulkan
+                    var icdDevice = !vulkan
+                    var dispatchChecked = !vulkan
+                    var turnipDevice = false
+                    var turnipChecked = !turnip
                     var passed = false
                     var remounted = false
                     process.inputStream.bufferedReader().useLines { lines ->
@@ -78,7 +84,8 @@ class UmlSessionTest {
                                 val check = if (gpu) {
                                     record("guest-shader")
                                     "EGL_PLATFORM=surfaceless timeout 60 uml-gpu /usr/local/bin/uml-gpu-probe" +
-                                        if (vulkan) " && uml-gpu --vulkan-check" else ""
+                                        (if (vulkan) " && uml-gpu --vulkan-check && timeout 60 uml-gpu --vulkan uml-vk-dispatch" else "") +
+                                        (if (turnip) " && timeout 60 uml-gpu --turnip uml-vk-dispatch" else "")
                                 } else "${proxy}mobile-terminal-verify"
                                 val command = ("cp /host/Downloads/host /host/guest && $check " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
@@ -103,13 +110,28 @@ class UmlSessionTest {
                                 computeChecked = line.endsWith("256 compute results verified.")
                                 if (computeChecked) record("vulkan-compute")
                             }
+                            if (vulkan && line.startsWith("Vulkan 1.0 GPU ")) {
+                                val adreno = "Adreno" in line && "vendor 0x5143" in line
+                                if ("Turnip" in line) turnipDevice = adreno else icdDevice = adreno
+                                instrumentation.sendStatus(2, Bundle().apply { putString("guestVulkan", line.take(320)) })
+                            }
+                            if (vulkan && line == "Guest SPIR-V: 1024 results verified.") {
+                                if (turnipDevice) {
+                                    turnipChecked = true
+                                    record("turnip-spirv")
+                                } else if (icdDevice) {
+                                    dispatchChecked = true
+                                    record("guest-spirv")
+                                }
+                            }
                             if (!gpu && line.contains("Hello from Docker!")) {
                                 outputChecked = true
                                 record("container-output")
                             }
                             if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
-                                passed = line == "UML-TEST-OK" && outputChecked && computeChecked
+                                passed = line == "UML-TEST-OK" && outputChecked && computeChecked &&
+                                    icdDevice && dispatchChecked && turnipChecked
                                 if (passed) record("shutdown")
                                 runtime.request(UmlAction.SHUTDOWN)
                             }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml ]] ||
-        [[ $# -eq 2 && ${2:-} != --docker-via-adb && ${2:-} != --gpu && ${2:-} != --vulkan ]]; then
-    echo 'Usage: scripts/test-device [--uml [--docker-via-adb | --gpu | --vulkan]]' >&2
+        [[ $# -eq 2 && ${2:-} != --docker-via-adb && ${2:-} != --gpu && ${2:-} != --vulkan && ${2:-} != --turnip ]]; then
+    echo 'Usage: scripts/test-device [--uml [--docker-via-adb | --gpu | --vulkan | --turnip]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -14,7 +14,7 @@ fi
 [[ -f "$(apk_path)" ]] || bash "$root/scripts/build-debug"
 package=$("$sdk/build-tools/36.0.0/aapt" dump badging "$(apk_path)" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 [[ $package == dev.warpterminal.mobile.beta || $package == dev.warpterminal.mobile.beta.preview ||
-   $package == dev.warpterminal.mobile.beta.gpuqa ]] || {
+   $package == dev.warpterminal.mobile.beta.gpuqa || $package == dev.warpterminal.mobile.beta.gpu5 ]] || {
     echo 'Build the beta APK before running device tests.' >&2; exit 1;
 }
 checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"
@@ -24,6 +24,7 @@ export ANDROID_HOME="$sdk"
 gradle_args=()
 if [[ $package == *.preview ]]; then gradle_args+=(-PwarpIsolatedTest=true); fi
 if [[ $package == *.gpuqa ]]; then gradle_args+=(-PwarpGpuTest=true); fi
+if [[ $package == *.gpu5 ]]; then gradle_args+=(-PwarpGpu5Test=true); fi
 run_gradle --no-daemon "${gradle_args[@]}" :app:assembleDebugAndroidTest
 "$adb" shell getprop ro.product.model
 "$adb" shell getprop ro.build.version.release
@@ -35,6 +36,8 @@ if [[ ${1:-} == --uml ]]; then
     args=(-e uml true -e class dev.warpterminal.mobile.UmlSessionTest)
     if [[ ${2:-} == --gpu ]]; then
         args+=(-e gpu true)
+    elif [[ ${2:-} == --turnip ]]; then
+        args+=(-e gpu true -e vulkan true -e turnip true)
     elif [[ ${2:-} == --vulkan ]]; then
         args+=(-e gpu true -e vulkan true)
     elif [[ ${2:-} == --docker-via-adb ]]; then

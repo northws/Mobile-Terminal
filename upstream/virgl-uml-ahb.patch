@@ -1,0 +1,68 @@
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -87,6 +87,7 @@
+    GLuint gl_id;
+    GLenum target;
+
++   void *uml_ahb;
+    GLuint tbo_tex_id;/* tbos have two ids to track */
+    bool y_0_top;
+
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -8655,6 +8655,8 @@
+ #endif
+ }
+
++#include "uml-ahb.c"
++
+ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+                                         enum virgl_formats format,
+                                         void *image_oes)
+@@ -8707,7 +8709,9 @@
+
+    debug_texture(__func__, gr);
+
+-   if (image_oes) {
++   if (!image_oes && uml_bind_scanout(gr)) {
++      /* Storage has already been bound to the output texture. */
++   } else if (image_oes) {
+       if (has_bit(gr->storage_bits, VREND_STORAGE_GL_IMMUTABLE) &&
+           has_feature(feat_egl_image_storage)) {
+          glEGLImageTargetTexStorageEXT(gr->target, (GLeglImageOES) image_oes, NULL);
+@@ -8903,6 +8907,7 @@
+
+ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+ {
++   if (res->uml_ahb) AHardwareBuffer_release(res->uml_ahb);
+    if (has_bit(res->storage_bits, VREND_STORAGE_GL_TEXTURE)) {
+       glDeleteTextures(1, &res->gl_id);
+    } else if (has_bit(res->storage_bits, VREND_STORAGE_GL_BUFFER)) {
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -374,6 +374,7 @@
+    void *d3d_tex2d;
+ };
+
++VIRGL_EXPORT void *virgl_uml_scanout(uint32_t handle);
+ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
+                                                   struct virgl_renderer_resource_info *info);
+
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -511,6 +511,15 @@
+    return ret;
+ }
+
++void *virgl_uml_scanout(uint32_t handle)
++{
++   struct virgl_resource *res = virgl_resource_lookup(handle);
++   struct vrend_resource *gr = res ? (struct vrend_resource *)res->pipe_resource : NULL;
++   if (!gr || !gr->uml_ahb) return NULL;
++   glFinish();
++   return gr->uml_ahb;
++}
++
+ int virgl_renderer_resource_get_info(int res_handle,
+                                      struct virgl_renderer_resource_info *info)
+ {

@@ -1,5 +1,46 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta5 · AHardwareBuffer 直显、Vulkan ICD 和 Turnip，2026-12-15
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，SM8850P，Android 17 / API 37，ARM64，4 KiB 系统页，Adreno 840，PC 模式。无线 ADB 安装 `dev.warpterminal.mobile.beta.gpu5`，应用名 Mobile Terminal (GPU 5)，版本号 22。设备原有的 `beta`、`beta.preview` 和 `beta.gpuqa` 均在运行 UML，未覆盖它们的 APK 或磁盘。标准包只做构建和内容比对。未发 Release。
+
+### 构建和主机测试
+
+- 本轮在 WSL2 分阶段构建。复用上次的两个 UML 内核、Xwayland 和 Debian 基础盘，重新编译 TAWC 合成器、virglrenderer、客体 Mesa 前端、Vulkan ICD、Turnip 与 umnetx。Turnip 使用 NDK r29、Mesa 26.3.2 和 KGSL，验证归档签名。最终 APK 使用增量构建的渲染器和客体工具，重新安装离线包并压缩磁盘。`dpkg --audit`、ARM64 链接检查、`e2fsck -fn`、Gradle clean 构建、签名 v2 和 APK 校验通过。压缩磁盘 832,481,842 字节，SHA-256 为 `2d51d6352f01713e866a97c04d10786611e687f28277228d021f34593be98eea`。
+- 标准 APK 899,496,257 字节，SHA-256 为 `3834b4292ec9bac1a4f5308bb77133fcad28304cb867e821102f7b1845c8f1bf`。独立包 899,496,273 字节，SHA-256 为 `f5df184776d71cd5503882bf83a3f03f63d038992dcb842f4b7bb7d15c588244`。已核对安装后的 `base.apk`。两个包的 65 个原生库及 UML 资产逐项 SHA-256 一致。
+- `scripts/doctor` 和 `scripts/test-host` 通过。后者在私有挂载命名空间内使用 Xvfb，包含 18 项 JVM、2 项 Rust、UML 控制台和 Bash PTY、XCB 像素与回退、umnetx 数据和 FIN 及空闲 CPU 回归。`scripts/test-uml-vulkan` 用 Linux Vulkan 加载器、私有 ICD、独立服务进程和 Lavapipe 测试计算、离屏三角形、超长包、错误对象编号和截断数据。主机 GPU 结果为软件渲染。
+
+### Vulkan 真机结果
+
+等效 `bash scripts/test-device --uml --turnip` 的临时盘测试通过，`Time: 160.188`、`umlStage=verified`、`OK (1 test)`。测试中后台安装一度停止推进，调起该包主界面后继续。验证了文件交换、客体 `virgl (Adreno (TM) 840)` 的 EGL 双帧红绿三角形和蓝色背景、Android 的 Qualcomm 驱动身份、只读重挂载及正常关机。另在新建的 2 GiB 内存、16 GiB 持久盘打开「客体 Vulkan ICD」，分别运行 `vulkaninfo --summary`、`uml-vk-dispatch` 和交叉编译的独立图形程序。
+
+| 路径 | 设备及接口 | 实际结果 |
+| --- | --- | --- |
+| 固定计算探针 | Android Vulkan 1.4.295，Adreno 840 | 256 个随机输入全部符合预期 |
+| 客体 `--vulkan` | Vulkan 1.0.0，Adreno (TM) 840，`0x5143` | 客体提交 SPIR-V，1,024 项通过，离屏图形通过 |
+| 客体 `--turnip` | Vulkan 1.0.0，Turnip Adreno (TM) 840，`0x5143` | 另一条独立连接，1,024 项通过，离屏图形通过 |
+
+另在 Android shell 直接加载同一 Turnip 库，识别出一个物理设备，报告 Vulkan 1.4，计算通过。应用内的 Turnip 测试由独立渲染子进程在应用 UID 下执行，不依赖 shell 或 ADB 代理。两种客体后端都使用标准 Linux `libvulkan.so.1`。绘图测试创建 96×64 RGBA8 图像、渲染通道、顶点与片段着色器，绘制后显式复制到 staging buffer 并映射验证。中心像素的 32 位小端值为 `ff0000ff`，角落为 `ffff0000`。首次通过 Windows 管道传输的 ELF 摘要不符，改用 `adb push` 并核对摘要后，两种驱动均退出 0。`bash scripts/build-uml-vk-triangle` 生成的程序 SHA-256 为 `cb0f32769b3e95fdc6909aa7b357158a8cd85cb6e9bd702e4a03e950f8a90b8d`。
+
+### 显示与传输
+
+- 最终包在程序坞启动 VirGL，926×650 齿轮记录 `AHB=1680 XCB=0`。关机关闭直显后再启动，记录 `AHB=0 XCB=1440`。截图中的齿轮颜色、方向一致。测试后恢复直显。独立「Adreno GLES」窗口报告「Adreno 检测通过」和 `Qualcomm · Adreno (TM) 840`。
+- Chromium GPU 和 Electron GPU 均显示 `WebGL OK` 和 `ANGLE (Mesa/X.org, virgl (Adreno (TM) 840), OpenGL ES 3.2)`。WebGL 1、2 的右半幅像素依次为 `[0,0,255,255]`、`[0,255,0,255]`。延迟截图仍正常，Electron 45.7.0 另报告 GPU compositing、rasterization enabled。两个窗口分别使用窗口菜单关闭。两者走 ANGLE GLES，未启用浏览器 Vulkan。
+- 在合入 Vulkan 前的同版 AHB 测试包上，复用 Beta4 的客体 Mesa 和 `uml-gpu-bench`，同一设备同一窗口每组运行 17 秒，以下是 `vec0` 双向增量和三次约 5 秒提交速度的中位数。窗口初次缩放时 300×300 有 `status=5`，稳定后 926×650 为 `status=0`。计数器包含其他网络流量。
+
+| 程序 | 客体回传字节 | AHB 宿主呈现字节 | 降幅 | 客体回传 FPS | AHB FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GLX `glxgears` | 983,980,894 | 4,269,047 | 99.57% | 10.840 | 59.990 |
+| GLES `es2gears_x11` | 819,138,514 | 2,352,227 | 99.71% | 9.274 | 60.000 |
+
+这里比较的是客体回传与 AHB 直显。Beta4 的 XCB 路径已能避免双向像素回传，提交速度高于本次等待合成确认的直显路径。直显以减少宿主 CPU 整帧回读为目标，约每 4 秒收到 240 次合成确认。以上数字不衡量显示面板帧率、浏览器性能、功耗或端到端延迟。未对驱动内部拷贝做追踪。局部更新、显式读取、无法匹配的窗口或纹理仍可能触发回读。
+
+### Docker 和测试边界
+
+新盘启动后 Docker 未运行。客体 HTTPS 访问 Debian 正常，`mobile-terminal-docker` 按需启动成功。Docker Hub 直连等待响应头超时。按 [Docker 官方 ARM64 清单](https://github.com/docker-library/repo-info/blob/master/repos/hello-world/remote/latest.md) 的摘要，从 `docker.m.daocloud.io/library/hello-world@sha256:5099b89d7666cc2186cad769ddc262ddc7c335b33f5fe79f9ffe50a01282b23e` 拉取，镜像 ID 为 `sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688`，运行输出 `Hello from Docker!`。关机重启后 Docker 仍按需启动，给该 ID 添加本地 `hello-world:latest` 标签，`docker run --rm --pull=never hello-world` 再次成功。未更改默认镜像源，未使用 ADB 端口转发。独立包已正常关机，仅该包保留本轮新盘、Docker 缓存和已启用的 ICD 选项。新安装默认关闭 ICD。
+
+本轮未复测 APT、完整 tawcroot、Android 模拟器、16 KiB 设备或其他 GPU。尚未验证复杂多窗口重绘、长时间负载、并行队列和 Vulkan 一致性。当前 ICD 不提供 WSI、交换链或跨内核共享显存。详细约束见 [UML 运行说明](uml-runtime.md#vulkan-和-turnip-的范围)。
+
 ## 0.3.0-beta4 · UML 宿主呈现和 WebGL，2026-12-15
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 系统页，Adreno 840，PC 模式）。独立调试包 `dev.warpterminal.mobile.beta.gpuqa`（版本 21，Mobile Terminal (GPU)）经 USB ADB 覆盖本轮实验包。设备上已有 `beta` 和 `beta.preview` 在运行 UML，本轮没有覆盖这两个包或使用它们的磁盘。标准 beta4 包完成构建和比对，未安装到平板。未发 Release。

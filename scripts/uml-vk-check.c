@@ -34,6 +34,6 @@ int main(void) {
     }
     printf("Android Vulkan %u.%u.%u / %s: %u compute results verified.\n",
            reply.api >> 22, (reply.api >> 12) & 1023, reply.api & 4095, reply.device, UML_VK_COUNT);
-    puts("Host compute probe only. No guest Vulkan ICD or Turnip passthrough.");
+    puts("Fixed host probe. Use uml-gpu --vulkan uml-vk-dispatch for the guest ICD.");
     return 0;
 }

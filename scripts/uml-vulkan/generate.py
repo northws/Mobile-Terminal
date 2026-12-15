@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Generate matching Vulkan 1.0 marshallers from the pinned Mesa registry.
+
+Both sides use little-endian LP64. Only plain values cross verbatim. Nested
+pointers are serialized in declaration order and rebuilt in a bounded arena.
+The server replaces every handle with a typed, connection-local object.
+"""
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+xml = ET.parse(sys.argv[1])
+types = {n.findtext('name', n.get('name')): n for n in xml.findall('types/type')}
+commands = {n.findtext('proto/name'): n for n in xml.findall('commands/command')}
+api = [n.get('name') for n in xml.findall('./feature[@number="1.0"]/require/command')]
+handles = sorted(t for t, n in types.items() if n.get('category') == 'handle')
+custom = {'vkGetInstanceProcAddr', 'vkGetDeviceProcAddr', 'vkMapMemory', 'vkUnmapMemory',
+          'vkEnumerateInstanceExtensionProperties', 'vkEnumerateDeviceExtensionProperties',
+          'vkEnumerateInstanceLayerProperties', 'vkEnumerateDeviceLayerProperties'}
+
+
+def typename(p):
+    return p.findtext('type')
+
+
+def name(p):
+    return p.findtext('name')
+
+
+def declaration(p):
+    return (p.text or '') + typename(p) + (p.find('type').tail or '') + name(p) + (p.find('name').tail or '')
+
+
+def pointer(p):
+    return '*' in declaration(p) or '[' in declaration(p)
+
+
+def dispatch(t):
+    return types[t].findtext('type') == 'VK_DEFINE_HANDLE'
+
+
+def count(p, prefix=''):
+    n = p.get('len', '')
+    if name(p) == 'pCode':
+        return f'{prefix}codeSize / 4'
+    if name(p) == 'pSampleMask':
+        return f'((uint64_t){prefix}rasterizationSamples + 31) / 32'
+    if name(p) == 'blendConstants':
+        return '4'
+    if not n:
+        return '1'
+    if not prefix and n.startswith('p') and '->' not in n:
+        return f'*{n}'
+    return prefix + n
+
+
+def active(n):
+    # The unused descriptor arrays are undefined, even if their addresses happen to be nonzero.
+    return {'pImageInfo': 'v->descriptorType <= 3 || v->descriptorType == 10',
+            'pBufferInfo': 'v->descriptorType >= 6 && v->descriptorType <= 9',
+            'pTexelBufferView': 'v->descriptorType == 4 || v->descriptorType == 5'}.get(n)
+
+
+class Generator:
+    def __init__(self, host):
+        self.host = host
+        self.structs = {}
+        self.calls = []
+
+    def translate(self, t, var, size):
+        if t in handles:
+            return f'objects((void *)({var}), {size}, T_{t}, {int(dispatch(t))});'
+        if t in types and types[t].get('category') == 'struct':
+            if t not in self.structs:
+                self.write_struct(t)
+            if self.structs[t]:
+                return f'for (size_t i=0; i<({size}); ++i) x_{t}(({t} *)({var}) + i);'
+        return ''
+
+    def field(self, p, prefix=''):
+        t, n = typename(p), name(p)
+        v = prefix + n
+        if not pointer(p):
+            return self.translate(t, '&' + v, '1')
+        if n == 'pNext' or t == 'VkAllocationCallbacks':
+            return f'{v} = NULL;'
+        if n in ('ppEnabledLayerNames', 'ppEnabledExtensionNames'):
+            totals = 'enabledLayerCount' if 'Layer' in n else 'enabledExtensionCount'
+            return f'v->{totals} = 0; {v} = NULL;'
+        if t == 'char':
+            return f'string_field(&{v});'
+        size = count(p, prefix)
+        inner = self.translate(t, v, 'amount')
+        unit = '1' if t == 'void' else f'sizeof({t})'
+        cond = active(n) if prefix else None
+        if cond and not self.host:
+            cond = f'({cond}) && {v}'
+        else:
+            cond = v
+        data = f'pull(bytes)' if self.host else f'push({v}, bytes)'
+        set_data = f'{v} = {data};'
+        if not self.host and prefix:
+            inner += f' {v} = NULL;'
+        if self.host:
+            cond = 'false'
+        return f'''{{
+        size_t amount = {size};
+        size_t bytes = checked_size(amount, {unit});
+        if (present(!!({cond}))) {{ {set_data} {inner} }}
+        {f'else {v} = NULL;' if self.host else ''}
+    }}'''
+
+    def write_struct(self, t):
+        body = []
+        for p in types[t].findall('member'):
+            if name(p) == 'sType' and self.host and p.get('values'):
+                body.append(f'if (v->sType != {p.get("values")}) fail();')
+            if t == 'VkApplicationInfo' and name(p) == 'apiVersion':
+                body.append('v->apiVersion = VK_API_VERSION_1_0;')
+            if t == 'VkShaderModuleCreateInfo' and name(p) == 'codeSize':
+                body.append('if (!v->codeSize || (v->codeSize & 3)) fail();')
+            if '[' in declaration(p):
+                assert typename(p) not in handles
+                continue
+            field = self.field(p, 'v->')
+            if field:
+                body.append(field)
+        self.structs[t] = ('static void x_' + t + '(' + t + ' *v) {\n    ' + '\n    '.join(body) + '\n}\n') if body else ''
+
+    def command(self, op, cmd):
+        node = commands[cmd]
+        params = node.findall('param')
+        ret = node.findtext('proto/type')
+        result = ret == 'VkResult'
+        assert result or ret == 'void'
+        args = ', '.join(name(p) for p in params)
+        proto = ', '.join(declaration(p) for p in params)
+        out = []
+        pre, post = [], []
+        for p in params:
+            t, n = typename(p), name(p)
+            if self.host:
+                pre.append(f'{t} {"*" if pointer(p) else ""}{n} = {{0}};')
+            if t == 'VkAllocationCallbacks':
+                continue
+            if not pointer(p):
+                pre.append(f'input(&{n}, sizeof({n}));')
+                if t in handles and not self.host:
+                    pre[-1] = f'send_object((uintptr_t){n}, {int(dispatch(t))});'
+                    continue
+                if t in handles and (cmd == 'vkFreeMemory' or cmd.startswith('vkDestroy')) and p is params[-2]:
+                    pre.append(f'uintptr_t old_{n} = (uintptr_t){n};')
+                    post.append(f'forget(old_{n});')
+            elif 'const' not in declaration(p):
+                amount = count(p)
+                if amount.startswith('*') and not self.host:
+                    amount = 'capacity'
+                unit = '1' if t == 'void' else f'sizeof({t})'
+                pre.append(f'size_t bytes_{n} = checked_size({amount}, {unit});')
+                if self.host:
+                    pre.append(f'if (present(false)) {n} = alloc_zero(bytes_{n});')
+                    if not amount.startswith('*'):
+                        pre.append(f'if (!{n}) fail();')
+                else:
+                    pre.append(f'present({n} != NULL);')
+                if n.endswith('Count') or n == 'pDataSize':
+                    pre.append(f'if (!{n}) fail();')
+                    if self.host:
+                        pre.append(f'input({n}, sizeof(*{n}));')
+                    else:
+                        array = name(params[-1])
+                        pre.append(f'{t} capacity = {array} ? *{n} : 0; input(&capacity, sizeof(capacity));')
+                if t in handles:
+                    out.append(f'if ({n}) output_objects({n}, bytes_{n}/8, T_{t}, {int(dispatch(t))});')
+                else:
+                    out.append(f'if ({n}) output({n}, bytes_{n});')
+                continue
+            pre.append(self.field(p))
+        if self.host:
+            body = [f'case {op}: {{', *pre, 'check_end();']
+            if cmd == 'vkCreateInstance':
+                body.append('if (turnip && active_instance) fail();')
+                post.append('if (turnip && result == VK_SUCCESS) active_instance = *pInstance;')
+            if cmd == 'vkDestroyInstance':
+                post.append('active_instance = VK_NULL_HANDLE;')
+            call = f'DRIVER({cmd})({args})'
+            body.append(('VkResult result = ' if result else '') + call + ';')
+            if cmd == 'vkGetPhysicalDeviceProperties':
+                body.append('limit_properties(pProperties);')
+            if cmd == 'vkAllocateMemory':
+                post.append('if (result == VK_SUCCESS) record_size(*pMemory, pAllocateInfo->allocationSize);')
+            if result:
+                body.append('output(&result, sizeof(result));')
+            body.extend([*out,*post,'break; }'])
+        else:
+            error = 'VK_ERROR_DEVICE_LOST' if result else ''
+            body = [f'static {ret} wrap_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
+            if cmd in ('vkQueueSubmit','vkQueueBindSparse','vkFlushMappedMemoryRanges'):
+                body.append('sync_mappings(true);')
+            if cmd == 'vkFreeMemory':
+                body.append('drop_map(memory);')
+            body.extend([*pre, f'call_host({op});'])
+            if result:
+                body.append('VkResult result; output(&result,sizeof(result));')
+            body.extend(out)
+            if cmd in ('vkWaitForFences','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus','vkInvalidateMappedMemoryRanges'):
+                body.append('if (result == VK_SUCCESS) sync_mappings(false);')
+            body += ['end_call();', 'return result;' if result else '', '}']
+        self.calls.append('\n    '.join(body))
+
+    def generate(self):
+        for op, cmd in enumerate(api, 1):
+            if cmd not in custom:
+                self.command(op, cmd)
+        return '\n'.join(self.structs.values()), '\n'.join(self.calls)
+
+
+out = Path(sys.argv[2])
+for host in (True, False):
+    structs, calls = Generator(host).generate()
+    if host:
+        calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
+    else:
+        calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
+        for cmd in api:
+            calls += f'    ENTRY({cmd});\n'
+        calls += '    return NULL;\n}\n'
+    (out / ('server.inc' if host else 'client.inc')).write_text(structs + calls + "\n")
+(out / 'objects.inc').write_text('enum { ' + ', '.join('T_' + t for t in handles) + ' };\n')
