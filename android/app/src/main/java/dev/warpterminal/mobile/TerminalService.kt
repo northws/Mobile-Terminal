@@ -325,6 +325,10 @@ class TerminalService : Service() {
                         uml.offerVirglTools()
                         umlNotice = "旧磁盘可按构建说明离线升级 GPU 工具。"
                         if ((gpuBrowser && !uml.hasVirglDock()) || !uml.hasVirglTools()) return@launch
+                    } else if (native && !uml.hasScanoutTools()) {
+                        // A beta7 client can keep using the original WSI and VirGL protocol.
+                        uml.offerWaylandGpu()
+                        umlNotice = "已提供离线升级包。按构建说明更新客体工具可启用 Vulkan 直显。"
                     } else {
                         umlNotice = if (gpuBrowser) "正在通过 VirGL 启动 WebGL 示例。"
                             else "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"

@@ -28,7 +28,8 @@ int main(void)
    VkFence fence = VK_NULL_HANDLE;
    void *map = NULL;
 #define CHECK(call) do { VkResult result = (call); if (result != VK_SUCCESS) { fprintf(stderr, "%s failed (%d)\n", #call, result); goto done; } } while (0)
-   VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+   VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
+   VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
    CHECK(vkCreateInstance(&ic, NULL, &instance));
    uint32_t n = 0;
    VkPhysicalDevice devices[8], gpu = VK_NULL_HANDLE;
@@ -44,6 +45,15 @@ int main(void)
       break;
    }
    if (!gpu) goto done;
+   VkPhysicalDeviceSubgroupProperties subgroup = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+   VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, .pNext = &subgroup};
+   VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
+   vkGetPhysicalDeviceProperties2(gpu, &props);
+   if (!props.properties.vendorID || !subgroup.subgroupSize || props.pNext != &id || id.pNext != &subgroup ||
+       subgroup.pNext || subgroup.sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES) goto done;
+   VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+   vkGetPhysicalDeviceFeatures2(gpu, &features);
+   features.features = (VkPhysicalDeviceFeatures){0};
    status = 2;
    VkQueueFamilyProperties families[32];
    n = 32;
@@ -51,14 +61,24 @@ int main(void)
    uint32_t family = 0;
    while (family < n && !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++family;
    if (family == n) goto done;
-   float priority = 1.0f;
+   float priority[2] = {1.0f, 0.5f};
+   uint32_t queues = families[family].queueCount > 1 ? 2 : 1;
    VkDeviceQueueCreateInfo qc = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-      .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
+      .queueFamilyIndex = family, .queueCount = queues, .pQueuePriorities = priority};
+   const char *extensions[] = {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+      VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME};
    VkDeviceCreateInfo dc = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-      .queueCreateInfoCount = 1, .pQueueCreateInfos = &qc};
+      .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qc,
+      .enabledExtensionCount = 3, .ppEnabledExtensionNames = extensions};
    CHECK(vkCreateDevice(gpu, &dc, NULL, &device));
    VkQueue queue;
-   vkGetDeviceQueue(device, family, 0, &queue);
+   vkGetDeviceQueue(device, family, queues-1, &queue);
+   if (queues == 2) {
+      VkQueue first;
+      vkGetDeviceQueue(device, family, 0, &first);
+      if (!first || !queue || first == queue) goto done;
+      CHECK(vkQueueSubmit(first, 0, NULL, VK_NULL_HANDLE));
+   }
    status = 3;
    VkBufferCreateInfo bc = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       .size = sizeof(items), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
@@ -66,16 +86,30 @@ int main(void)
    VkMemoryRequirements req;
    VkPhysicalDeviceMemoryProperties mem;
    vkGetBufferMemoryRequirements(device, buffer, &req);
+   VkBufferMemoryRequirementsInfo2 info = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2, .buffer = buffer};
+   VkMemoryDedicatedRequirements dedicate = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
+      .requiresDedicatedAllocation = UINT32_MAX};
+   VkMemoryRequirements2 req2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicate};
+   PFN_vkGetBufferMemoryRequirements2KHR get = (PFN_vkGetBufferMemoryRequirements2KHR)
+      vkGetDeviceProcAddr(device, "vkGetBufferMemoryRequirements2KHR");
+   PFN_vkBindBufferMemory2KHR bind = (PFN_vkBindBufferMemory2KHR)vkGetDeviceProcAddr(device, "vkBindBufferMemory2KHR");
+   if (!get || !bind) goto done;
+   get(device, &info, &req2);
+   if (req2.pNext != &dedicate || dedicate.requiresDedicatedAllocation > 1 || req.size != req2.memoryRequirements.size ||
+       req.memoryTypeBits != req2.memoryRequirements.memoryTypeBits) goto done;
    vkGetPhysicalDeviceMemoryProperties(gpu, &mem);
    uint32_t flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
    uint32_t t = 0;
    for (; t < mem.memoryTypeCount; ++t)
       if ((req.memoryTypeBits & (1u << t)) && (mem.memoryTypes[t].propertyFlags & flags) == flags) break;
    if (t == mem.memoryTypeCount) goto done;
-   VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+   VkMemoryDedicatedAllocateInfo dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buffer};
+   VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &dedicated,
       .allocationSize = req.size, .memoryTypeIndex = t};
    CHECK(vkAllocateMemory(device, &alloc, NULL, &memory));
-   CHECK(vkBindBufferMemory(device, buffer, memory, 0));
+   VkBindBufferMemoryInfo binding2 = {.sType = VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, .buffer = buffer, .memory = memory};
+   CHECK(bind(device, 1, &binding2));
+   printf("Instance 1.1 subgroup=%u queues=%u dedicated=ok\n", subgroup.subgroupSize, queues);
    CHECK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &map));
    memcpy(map, items, sizeof(items));
    status = 4;

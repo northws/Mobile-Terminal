@@ -1,0 +1,61 @@
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -88,5 +88,6 @@
+    GLenum target;
+
+-   void *uml_ahb;
++   void *uml_ahb, *uml_image, *uml_display;
++   int uml_retired;
+    GLuint tbo_tex_id;/* tbos have two ids to track */
+    bool y_0_top;
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -8908,5 +8908,5 @@
+ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+ {
+-   if (res->uml_ahb) AHardwareBuffer_release(res->uml_ahb);
++   if (res->uml_ahb) uml_release_scanout(res);
+    if (has_bit(res->storage_bits, VREND_STORAGE_GL_TEXTURE)) {
+       glDeleteTextures(1, &res->gl_id);
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -375,5 +375,5 @@
+ };
+
+-VIRGL_EXPORT void *virgl_uml_scanout(uint32_t handle);
++VIRGL_EXPORT void *virgl_uml_scanout(uint32_t handle, int *fence, int **retired);
+ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
+                                                   struct virgl_renderer_resource_info *info);
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -27,4 +27,5 @@
+
+ #include <epoxy/gl.h>
++#include <epoxy/egl.h>
+
+ #include <sys/stat.h>
+@@ -512,9 +513,23 @@
+ }
+
+-void *virgl_uml_scanout(uint32_t handle)
++void *virgl_uml_scanout(uint32_t handle, int *fence, int **retired)
+ {
+    struct virgl_resource *res = virgl_resource_lookup(handle);
+    struct vrend_resource *gr = res ? (struct vrend_resource *)res->pipe_resource : NULL;
+    if (!gr || !gr->uml_ahb) return NULL;
++   if (fence && retired) {
++      if (gr->uml_retired >= 0) return NULL;
++      *retired = &gr->uml_retired;
++      EGLDisplay display = eglGetCurrentDisplay();
++      if (display != EGL_NO_DISPLAY && epoxy_has_egl_extension(display, "EGL_ANDROID_native_fence_sync")) {
++         EGLSyncKHR sync = eglCreateSyncKHR(display, EGL_SYNC_NATIVE_FENCE_ANDROID, NULL);
++         if (sync != EGL_NO_SYNC_KHR) {
++            glFlush();
++            *fence = eglDupNativeFenceFDANDROID(display, sync);
++            eglDestroySyncKHR(display, sync);
++            if (*fence >= 0) return gr->uml_ahb;
++         }
++      }
++   }
+    glFinish();
+    return gr->uml_ahb;

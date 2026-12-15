@@ -48,14 +48,16 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
       return 2;
 #ifdef __ANDROID__
    if (getenv("UML_WAYLAND")) {
-      AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id);
+      int fence = -1, *retired = NULL;
+      AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id, &fence, &retired);
       uint32_t header[] = {xid, w, h, 0x574c0000u | (info.virgl_format == VIRGL_FORMAT_B8G8R8A8_UNORM),
                            request[4], request[5], request[6]};
-      bool sent = buffer && uml_send_buffer(buffer, header, sizeof(header));
+      bool sent = buffer && uml_send_buffer(buffer, header, sizeof(header), retired, fence);
+      if (fence >= 0) close(fence);
       static uint32_t frames, fallback;
       uint32_t count = sent ? ++frames : ++fallback;
       if (count == 1 || count % 240 == 0)
-         fprintf(stderr, "UML-DISPLAY wayland %ux%u AHB=%u fallback=%u\n", w, h, frames, fallback);
+         fprintf(stderr, "UML-DISPLAY wayland %ux%u AHB=%u fallback=%u fence=%d\n", w, h, frames, fallback, fence >= 0);
       return sent ? 0 : 10;
    }
 #endif
@@ -72,10 +74,10 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
       return 5;
 
 #ifdef __ANDROID__
-   AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id);
+   AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id, NULL, NULL);
    static uint32_t direct, readbacks;
    uint32_t header[] = {xid, w, h, depth};
-   bool shown = buffer && uml_send_buffer(buffer, header, sizeof(header));
+   bool shown = buffer && uml_send_buffer(buffer, header, sizeof(header), NULL, -1);
    if (shown) ++direct; else ++readbacks;
    if ((shown ? direct : readbacks) == 1 || (direct + readbacks) % 240 == 0)
       fprintf(stderr, "UML-DISPLAY %s %ux%u AHB=%u XCB=%u\n",

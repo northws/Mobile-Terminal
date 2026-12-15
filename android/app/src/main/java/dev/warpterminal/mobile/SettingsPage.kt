@@ -102,7 +102,7 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                             onClick = { service.uml.setVulkanWhileStopped(!service.uml.vulkanIcd) },
                                             enabled = !service.uml.running(),
                                             label = { Text("客体 Vulkan ICD（实验性，关机后可切换）") })
-                                        Text("启用后客体可向 Android 驱动提交着色器和命令，仅限可信环境。启动 VirGL 后用 uml-gpu --vulkan uml-vk-dispatch 测试系统驱动，或把 --vulkan 改为 --turnip 测试 Mesa KGSL。原生窗口可用 uml-wayland uml-gpu --turnip uml-vk-window 测试。")
+                                        Text("启用后客体可向 Android 驱动提交着色器和命令，仅限可信环境。启动 VirGL 后用 uml-gpu --vulkan uml-vk-dispatch 测试系统驱动，或把 --vulkan 改为 --turnip 测试 Mesa KGSL。原生窗口用 uml-wayland uml-gpu --turnip uml-vk-window 测试。RGBA8 窗口优先通过硬件缓冲区呈现，创建时不兼容会改用共享内存。")
                                         FilterChip(selected = service.uml.directDisplay,
                                             onClick = { service.uml.setDirectDisplayWhileStopped(!service.uml.directDisplay) },
                                             enabled = !service.uml.running(),

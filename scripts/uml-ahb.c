@@ -4,14 +4,64 @@
 #include <android/hardware_buffer.h>
 #include <epoxy/egl.h>
 
+#include <sys/eventfd.h>
+
+/* Per forked vtest worker. Only recycle after both resource destruction and
+ * retirement by the compositor. Losing a notification just loses a cache hit. */
+struct uml_cached_image {
+   AHardwareBuffer *buffer;
+   EGLDisplay display;
+   EGLImageKHR image;
+   int retired;
+   unsigned w, h;
+};
+static struct uml_cached_image uml_pool[6];
+static unsigned uml_cursor, uml_allocs, uml_hits;
+
+static void uml_evict(struct uml_cached_image *slot)
+{
+   if (!slot->buffer) return;
+   close(slot->retired);
+   eglDestroyImageKHR(slot->display, slot->image);
+   AHardwareBuffer_release(slot->buffer);
+   slot->buffer = NULL;
+}
+
+static void uml_release_scanout(struct vrend_resource *gr)
+{
+   unsigned w = gr->base.width0, h = gr->base.height0;
+   struct uml_cached_image entry = {gr->uml_ahb, gr->uml_display, gr->uml_image, gr->uml_retired, w, h};
+   if (entry.retired < 0) {
+      eglDestroyImageKHR(entry.display, entry.image);
+      AHardwareBuffer_release(entry.buffer);
+      return;
+   }
+   unsigned capacity = ARRAY_SIZE(uml_pool);
+   unsigned pixels = w * h;
+   for (unsigned i = 0; i < capacity; ++i)
+      if (uml_pool[i].buffer) pixels += uml_pool[i].w * uml_pool[i].h;
+   /* Allow three 2778x1950 desktop frames. Still cap nominal RGBA
+    * storage at 64 MiB, including in-flight leases. */
+   do {
+      struct uml_cached_image *slot = &uml_pool[uml_cursor++ % capacity];
+      if (slot->buffer) pixels -= slot->w * slot->h;
+      uml_evict(slot);
+      if (pixels <= 16777216) {
+         *slot = entry;
+         return;
+      }
+   } while (true);
+}
+
 static bool uml_bind_scanout(struct vrend_resource *gr)
 {
    struct pipe_resource *p = &gr->base;
    if (!getenv("UML_DISPLAY_SOCKET") || gr->target != GL_TEXTURE_2D ||
        !(p->bind & (VIRGL_BIND_DISPLAY_TARGET | VIRGL_BIND_SCANOUT)) ||
        (p->format != VIRGL_FORMAT_B8G8R8X8_UNORM && p->format != VIRGL_FORMAT_B8G8R8A8_UNORM) ||
-       p->last_level || p->nr_samples > 1 || p->array_size != 1 || p->depth0 != 1 || gr->y_0_top ||
-       p->width0 > 4096 || p->height0 > 4096 || p->width0 * p->height0 > 8388608)
+       p->last_level || p->nr_samples > 1 || p->array_size != 1 || gr->y_0_top ||
+       !p->width0 || !p->height0 || p->depth0 != 1 || p->width0 > 4096 || p->height0 > 4096 ||
+       p->width0 * p->height0 > 8388608)
       return false;
    const AHardwareBuffer_Desc desc = {
       .width = p->width0, .height = p->height0, .layers = 1,
@@ -19,23 +69,42 @@ static bool uml_bind_scanout(struct vrend_resource *gr)
       .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT,
    };
    AHardwareBuffer *ahb = NULL;
-   if (AHardwareBuffer_allocate(&desc, &ahb)) return false;
    EGLDisplay display = eglGetCurrentDisplay();
-   PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC get_buffer =
-      (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
-   EGLClientBuffer buffer = get_buffer ? get_buffer(ahb) : NULL;
-   const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-   EGLImageKHR image = buffer ? eglCreateImageKHR(display, EGL_NO_CONTEXT,
-                           EGL_NATIVE_BUFFER_ANDROID, buffer, attrs) : EGL_NO_IMAGE_KHR;
+   EGLImageKHR image = EGL_NO_IMAGE_KHR;
+   for (unsigned i = 0; i < ARRAY_SIZE(uml_pool); ++i) {
+      struct uml_cached_image *slot = &uml_pool[i];
+      eventfd_t done;
+      if (!slot->buffer || slot->display != display || slot->w != desc.width || slot->h != desc.height ||
+          eventfd_read(slot->retired, &done) != 0) continue;
+      close(slot->retired);
+      ahb = slot->buffer;
+      image = slot->image;
+      slot->buffer = NULL;
+      ++uml_hits;
+      break;
+   }
+   if (!ahb) {
+      if (AHardwareBuffer_allocate(&desc, &ahb)) return false;
+      ++uml_allocs;
+      PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC get_buffer =
+         (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
+      EGLClientBuffer buffer = get_buffer ? get_buffer(ahb) : NULL;
+      const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+      if (buffer) image = eglCreateImageKHR(display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, buffer, attrs);
+   }
+   if ((uml_hits + uml_allocs) % 120 == 0 || uml_hits + uml_allocs == 4)
+      fprintf(stderr, "UML-DISPLAY pool alloc=%u reuse=%u\n", uml_allocs, uml_hits);
    if (image != EGL_NO_IMAGE_KHR) {
       glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
-      GLenum err = glGetError();
-      eglDestroyImageKHR(display, image);
-      if (err == GL_NO_ERROR) {
+      if (glGetError() == GL_NO_ERROR) {
          gr->storage_bits &= ~VREND_STORAGE_GL_IMMUTABLE;
          gr->uml_ahb = ahb;
+         gr->uml_display = display;
+         gr->uml_image = image;
+         gr->uml_retired = -1;
          return true;
       }
+      eglDestroyImageKHR(display, image);
    }
    AHardwareBuffer_release(ahb);
    return false;

@@ -2,6 +2,7 @@
 //! Only the local vtest process sends handles. UML itself sends integer IDs.
 use crate::compositor::TawcState;
 use crate::protocol::uml_scanout::server::uml_scanout_v1;
+use smithay::backend::egl::fence::EGLFence;
 use smithay::backend::renderer::gles::GlesTexture;
 use smithay::backend::renderer::{
     gles::GlesRenderer, ExternalBuffer, ExternalBufferData, ExternalBufferImportError, Renderer,
@@ -15,6 +16,7 @@ use smithay::reexports::wayland_server::{
 use smithay::utils::{Buffer as BufferCoord, Rectangle, Size};
 use smithay::wayland::compositor::SurfaceData;
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::{
     fd::AsRawFd,
     unix::net::{UnixListener, UnixStream},
@@ -29,14 +31,33 @@ pub use uml_scanout_v1::UmlScanoutV1;
 // Only the compositor thread touches the table. Images are imported before
 // acknowledging the renderer, so a failed import can still fall back to SHM.
 #[derive(Default)]
-pub struct Pending(std::collections::HashMap<[u32; 4], (Instant, Scanout)>);
+pub struct Pending(
+    std::collections::HashMap<[u32; 4], (Instant, Scanout)>,
+    std::collections::VecDeque<(u64, Instant, GlesTexture, usize)>,
+);
 impl Pending {
     fn expire(&mut self) {
+        self.1
+            .retain(|(_, t, _, _)| t.elapsed() < Duration::from_secs(5));
         self.0
             .retain(|_, (t, _)| t.elapsed() < Duration::from_secs(15));
     }
 }
+// The wl_buffer and Smithay's last reference must both be gone. The GL
+// context lives on the compositor thread, so defer the release fence to it.
+struct Retirement(channel::Sender<OwnedFd>, Option<OwnedFd>);
+impl Drop for Retirement {
+    fn drop(&mut self) {
+        if let Some(fd) = self.1.take() {
+            let _ = self.0.send(fd);
+        }
+    }
+}
+fn released(fd: &OwnedFd) {
+    let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
+}
 struct Scanout {
+    _retire: Option<Retirement>,
     texture: std::sync::Mutex<GlesTexture>,
     size: Size<i32, BufferCoord>,
     alpha: bool,
@@ -116,6 +137,7 @@ impl Dispatch<UmlScanoutV1, ()> for TawcState {
 #[link(name = "GLESv2")]
 extern "C" {
     fn glFinish();
+    fn glFlush();
 }
 
 struct Buffer(*mut ndk_sys::AHardwareBuffer);
@@ -139,9 +161,57 @@ struct Request {
     header: [u32; 4],
     token: Option<[u32; 4]>,
     buffer: Buffer,
+    fence: Option<OwnedFd>,
+    retired: Option<OwnedFd>,
     release: mpsc::SyncSender<u8>,
 }
 
+// API 31 added a stable, system-wide AHB allocation ID. On earlier
+// Android versions never key imports by a recycled pointer or descriptor.
+fn allocation_id(buffer: &Buffer) -> Option<u64> {
+    type GetId = unsafe extern "C" fn(*mut ndk_sys::AHardwareBuffer, *mut u64) -> i32;
+    static GET: std::sync::OnceLock<Option<GetId>> = std::sync::OnceLock::new();
+    let get = GET
+        .get_or_init(|| unsafe {
+            let lib = libloading::os::unix::Library::this();
+            lib.get::<GetId>(b"AHardwareBuffer_getId\0")
+                .ok()
+                .map(|f| *f)
+        })
+        .as_ref()?;
+    let mut id = 0;
+    (unsafe { get(buffer.0, &mut id) } == 0).then_some(id)
+}
+fn receive_sync(
+    client: &UnixStream,
+    fenced: bool,
+) -> std::io::Result<(Option<OwnedFd>, Option<OwnedFd>)> {
+    use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
+    let mut bytes = [0u8; rustix::cmsg_space!(ScmRights(2))];
+    let mut control = RecvAncillaryBuffer::new(&mut bytes);
+    let mut tag = [0];
+    let r = recvmsg(
+        client,
+        &mut [std::io::IoSliceMut::new(&mut tag)],
+        &mut control,
+        RecvFlags::CMSG_CLOEXEC,
+    )?;
+    let mut fds = Vec::new();
+    for msg in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(rights) = msg {
+            fds.extend(rights);
+        }
+    }
+    if r.bytes != 1
+        || tag[0] != 1
+        || r.flags.bits() as i32 & libc::MSG_CTRUNC != 0
+        || fds.len() != 1 + usize::from(fenced)
+    {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut fds = fds.into_iter();
+    Ok((fds.next(), fds.next()))
+}
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::Result<()> {
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
@@ -176,7 +246,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
             || w > 4096
             || h > 4096
             || w * h > 8388608
-            || !matches!(depth, 24 | 32 | 0x574c0000 | 0x574c0001)
+            || !matches!(depth, 24 | 32 | 0x574c0000..=0x574c0001 | 0x574c0004..=0x574c0007)
         {
             return Ok(());
         }
@@ -190,6 +260,11 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
             Some(key)
         } else {
             None
+        };
+        let (retired, fence) = if depth > 32 && depth & 4 != 0 {
+            receive_sync(&client, depth & 2 != 0)?
+        } else {
+            (None, None)
         };
         let mut raw = std::ptr::null_mut();
         if unsafe { ndk_sys::AHardwareBuffer_recvHandleFromUnixSocket(fd, &mut raw) } != 0
@@ -209,6 +284,8 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
                 header: words,
                 token,
                 buffer,
+                retired,
+                fence,
                 release,
             })
             .is_err()
@@ -222,7 +299,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
     }
 }
 
-fn present(state: &mut TawcState, req: &Request) -> bool {
+fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<OwnedFd>) -> bool {
     let [xid, w, h, depth] = req.header;
     if let Some(key) = req.token {
         state.uml_pending.expire();
@@ -242,19 +319,53 @@ fn present(state: &mut TawcState, req: &Request) -> bool {
         let renderer = &render.renderer;
         let display = renderer.egl_context().display().get_display_handle();
         let size = (w as i32, h as i32);
-        let Ok(texture) =
+        let egl = renderer.egl_context().display();
+        if let Some(fd) = req.fence.take() {
+            if EGLFence::import(egl, fd).and_then(|f| f.wait(egl)).is_err() {
+                return false;
+            }
+        }
+        let pool = &mut state.uml_pending.1;
+        let id = req
+            .retired
+            .as_ref()
+            .and_then(|_| allocation_id(&req.buffer));
+        let hit = id
+            .and_then(|id| pool.iter().position(|e| e.0 == id))
+            .and_then(|i| pool.remove(i));
+        static HITS: AtomicUsize = AtomicUsize::new(0);
+        let texture = if let Some((_, _, tex, _)) = hit {
+            let n = HITS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n % 240 == 0 {
+                log::info!("UML-WL texture reuse count={}", n);
+            }
+            tex
+        } else if let Ok(tex) =
             render
                 .importer
                 .import_ahb(renderer, **display, req.buffer.0, size.0, size.1)
-        else {
+        {
+            tex
+        } else {
             return false;
         };
+        if let Some(id) = id {
+            let bytes = w as usize * h as usize * 4;
+            while pool.len() >= 8 || pool.iter().map(|e| e.3).sum::<usize>() + bytes > 64 << 20 {
+                pool.pop_front();
+            }
+            pool.push_back((id, Instant::now(), texture.clone(), bytes));
+        }
         // The external GL texture owns a reference to the EGLImage storage.
         state.uml_pending.0.insert(
             key,
             (
                 Instant::now(),
                 Scanout {
+                    _retire: req
+                        .retired
+                        .take()
+                        .map(|fd| Retirement(retire.clone(), Some(fd))),
                     texture: std::sync::Mutex::new(texture),
                     size: size.into(),
                     alpha: depth & 1 != 0,
@@ -316,13 +427,56 @@ pub fn listen(handle: &LoopHandle<'static, TawcState>) -> Result<(), Box<dyn std
     use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
     let interval = Duration::from_secs(5);
     handle.insert_source(Timer::from_duration(interval), move |_, _, state| {
+        let had_textures = !state.uml_pending.1.is_empty() || !state.uml_pending.0.is_empty();
         state.uml_pending.expire();
+        if had_textures {
+            if let Some(render) = state.render.get() {
+                let _ = render.renderer.cleanup_texture_cache();
+            }
+        }
         TimeoutAction::ToDuration(interval)
     })?;
     let (send, recv) = channel::channel::<Request>();
-    handle.insert_source(recv, |ev, _, state| {
-        if let channel::Event::Msg(req) = ev {
-            let _ = req.release.send(u8::from(present(state, &req)));
+    let (retire, notices) = channel::channel::<OwnedFd>();
+    // A source owned by this loop must not keep the entire compositor alive.
+    let events = handle.downgrade();
+    handle.insert_source(notices, move |ev, _, state| {
+        let channel::Event::Msg(fd) = ev else {
+            return;
+        };
+        let Some(render) = state.render.get() else {
+            return;
+        };
+        let ctx = render.renderer.egl_context();
+        if unsafe { ctx.make_current() }.is_err() {
+            return;
+        }
+        let fence = EGLFence::create(ctx.display()).and_then(|f| {
+            unsafe { glFlush() };
+            f.export()
+        });
+        if let Ok(sync) = fence {
+            // Do not wait on the UI thread. Wake the producer only when all
+            // prior sampling commands in this context have completed.
+            let Some(events) = events.upgrade() else {
+                return;
+            };
+            let _ = events.insert_source(
+                Generic::new(sync, Interest::READ, Mode::Level),
+                move |_, _, _| {
+                    released(&fd);
+                    Ok(PostAction::Remove)
+                },
+            );
+        } else {
+            unsafe { glFinish() };
+            released(&fd);
+        }
+    })?;
+    handle.insert_source(recv, move |ev, _, state| {
+        if let channel::Event::Msg(mut req) = ev {
+            let status = present(state, &mut req, &retire);
+            let _ = req.release.send(u8::from(status));
         }
     })?;
     handle.insert_source(

@@ -4,6 +4,15 @@
 set -euo pipefail
 stats=/sys/class/net/vec0/statistics
 if [[ ${XDG_SESSION_TYPE:-} == wayland ]]; then
+    if [[ ${1:-} == --vulkan || ${1:-} == --turnip ]]; then
+        for mode in guest wayland; do
+            echo "uml-vk-window $1 $mode (90 frames)"
+            rx=$(<"$stats/rx_bytes"); tx=$(<"$stats/tx_bytes")
+            timeout 90 uml-wayland env UML_GPU_PRESENT="$mode" uml-gpu "$1" uml-vk-window 90
+            echo "rx=$(( $(<"$stats/rx_bytes") - rx )) tx=$(( $(<"$stats/tx_bytes") - tx ))"
+        done
+        exit 0
+    fi
     for mode in guest wayland; do
         echo "uml-egl-window $mode (120 swaps)"
         rx=$(<"$stats/rx_bytes"); tx=$(<"$stats/tx_bytes")

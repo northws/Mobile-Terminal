@@ -18,6 +18,18 @@ for stage in vert frag; do
     "$compiler" --target-env=vulkan1.0 -O -mfmt=c "$src/triangle.$stage" -o "$stage.inc"
 done
 mkdir -p "$artifacts"
-aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I. -I"mesa-$UML_MESA_VERSION/include" \
-    "$src/triangle.c" -Lloader/usr/lib/aarch64-linux-gnu -l:libvulkan.so.1 -o "$artifacts/uml-vk-triangle"
-sha256sum "$artifacts/uml-vk-triangle"
+cc=(aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I. -I"mesa-$UML_MESA_VERSION/include"
+    -include "$root/scripts/uml-bookworm.h" -Lloader/usr/lib/aarch64-linux-gnu)
+case ${1:-} in
+    '')
+        output=$artifacts/uml-vk-triangle
+        "${cc[@]}" "$src/triangle.c" -l:libvulkan.so.1 -o "$output" ;;
+    --wayland)
+        output=$artifacts/uml-vk-draw
+        xdg=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+        wayland-scanner client-header "$xdg" xdg-shell.h
+        wayland-scanner private-code "$xdg" xdg-shell.c
+        "${cc[@]}" -DUML_WSI_TRIANGLE "$src/window.c" xdg-shell.c -l:libvulkan.so.1 -lwayland-client -o "$output" ;;
+    *) echo 'Usage: build-uml-vk-triangle [--wayland]' >&2; exit 2 ;;
+esac
+sha256sum "$output"

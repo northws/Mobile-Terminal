@@ -1,6 +1,8 @@
-/* Guest-only Vulkan 1.0 WSI. wl_proxy pointers never cross into the host.
- * Use ordinary optimal images, one coherent transfer buffer per chain and
- * private SHM slots. Serial FIFO is deliberately the only present mode. */
+/* Guest-side Vulkan WSI. wl_proxy pointers never cross into the host.
+ * Prefer Android-local RGBA scanout. Keep the coherent transfer buffer
+ * exclusively for the portable SHM path. FIFO is the only present mode. */
+#include "uml-scanout.h"
+#include "uml-scanout.inc"
 #include <wayland-client.h>
 #include <poll.h>
 #include <sys/mman.h>
@@ -12,7 +14,7 @@ struct wsi_slot {
     VkDeviceMemory memory;
     struct wl_buffer *buffer;
     void *pixels;
-    bool acquired, busy;
+    bool acquired, busy, direct;
 };
 struct wsi_chain {
     VkDevice device;
@@ -20,6 +22,10 @@ struct wsi_chain {
     VkExtent2D extent;
     VkCommandPool pool;
     VkCommandBuffer cmd;
+    struct uml_scanout_v1 *scanout;
+    VkFence copied;
+    uint32_t family;
+    bool rgba;
     VkBuffer transfer;
     VkDeviceMemory staging;
     VkPhysicalDeviceMemoryProperties memory;
@@ -73,8 +79,11 @@ static VkResult wrap_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice 
 }
 static VkResult wrap_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice gpu, VkSurfaceKHR surface,
                                                          uint32_t *n, VkSurfaceFormatKHR *formats) {
-    const VkSurfaceFormatKHR f = {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
-    return enumerate(n, formats, &f, 1, sizeof(f));
+    const VkSurfaceFormatKHR f[] = {
+        {VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+        {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+    };
+    return enumerate(n, formats, f, 2, sizeof(*f));
 }
 static VkResult wrap_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice gpu, VkSurfaceKHR surface,
                                                               uint32_t *n, VkPresentModeKHR *modes) {
@@ -83,20 +92,55 @@ static VkResult wrap_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice 
 }
 static void wsi_global(void *data, struct wl_registry *reg, uint32_t id, const char *name, uint32_t version) {
     struct wsi_chain *c = data;
+    const char *mode = getenv("UML_GPU_PRESENT");
+    if (!strcmp(name, uml_scanout_v1_interface.name) && !c->scanout && c->rgba &&
+        (!mode || !strcmp(mode, "wayland")))
+        c->scanout = wl_registry_bind(reg, id, &uml_scanout_v1_interface, 1);
     if (!strcmp(name, "wl_shm") && !c->shm) c->shm = wl_registry_bind(reg, id, &wl_shm_interface, 1);
 }
 static void wsi_remove(void *data, struct wl_registry *reg, uint32_t id) {}
 static const struct wl_registry_listener wsi_registry = {wsi_global, wsi_remove};
-static void wsi_release(void *data, struct wl_buffer *buffer) { ((struct wsi_slot *)data)->busy = false; }
+static void wsi_release(void *data, struct wl_buffer *buffer) {
+    struct wsi_slot *s = data;
+    s->busy = false;
+    if (s->direct) {
+        wl_buffer_destroy(buffer);
+        s->buffer = NULL;
+    }
+}
 static const struct wl_buffer_listener wsi_buffer = {wsi_release};
 static void wsi_done(void *data, struct wl_callback *cb, uint32_t serial) {
     ((struct wsi_chain *)data)->frame = NULL;
     wl_callback_destroy(cb);
 }
 static const struct wl_callback_listener wsi_frame = {wsi_done};
+static VkResult wsi_scan(struct wsi_chain *c, struct wsi_slot *s, uint32_t op, VkQueue queue,
+                         struct scan_request request, const VkSemaphore *wait, uint32_t *key) {
+    if (request.waits > MAX_WAITS) return VK_ERROR_TOO_MANY_OBJECTS;
+    BEGIN_CALL(VK_ERROR_DEVICE_LOST);
+    request.device = object_id((uintptr_t)c->device, true);
+    request.queue = object_id((uintptr_t)queue, true);
+    request.image = (uintptr_t)s->image;
+    input(&request, sizeof(request));
+    if (request.waits) input(wait, request.waits * sizeof(*wait));
+    call_host(op);
+    struct scan_reply reply;
+    output(&reply, sizeof(reply));
+    end_call();
+    if (!reply.status) {
+        if (key) memcpy(key, reply.key, sizeof(reply.key));
+        if (op == SCAN_ALLOC || op == SCAN_FREE) {
+            s->image = (VkImage)(uintptr_t)reply.image;
+            s->direct = op == SCAN_ALLOC;
+        }
+    }
+    return reply.status;
+}
 static void wrap_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks *a) {
     struct wsi_chain *c = (void *)swapchain;
     if (!c) return;
+    if (c->scanout) uml_scanout_v1_destroy(c->scanout);
+    if (c->copied) wrap_vkDestroyFence(device, c->copied, NULL);
     if (c->pool) wrap_vkDestroyCommandPool(device, c->pool, NULL);
     if (c->transfer) wrap_vkDestroyBuffer(device, c->transfer, NULL);
     if (c->staging) wrap_vkFreeMemory(device, c->staging, NULL);
@@ -104,7 +148,8 @@ static void wrap_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain
         struct wsi_slot *s = c->slots+i;
         if (s->buffer) wl_buffer_destroy(s->buffer);
         if (s->pixels && s->pixels != MAP_FAILED) munmap(s->pixels, c->bytes);
-        if (s->image) wrap_vkDestroyImage(device, s->image, NULL);
+        if (s->direct) wsi_scan(c, s, SCAN_FREE, NULL, (struct scan_request){0}, NULL, NULL);
+        else if (s->image) wrap_vkDestroyImage(device, s->image, NULL);
         if (s->memory) wrap_vkFreeMemory(device, s->memory, NULL);
     }
     if (c->frame) wl_callback_destroy(c->frame);
@@ -161,13 +206,16 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
         !info->imageExtent.width || info->imageExtent.width > 2048 ||
         !info->imageExtent.height || info->imageExtent.height > 2047 || info->imageArrayLayers != 1 ||
         info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || info->imageUsage & ~WSI_USAGE ||
-        info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM || info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
+        (info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM && info->imageFormat != VK_FORMAT_R8G8B8A8_UNORM) ||
+        info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
         info->presentMode != VK_PRESENT_MODE_FIFO_KHR || info->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
         info->compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) return VK_ERROR_FORMAT_NOT_SUPPORTED;
     if (info->oldSwapchain) ((struct wsi_chain *)info->oldSwapchain)->retired = true;
     struct wsi_chain *c = calloc(1, sizeof(*c));
     if (!c) return VK_ERROR_OUT_OF_HOST_MEMORY;
     c->device = device;
+    c->family = d.family;
+    c->rgba = info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM;
     c->extent = info->imageExtent;
     c->bytes = c->extent.width*c->extent.height*4;
     c->count = info->minImageCount;
@@ -188,6 +236,23 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
     wl_registry_destroy(registry);
     if (sync < 0 || !c->shm) { r = VK_ERROR_SURFACE_LOST_KHR; goto error; }
     wrap_vkGetDeviceQueue(device, d.family, 0, &c->queue);
+    if (c->scanout) {
+        struct scan_request request = {.family = d.family, .width = c->extent.width,
+            .height = c->extent.height, .usage = info->imageUsage};
+        uint32_t i = 0;
+        for (; i < c->count; ++i) {
+            r = wsi_scan(c, c->slots+i, SCAN_ALLOC, NULL, request, NULL, NULL);
+            if (r) break;
+        }
+        if (i == c->count) { *out = (VkSwapchainKHR)c; return VK_SUCCESS; }
+        while (i) {
+            r = wsi_scan(c, c->slots+--i, SCAN_FREE, NULL, (struct scan_request){0}, NULL, NULL);
+            if (r) goto error;
+        }
+    }
+    VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    r = wrap_vkCreateFence(device, &fence, NULL, &c->copied);
+    if (r) goto error;
     wrap_vkGetPhysicalDeviceMemoryProperties(d.gpu, &c->memory);
     for (uint32_t i = 0; i < c->count; ++i) {
         r = wsi_slot_init(c, c->slots+i, info);
@@ -264,7 +329,20 @@ static VkResult wrap_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR chain
             if (s->busy || s->acquired) continue;
             VkSubmitInfo signal = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
                 .signalSemaphoreCount = semaphore ? 1u : 0u, .pSignalSemaphores = semaphore ? &semaphore : NULL};
-            VkResult r = wrap_vkQueueSubmit(c->queue, 1, &signal, fence);
+            VkResult r;
+            if (s->direct) {
+                // Flush wl_buffer.destroy before waiting for compositor retirement.
+                if (wl_display_flush(c->display) < 0) {
+                    if (errno != EAGAIN) return VK_ERROR_SURFACE_LOST_KHR;
+                    r = wsi_wait(c, start, timeout);
+                    if (r) return r;
+                    continue;
+                }
+                uint64_t elapsed = wsi_now() - start;
+                struct scan_request request = {.signal = (uintptr_t)semaphore, .fence = (uintptr_t)fence,
+                    .timeout = elapsed < timeout ? timeout - elapsed : 0};
+                r = wsi_scan(c, s, SCAN_ACQUIRE, c->queue, request, NULL, NULL);
+            } else r = wrap_vkQueueSubmit(c->queue, 1, &signal, fence);
             if (r) return r;
             s->acquired = true;
             c->cursor = (i+1)%c->count;
@@ -275,9 +353,7 @@ static VkResult wrap_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR chain
         if (r) return r;
     }
 }
-static VkResult wsi_present(struct wsi_chain *c, VkQueue queue, uint32_t index, uint32_t n, const VkSemaphore *wait) {
-    if (index >= c->count || !c->slots[index].acquired || queue != c->queue) return VK_ERROR_OUT_OF_DATE_KHR;
-    struct wsi_slot *s = c->slots+index;
+static VkResult wsi_copy(struct wsi_chain *c, struct wsi_slot *s, VkQueue queue, uint32_t n, const VkSemaphore *wait) {
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     VkResult r = wrap_vkBeginCommandBuffer(c->cmd, &begin);
@@ -300,17 +376,22 @@ static VkResult wsi_present(struct wsi_chain *c, VkQueue queue, uint32_t index, 
     for (uint32_t i = 0; i < n; ++i) stages[i] = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = n,
         .pWaitSemaphores = wait, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &c->cmd};
-    r = wrap_vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    r = wrap_vkQueueSubmit(queue, 1, &submit, c->copied);
     free(stages);
-    if (r || (r = wrap_vkQueueWaitIdle(queue))) return r;
+    if (r || (r = wrap_vkWaitForFences(c->device, 1, &c->copied, VK_TRUE, UINT64_MAX)) ||
+        (r = wrap_vkResetFences(c->device, 1, &c->copied))) return r;
     void *data;
     r = wrap_vkMapMemory(c->device, c->staging, 0, c->bytes, 0, &data);
     if (r) return r;
-    memcpy(s->pixels, data, c->bytes);
+    if (c->rgba) {
+        uint32_t *dst = s->pixels, *src = data;
+        for (uint32_t i = 0; i < c->bytes/4; ++i)
+            dst[i] = (src[i] & 0xff00ff00u) | ((src[i] & 255u) << 16) | ((src[i] >> 16) & 255u);
+    } else memcpy(s->pixels, data, c->bytes);
     wrap_vkUnmapMemory(c->device, c->staging);
-    while (c->frame) {
-        if (wl_display_dispatch_queue(c->display, c->events) < 0) return VK_ERROR_SURFACE_LOST_KHR;
-    }
+    return VK_SUCCESS;
+}
+static VkResult wsi_commit(struct wsi_chain *c, struct wsi_slot *s) {
     c->frame = wl_surface_frame(c->surface);
     if (!c->frame) return VK_ERROR_OUT_OF_HOST_MEMORY;
     wl_callback_add_listener(c->frame, &wsi_frame, c);
@@ -320,6 +401,27 @@ static VkResult wsi_present(struct wsi_chain *c, VkQueue queue, uint32_t index, 
     wl_surface_damage(c->surface, 0, 0, INT32_MAX, INT32_MAX);
     wl_surface_commit(c->surface);
     return wl_display_flush(c->display) < 0 && errno != EAGAIN ? VK_ERROR_SURFACE_LOST_KHR : VK_SUCCESS;
+}
+static VkResult wsi_present(struct wsi_chain *c, VkQueue queue, uint32_t index, uint32_t n, const VkSemaphore *wait) {
+    struct wsi_queue q = queues[(VK_LOADER_DATA *)queue - handles];
+    if (index >= c->count || !c->slots[index].acquired || q.device != c->device || q.family != c->family)
+        return VK_ERROR_OUT_OF_DATE_KHR;
+    struct wsi_slot *s = c->slots+index;
+    while (c->frame) {
+        if (wl_display_dispatch_queue(c->display, c->events) < 0) return VK_ERROR_SURFACE_LOST_KHR;
+    }
+    if (s->direct) {
+        uint32_t key[4];
+        VkResult status = wsi_scan(c, s, SCAN_PRESENT, queue, (struct scan_request){.waits = n}, wait, key);
+        if (status) return status;
+        s->buffer = uml_scanout_v1_create_buffer(c->scanout, key[0], key[1], key[2], key[3]);
+        if (!s->buffer) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        wl_buffer_add_listener(s->buffer, &wsi_buffer, s);
+    } else {
+        VkResult status = wsi_copy(c, s, queue, n, wait);
+        if (status) return status;
+    }
+    return wsi_commit(c, s);
 }
 static VkResult wrap_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
     VkResult result = VK_SUCCESS;

@@ -1,4 +1,4 @@
-/* Both peers use the same generated Vulkan 1.0 registry and little-endian LP64 ABI.
+/* Both peers use the same pinned Vulkan registry and little-endian LP64 ABI.
  * The initial version/magic pair is consumed by the private vtest listener. */
 #pragma once
 #include <stdint.h>
@@ -8,6 +8,19 @@
 #define MAX_PACKET (16u << 20)
 #define MAX_MAPPING (MAX_PACKET - 4096)
 #define MAX_OBJECTS 65536u
-enum { MAP = 1000, UNMAP, UPLOAD, DOWNLOAD };
+/* Additive opcodes keep the original 1.0 stream usable on existing disks. */
+enum { QUERY_11 = 800, DEDICATED_ALLOC };
+struct query_request {
+    uint64_t id, object;
+    uint32_t type;
+};
+enum { QUERY_PROPERTIES, QUERY_BUFFER, QUERY_IMAGE };
+enum { MAP = 1000, UNMAP, UPLOAD, DOWNLOAD, SCAN_ALLOC, SCAN_ACQUIRE, SCAN_PRESENT, SCAN_FREE };
+#define MAX_WAITS 64u
+struct scan_request {
+    uint64_t device, queue, image, signal, fence, timeout;
+    uint32_t family, width, height, usage, waits;
+};
+struct scan_reply { int32_t status; uint32_t key[4]; uint64_t image; };
 struct mapping_request { uint64_t device, memory, offset, size; };
 void uml_icd_serve(int fd, uint32_t driver);

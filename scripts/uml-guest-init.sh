@@ -142,6 +142,9 @@ if [[ -f $control/native-wayland ]]; then
         if [[ -x /usr/local/bin/uml-egl-window && -x /usr/local/bin/uml-vk-window &&
               -f /usr/local/lib/uml-gpu/libwayland-client.so.0 ]]; then
             touch "$control/wayland-gpu-v7"
+            if [[ -f /usr/local/lib/uml-gpu/uml-electron-drain.cjs ]]; then
+                touch "$control/wayland-gpu-v8"
+            fi
         fi
         touch "$control/wayland-v6"
     fi

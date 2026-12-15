@@ -69,6 +69,7 @@ class UmlSessionTest {
                     var outputChecked = false
                     var computeChecked = !vulkan
                     var icdDevice = !vulkan
+                    var capabilityChecks = 0
                     var dispatchChecked = !vulkan
                     var turnipDevice = false
                     var turnipChecked = !turnip
@@ -115,6 +116,10 @@ class UmlSessionTest {
                                 if ("Turnip" in line) turnipDevice = adreno else icdDevice = adreno
                                 instrumentation.sendStatus(2, Bundle().apply { putString("guestVulkan", line.take(320)) })
                             }
+                            if (vulkan && line.startsWith("Instance 1.1 subgroup=") && line.endsWith("dedicated=ok")) {
+                                instrumentation.sendStatus(2, Bundle().apply { putString("guestVulkanFeatures", line.take(120)) })
+                                capabilityChecks++
+                            }
                             if (vulkan && line == "Guest SPIR-V: 1024 results verified.") {
                                 if (turnipDevice) {
                                     turnipChecked = true
@@ -131,7 +136,8 @@ class UmlSessionTest {
                             if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
                                 passed = line == "UML-TEST-OK" && outputChecked && computeChecked &&
-                                    icdDevice && dispatchChecked && turnipChecked
+                                    icdDevice && dispatchChecked && turnipChecked &&
+                                    (!vulkan || capabilityChecks == if (turnip) 2 else 1)
                                 if (passed) record("shutdown")
                                 runtime.request(UmlAction.SHUTDOWN)
                             }

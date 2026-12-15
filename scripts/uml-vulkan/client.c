@@ -185,18 +185,28 @@ static VkResult enumerate(uint32_t *n, void *out, const void *items, uint32_t co
 }
 static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *n, VkExtensionProperties *p) {
     const VkExtensionProperties props[] = {
+        {VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION},
+        {VK_KHR_DEVICE_GROUP_CREATION_EXTENSION_NAME, VK_KHR_DEVICE_GROUP_CREATION_SPEC_VERSION},
         {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_SURFACE_SPEC_VERSION},
         {VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION},
     };
-    return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, 2, sizeof(*p));
+    return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
 }
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
-    const VkExtensionProperties prop = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION};
-    return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, &prop, 1, sizeof(*p));
+    const VkExtensionProperties props[] = {
+        {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
+        {VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION},
+        {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION},
+        {VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_SPEC_VERSION},
+        {VK_KHR_MAINTENANCE_1_EXTENSION_NAME, VK_KHR_MAINTENANCE_1_SPEC_VERSION},
+    };
+    return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
 }
 // Each device has its own dispatch wrapper, never reused in this connection.
 struct wsi_device { VkPhysicalDevice gpu; uint32_t family; };
 static struct wsi_device devices[MAX_OBJECTS];
+struct wsi_queue { VkDevice device; uint32_t family, index; };
+static struct wsi_queue queues[MAX_OBJECTS];
 static void wsi_register(VkDevice device, VkPhysicalDevice gpu, uint32_t family) {
     devices[(VK_LOADER_DATA *)device - handles] = (struct wsi_device){gpu, family};
 }
@@ -219,6 +229,9 @@ static PFN_vkVoidFunction wrap_vkGetInstanceProcAddr(VkInstance instance, const 
     return lookup(name);
 }
 #define ENTRY(fn) if (!strcmp(name, #fn)) return (PFN_vkVoidFunction)wrap_##fn
+static uint32_t wsi_family(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info);
+static VkDeviceCreateInfo device_features(const VkDeviceCreateInfo *info);
+static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info, VkDeviceMemory *out);
 #include "client.inc"
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name) {
     return wrap_vkGetInstanceProcAddr(instance, name);

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/android"
+cat >"$work/android/hardware_buffer.h" <<'STUB'
+typedef uint8_t AHardwareBuffer;
+static int AHardwareBuffer_sendHandleToUnixSocket(AHardwareBuffer *b, int fd) {
+    return send(fd, b, 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+}
+STUB
+cc -D_GNU_SOURCE -Wall -Wextra -Werror -I"$work" "$root/test-uml-sync.c" -o "$work/sync"
+UML_DISPLAY_SOCKET="$work/socket" "$work/sync"
+echo 'UML scanout sync fds, rejection, retirement and idle reconnect passed'
+mkdir "$work/epoxy"
+: >"$work/android/hardware_buffer.h"
+: >"$work/epoxy/egl.h"
+cc -D_GNU_SOURCE -Wall -Wextra -Werror -I"$work" "$root/test-uml-pool.c" -o "$work/pool"
+"$work/pool"

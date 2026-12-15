@@ -42,7 +42,7 @@ with ZipFile(apk) as package:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size}
         required = {'uml-egl-window', 'uml-vk-window', 'libwayland-client.so.0', 'Wayland-COPYING',
                     'libGL.so.1', 'libEGL.so.1', 'libGLESv2.so.2', 'swrast_dri.so', 'uml-gpu-probe',
-                    'uml-vk-check', 'uml-vk-dispatch', 'libvulkan_uml.so', 'uml.json', 'uml-gpu', 'uml-gpu-bench', 'uml-gpu-electron.js', 'webgl.html', 'install.sh'}
+                    'uml-vk-check', 'uml-vk-dispatch', 'libvulkan_uml.so', 'uml.json', 'uml-gpu', 'uml-gpu-bench', 'uml-gpu-electron.js', 'uml-electron-drain.cjs', 'webgl.html', 'install.sh'}
         if required - names:
             raise SystemExit(f'Missing GPU tools: {sorted(required - names)}')
     print(f'Verified 9 UML executables and {image.file_size} disk bytes ({expected})')

@@ -1,5 +1,35 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta8 · Vulkan 直显和缓冲区复用，2026-12-15
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00、SM8850P、Adreno 840），Android 17 / API 37，ARM64，4 KiB 页，PC 模式。无线 ADB 只安装调试包 `dev.warpterminal.mobile.beta.vkqa` 和配套测试包，版本号 25，使用独立 UID、2 GiB UML 内存和 16 GiB 稀疏测试盘。标准包只做构建和比对。没有覆盖已有会话或发布 Release。
+
+### 构建与主机
+
+- WSL2 分阶段构建，沿用已验证的 UML 内核、Turnip、客体 Mesa 及 Debian 基础盘缓存。重建 VirGL、TAWC、两端 Waypipe、umnetx、ICD 和测试工具，重新封装客体。重放 VirGL 补丁时禁用模糊匹配并逐项核对源文件。`dpkg --audit`、客体动态链接、文件系统检查、两个变体的 Gradle clean 构建、v2 签名、9 个 UML 可执行文件及资产校验通过。没有从空缓存重建全部上游。
+- `scripts/doctor` 和 `scripts/test-host` 通过。覆盖 Rust 帧解析、Bash 和控制台 PTY、QEMU 下 ARM64 Waypipe 的分片、SHM 和 scanout、Xvfb 兼容回退、umnetx 及 JVM 测试。WSLg 的 Lavapipe 跑通 1,024 项计算、离屏三角形、清屏和三角形两种 FIFO 窗口各 12 帧，以及 5 个无效协议输入。Unix 套接字测试用真实 `SCM_RIGHTS` 和 eventfd 验证拒绝、回收与空闲重连。池测试用模拟 EGL 和 AHB 验证未完成时禁止复用、尺寸与显示匹配、容量淘汰和导入失败回收。另用 Node.js 回放退出被取消、重复请求和恢复窗口。
+- 标准 APK 902,919,992 字节，SHA-256 为 `52332f58f96b6ef64a3baff8fe96f9648d8888cb8000b10faa86939ddaed7862`。隔离 APK 902,920,008 字节，SHA-256 为 `298ccbb5eccdde1c71435db6373328dd9489f08a605d45f93d406e400ef56db7`，与设备上的 `base.apk` 相同。两包共 68 项原生库及 UML 资产摘要一致。压缩盘 835,605,223 字节，SHA-256 为 `e812f08a07521cc50521f44364791685219458a4064f2f50d3c7669aae0522ba`。在支持 `wayland-gpu-v7` 的隔离盘上实际验证了[离线升级](uml-runtime.md#旧盘启用原生-wayland)，正常关机并重启后出现 `wayland-gpu-v8`。
+
+### Vulkan 和图形
+
+- 系统驱动将 RGBA8 交换链图像绑定到 AHB。Turnip 初次导入时，480 像素宽的图像在 gralloc 中每行占 768 像素，驱动默认按 512 像素排列，检查拒绝了不匹配的导入。使用显式线性 DRM modifier 和实际行距后，Turnip 成功导入 Android 本地的 dma-buf。系统驱动测试申请同族两个队列，队列 0 发出 acquire 信号，队列 1 渲染和呈现。Turnip 使用一个队列。两者都通过子组大小 64、专用分配和 1,024 项客体 SPIR-V 结果检查。
+- 流量对照使用相同 ICD 和磁盘、缓存上限仍为 32 MiB 的开发包。运行 `uml-gpu-bench --vulkan` 和 `uml-gpu-bench --turnip`，其余应用空闲。各模式 480×320，三图像 FIFO，90 帧。下表单位为客体 `vec0` 双向字节，含协议和其他客体网络流量。降幅只说明该场景减少了跨内核传输，不能据此推断帧率、延迟或功耗。
+
+| 驱动 | 回读到 SHM | 直显 | 流量下降 |
+| --- | ---: | ---: | ---: |
+| 系统 Vulkan | 107,151,104 | 330,156 | 99.69% |
+| Turnip KGSL | 107,084,380 | 324,350 | 99.70% |
+
+- 最终包保留后台 Chromium，两个驱动的 SHM 和直显各再完成 90 帧。两种直显路径的三槽均为 `slot=30 syncfd=1 sent=1`，`surfaces_shm` 从对照的 1 变为 0。另用 `bash scripts/build-uml-vk-triangle --wayland` 生成独立程序，SHA-256 为 `fce2ca989614743b9a9ae65f044891284933bcef63c7e307fecaff17cd1e113a`。将交换链图像作为颜色附件，实际执行顶点着色器、片元着色器与 `vkCmdDraw`。两个驱动分别完成 180 帧，三个槽各 60 次，截图均为蓝底红色三角形。两组窗口均为 `xwayland_running=false x11_surfaces=0`。部分 `socat` 在程序结束时报告 `Broken pipe`，帧数及退出检查通过。
+- 2778×1950 的 Chromium 窗口在 32 MiB 池中前 600 次请求未命中。将生产端和合成端各自的名义缓存上限调到 64 MiB 后，最终包前 600 次请求仅分配 5 次、复用 595 次。未绑定 Android Surface 时，合成器仍回收过期纹理和已释放的图像。开发包另测了空闲超过 30 秒的套接字重连，重绑 EGL 窗口后直显继续。
+- 最终包 Chromium 156 和 Electron 45.7.0 均显示 `ANGLE (Mesa/X.org, virgl (Adreno (TM) 840), OpenGL ES 3.2)`。WebGL 1/2 的校验像素都从 `[0,0,255,255]` 变为 `[0,255,0,255]`。Electron 报告 `GPU compositing enabled` 和 `rasterization enabled_force`。Chromium 的 `chrome://gpu` 在开发包中显示合成、光栅化、WebGL 硬件加速，浏览器 Vulkan 关闭，视频编解码为软件。
+
+### 第三方 Electron 与 Docker
+
+- 使用 [Pomodoro-App 的固定源码](https://github.com/dhruvnnd/Pomodoro-App/tree/442f1eac2ed1c0726caafd8f9b1fcbbef19c0714)，保留原应用代码，在独立临时目录用包内 Electron 45.7.0 启动，点 Start 观察倒计时，再从窗口菜单关闭。这个应用没有文档保存流程。普通 Wayland 入口的参数 `--ozone-platform=wayland --disable-gpu --ipc-connection-timeout=300` 在 Chromium GPU 同时运行时连续 5 次返回 0，每次只剩 Waypipe 监听器和 Chromium 的 3 条连接。
+- 进程内 GPU 模式未加延迟时，最初两轮中一次卡住。可选 `UML_ELECTRON_DRAIN=1` 在隔离单窗口中连续 3 次正常退出。在最终包并行 Chromium 后，5 次有 3 次正常退出、2 次卡住，其中后 3 次额外记录了生命周期事件。有一次已收到 `quit`，主线程和 `wayland-fd` 仍在 `futex_do_wait`。只手动清理本轮挂起的无数据计时器进程。延迟退出不保证消除原生线程竞态，默认关闭。没有给第三方应用增加强制退出或代为确认保存的行为。
+- 新盘 Docker 未自启，Debian HTTPS 正常。Docker Hub 直连超时，改用 `docker.m.daocloud.io/library/hello-world@sha256:5099b89d7666cc2186cad769ddc262ddc7c335b33f5fe79f9ffe50a01282b23e`，确认镜像 ID 为 `sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688` 并运行成功。最终包启动同一测试盘，确认 Docker 未自启，按需启动后 `docker run --rm --pull=never hello-world` 再次输出 `Hello from Docker!`。没有调整产品默认源或系统网络设置。
+
 ## 0.3.0-beta7 · 原生 Wayland GPU，2026-12-15
 
 荣耀 MagicPad3 Pro 13.3，YLP-W00，SM8850P，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840，PC 模式。无线 ADB 安装独立调试包 `dev.warpterminal.mobile.beta.wgpu`，版本号 24。测试在独立 UID 和新建的 UML 磁盘上进行。标准包只做构建和内容比对。未发布 Release。

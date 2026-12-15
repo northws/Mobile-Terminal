@@ -4,14 +4,7 @@
 set -euo pipefail
 mesa=$1
 pkgdirs=${PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu:-/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig}
-cat >bookworm.h <<'HEADER'
-/* Bookworm's glibc 2.36 predates the C23 strtol/scanf symbol redirects. */
-#include <features.h>
-#ifdef __GLIBC_USE_C23_STRTOL
-#undef __GLIBC_USE_C23_STRTOL
-#define __GLIBC_USE_C23_STRTOL 0
-#endif
-HEADER
+cp "$(dirname "$0")/uml-bookworm.h" bookworm.h
 cat >linux-arm.ini <<INI
 [binaries]
 c = 'aarch64-linux-gnu-gcc'

@@ -21,6 +21,8 @@ python3 "$source_dir/generate.py" vk.xml .
 for stage in vert frag; do
     "$compiler" --target-env=vulkan1.0 -O -mfmt=c "$source_dir/triangle.$stage" -o "$stage.inc"
 done
+wayland-scanner client-header "$root/scripts/uml-scanout.xml" uml-scanout.h
+wayland-scanner private-code "$root/scripts/uml-scanout.xml" uml-scanout.inc
 cc=(cc -I. -g -Wall -Wextra -Werror)
 "${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -fPIC -shared "$source_dir/client.c" -I"$source_dir" -lwayland-client -pthread -o libvulkan_uml.so
 "${cc[@]}" "$source_dir/server.c" "$source_dir/test-server.c" -lvulkan -ldl -o server
@@ -46,11 +48,14 @@ if [[ ${WARP_TEST_WAYLAND_WSI:-0} == 1 ]]; then
     wayland-scanner client-header "$xdg" xdg-shell.h
     wayland-scanner private-code "$xdg" xdg-shell.c
     "${cc[@]}" "$source_dir/window.c" xdg-shell.c -lwayland-client -lvulkan -o window
-    start
-    env -u DISPLAY VK_DRIVER_FILES="$work/uml.json" VK_ICD_FILENAMES="$work/uml.json" timeout 15 ./window 12
-    wait "$worker"
+    "${cc[@]}" -DUML_WSI_TRIANGLE "$source_dir/window.c" xdg-shell.c -lwayland-client -lvulkan -o draw
+    for test in window draw; do
+        start
+        env -u DISPLAY VK_DRIVER_FILES="$work/uml.json" VK_ICD_FILENAMES="$work/uml.json" timeout 15 "./$test" 12
+        wait "$worker"
+    done
 fi
-for case in oversized bad_id truncated; do
+for case in oversized bad_id truncated bad_query bad_dedicated; do
     start
     python3 - "$case" <<'PY'
 import os, socket, struct, sys
@@ -59,6 +64,8 @@ with socket.socket(socket.AF_UNIX) as s:
     s.connect(os.environ['UML_TEST_SOCKET'])
     s.sendall(struct.pack('<II', 1, 0x55494344))
     bad = {'oversized': struct.pack('<II', 1, 0xffffffff),
+           'bad_query': struct.pack('<IIQQII', 800, 24, 1, 0, 0, 0),
+           'bad_dedicated': struct.pack('<IIQQII', 801, 24, 1, 0, 1, 0),
            'bad_id': struct.pack('<IIQQQQ', 1000, 32, 4, 7, 0, 8),
            'truncated': struct.pack('<II', 1, 0)}
     s.sendall(bad[sys.argv[1]])

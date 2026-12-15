@@ -1,5 +1,8 @@
 /* Trusted guest only. One forked renderer child owns one connection and all
  * of its driver objects. No native pointer is accepted as an object ID. */
+#ifdef __ANDROID__
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #include "wire.h"
 #include <dlfcn.h>
 #include <stdio.h>
@@ -46,9 +49,11 @@ static void *alloc_zero(size_t n) {
     used = pos + n;
     return memset(scratch + pos, 0, n);
 }
+static bool scan_enabled, sync_enabled;
 struct object {
     uintptr_t handle;
-    unsigned type;
+    unsigned type, family;
+    bool scan, sync_fd;
     uint64_t allocation, mapped, owner;
     uint8_t *ptr;
 };
@@ -78,7 +83,8 @@ static uintptr_t store(uintptr_t handle, unsigned type) {
         for (unsigned i=1; i<next; ++i)
             if (table[i].handle == handle && table[i].type == type) return i;
     if (next >= MAX_OBJECTS) fail();
-    table[next] = (struct object){ .handle=handle, .type=type };
+    table[next] = (struct object){ .handle=handle, .type=type,
+        .scan=type == T_VkDevice && scan_enabled, .sync_fd=type == T_VkDevice && sync_enabled };
     return next++;
 }
 static void output_objects(void *p, size_t count, unsigned type, bool dispatchable) {
@@ -89,6 +95,12 @@ static void output_objects(void *p, size_t count, unsigned type, bool dispatchab
         uintptr_t id = store(handle, type);
         output(&id, 8);
     }
+}
+static void register_queue(uintptr_t id, VkQueue queue, uint32_t family) {
+    if (!queue) return;
+    struct object *obj = lookup(store((uintptr_t)queue, T_VkQueue), T_VkQueue);
+    obj->owner = id;
+    obj->family = family;
 }
 static void record_size(VkDeviceMemory memory, uint64_t size) {
     struct object *obj = lookup(next - 1, T_VkDeviceMemory);
@@ -130,6 +142,20 @@ static void mapping(uint32_t op) {
     } else fail();
     check_end();
 }
+#include "query-host.h"
+#ifdef __ANDROID__
+#include "scanout.h"
+#else
+#define create_device vkCreateDevice
+static void scanout(uint32_t op) {
+    struct scan_request r;
+    input(&r, sizeof(r));
+    if (op != SCAN_ALLOC) fail();
+    check_end();
+    struct scan_reply reply = {.status = VK_ERROR_FEATURE_NOT_PRESENT};
+    output(&reply, sizeof(reply));
+}
+#endif
 #include "server.inc"
 void uml_icd_serve(int fd, uint32_t driver) {
     if (driver == UML_TURNIP_MAGIC) {
@@ -144,7 +170,11 @@ void uml_icd_serve(int fd, uint32_t driver) {
         transfer(&op, 4, false);
         receive_packet();
         used = outgoing.len = 0;
-        if (op >= MAP) mapping(op); else dispatch(op);
+        if (op >= SCAN_ALLOC) scanout(op);
+        else if (op >= MAP) mapping(op);
+        else if (op == QUERY_11) query_11();
+        else if (op == DEDICATED_ALLOC) dedicated_allocate();
+        else dispatch(op);
         transfer(&outgoing.len, 4, true);
         transfer(outgoing.data, outgoing.len, true);
     }

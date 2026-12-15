@@ -10,7 +10,7 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认使用 2 GiB 内存、16 GiB 稀疏磁盘。支持 1、2、4 GiB 内存预设，关机后可调。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta7 新装 UML 默认使用原生 Wayland。** 客体通过 Waypipe 连接 Android 内的 TAWC 合成器，关闭 Xwayland 和 X11 转发。普通 Mousepad、Chromium 和 Electron 入口保留软件绘制。已有磁盘请先备份并[离线更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)。正常关机后可在「设置 → 硬件加速」切换原生 Wayland 和 X11 兼容模式，后者保留 xeyes 和 GLX。
+**0.3.0-beta8 新装 UML 默认使用原生 Wayland。** 客体通过 Waypipe 连接 Android 内的 TAWC 合成器，关闭 Xwayland 和 X11 转发。普通 Mousepad、Chromium 和 Electron 入口保留软件绘制。已有磁盘请先备份并[离线更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)。正常关机后可在「设置 → 硬件加速」切换原生 Wayland 和 X11 兼容模式，后者保留 xeyes 和 GLX。
 
 **原生 Wayland GPU。** 在程序坞点「VirGL 加速」检查 Adreno 并打开 EGL 示例，或点「Chromium GPU」「Electron GPU」直接验证 ANGLE 的 WebGL 1/2。仅使用可信客体和应用。VirGL 向 Android 硬件缓冲区绘制，TAWC 通过对应窗口提交的 `wl_buffer` 直接采样。符合条件的完整帧无需 CPU 回读，导入失败时仍可经 `wl_shm` 传输。关闭示例后可在当前 UML 控制台执行下列命令。
 
@@ -29,11 +29,15 @@ uml-gpu --vulkan uml-vk-dispatch
 uml-gpu --turnip uml-vk-dispatch
 uml-wayland uml-gpu --vulkan uml-vk-window 90
 uml-wayland uml-gpu --turnip uml-vk-window 90
+uml-gpu-bench --vulkan
+uml-gpu-bench --turnip
 ```
 
-两个驱动共用实验性 Vulkan 1.0 子集与 Wayland FIFO 交换链。Vulkan 窗口仍经暂存缓冲区回读并提交 `wl_shm`。浏览器使用 ANGLE GLES。详见[接口与限制](docs/uml-runtime.md#vulkan-和-turnip-的范围)。
+客体 ICD 支持 Vulkan 1.1 实例查询，设备报告 1.0 并列出可用的 KHR 扩展。原生 Wayland 的 RGBA8 FIFO 交换链优先让 `VkImage` 和 TAWC 共享同一个 AHardwareBuffer。系统驱动直接导入 AHB，Turnip 通过 Android 本地的线性 dma-buf 导入。BGRA8 或创建时无法导入的窗口保留 `wl_shm` 回退。浏览器使用 ANGLE GLES。详见[接口与限制](docs/uml-runtime.md#vulkan-和-turnip-的范围)。
 
-在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）上，原生 Wayland 的 480×320 EGL 示例两次各提交 120 帧，开启 AHB 后 `vec0` 双向流量减少约 99.66%。Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧读回、硬件合成与光栅化通过。系统 Vulkan 和 Turnip 分别完成 90 帧 FIFO 呈现。其他设备和 16 KiB 页仍待验证。
+在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）上，原生 Wayland 的 480×320 EGL 示例两次各提交 120 帧，开启 AHB 后 `vec0` 双向流量减少约 99.66%。Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧读回、硬件合成与光栅化通过。系统 Vulkan 和 Turnip 分别完成 90 帧 FIFO 直显，较同驱动的 SHM 对照减少约 99.7% 的 `vec0` 双向流量。其他设备和 16 KiB 页仍待验证。
+
+后台测试可用 `python3 scripts/uml-gpu-soak.py --package dev.warpterminal.mobile.beta > soak.csv` 记录已启动的调试包。默认每 30 秒采一次，持续 3 小时。使用 `--seconds` 和 `--interval` 调整时间。采集期间 Android 或 UML 重启会让脚本报错。第三方 Electron 的可选退出延迟见 [UML 说明](docs/uml-runtime.md)，可用 `node scripts/test-uml-electron-drain.cjs` 回放取消退出和重新打开窗口等情形。
 
 当前版本和验证边界见 [UML 实现](docs/uml-runtime.md) 和 [测试记录](docs/verification.md)。下方正式版下载链接指向稳定版，不包含本分支的 UML 功能。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate matching Vulkan 1.0 marshallers from the pinned Mesa registry.
+"""Generate matching core Vulkan marshallers from the pinned Mesa registry.
 
 Both sides use little-endian LP64. Only plain values cross verbatim. Nested
 pointers are serialized in declaration order and rebuilt in a bounded arena.
@@ -13,6 +13,7 @@ xml = ET.parse(sys.argv[1])
 types = {n.findtext('name', n.get('name')): n for n in xml.findall('types/type')}
 commands = {n.findtext('proto/name'): n for n in xml.findall('commands/command')}
 api = [n.get('name') for n in xml.findall('./feature[@number="1.0"]/require/command')]
+api += ['vkBindBufferMemory2', 'vkBindImageMemory2', 'vkTrimCommandPool']
 handles = sorted(t for t, n in types.items() if n.get('category') == 'handle')
 custom = {'vkGetInstanceProcAddr', 'vkGetDeviceProcAddr', 'vkMapMemory', 'vkUnmapMemory',
           'vkEnumerateInstanceExtensionProperties', 'vkEnumerateDeviceExtensionProperties',
@@ -120,7 +121,7 @@ class Generator:
             if not self.host and typename(p) == 'VkImageLayout':
                 body.append(f'if (v->{name(p)} == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) v->{name(p)} = VK_IMAGE_LAYOUT_GENERAL;')
             if t == 'VkApplicationInfo' and name(p) == 'apiVersion':
-                body.append('v->apiVersion = VK_API_VERSION_1_0;')
+                body.append('v->apiVersion = VK_API_VERSION_1_1;')
             if t == 'VkShaderModuleCreateInfo' and name(p) == 'codeSize':
                 body.append('if (!v->codeSize || (v->codeSize & 3)) fail();')
             if '[' in declaration(p):
@@ -149,6 +150,9 @@ class Generator:
                 continue
             if not pointer(p):
                 pre.append(f'input(&{n}, sizeof({n}));')
+                if self.host and cmd == 'vkGetDeviceQueue' and n == 'device':
+                    pre.append('uintptr_t queue_device = (uintptr_t)device;')
+                    post.append('register_queue(queue_device, *pQueue, queueFamilyIndex);')
                 if t in handles and not self.host:
                     pre[-1] = f'send_object((uintptr_t){n}, {int(dispatch(t))});'
                     continue
@@ -184,10 +188,12 @@ class Generator:
             body = [f'case {op}: {{', *pre, 'check_end();']
             if cmd == 'vkCreateInstance':
                 body.append('if (turnip && active_instance) fail();')
+                body.append('VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion=VK_API_VERSION_1_1};')
+                body.append('if (!pCreateInfo->pApplicationInfo) pCreateInfo->pApplicationInfo = &app;')
                 post.append('if (turnip && result == VK_SUCCESS) active_instance = *pInstance;')
             if cmd == 'vkDestroyInstance':
                 post.append('active_instance = VK_NULL_HANDLE;')
-            call = f'DRIVER({cmd})({args})'
+            call = f'create_device({args})' if cmd == 'vkCreateDevice' else f'DRIVER({cmd})({args})'
             body.append(('VkResult result = ' if result else '') + call + ';')
             if cmd == 'vkGetPhysicalDeviceProperties':
                 body.append('limit_properties(pProperties);')
@@ -200,7 +206,10 @@ class Generator:
             error = 'VK_ERROR_DEVICE_LOST' if result else ''
             body = [f'static {ret} wrap_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
             if cmd == 'vkCreateDevice':
-                body.append('uint32_t family = pCreateInfo->pQueueCreateInfos[0].queueFamilyIndex;')
+                body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
+                body.insert(1, 'VkDeviceCreateInfo ci = device_features(pCreateInfo); pCreateInfo = &ci;')
+            if cmd == 'vkAllocateMemory':
+                body.insert(1, 'if (pAllocateInfo->pNext) return allocate_chain(device, pAllocateInfo, pMemory);')
             if cmd in ('vkQueueSubmit','vkQueueBindSparse','vkFlushMappedMemoryRanges'):
                 body.append('sync_mappings(true);')
             if cmd == 'vkFreeMemory':
@@ -211,6 +220,8 @@ class Generator:
             body.extend(out)
             if cmd == 'vkCreateDevice':
                 body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family);')
+            if cmd == 'vkGetDeviceQueue':
+                body.append('if (*pQueue) queues[(VK_LOADER_DATA *)*pQueue - handles] = (struct wsi_queue){device,queueFamilyIndex,queueIndex};')
             if cmd in ('vkWaitForFences','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus','vkInvalidateMappedMemoryRanges'):
                 body.append('if (result == VK_SUCCESS) sync_mappings(false);')
             body += ['end_call();', 'return result;' if result else '', '}']
@@ -229,7 +240,7 @@ for host in (True, False):
     if host:
         calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
-        calls += '\n#include "wsi.h"\n'
+        calls += '\n#include "queries.h"\n#include "wsi.h"\n'
         calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
         for cmd in api:
             calls += f'    ENTRY({cmd});\n'
@@ -238,6 +249,6 @@ for host in (True, False):
                     'GetPhysicalDeviceSurfaceFormats', 'GetPhysicalDeviceSurfacePresentModes',
                     'CreateSwapchain', 'DestroySwapchain', 'GetSwapchainImages', 'AcquireNextImage', 'QueuePresent'):
             calls += f'    ENTRY(vk{cmd}KHR);\n'
-        calls += '    return NULL;\n}\n'
+        calls += '    return lookup_11(name);\n}\n'
     (out / ('server.inc' if host else 'client.inc')).write_text(structs + calls + "\n")
 (out / 'objects.inc').write_text('enum { ' + ', '.join('T_' + t for t in handles) + ' };\n')

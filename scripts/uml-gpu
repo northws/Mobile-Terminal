@@ -66,6 +66,9 @@ if [[ $1 == --chromium || $1 == --electron ]]; then
         (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
         set -- chromium --user-data-dir="$HOME/.config/uml-gpu-chromium" --no-first-run "${flags[@]}" "$@"
     else
+        if [[ $platform == wayland && ${UML_ELECTRON_DRAIN:-0} == 1 && $# -gt 0 ]]; then
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=/usr/local/lib/uml-gpu/uml-electron-drain.cjs"
+        fi
         (( $# )) || set -- /usr/local/lib/uml-gpu/uml-gpu-electron.js
         set -- /opt/electron/electron "${flags[@]}" "$@"
     fi

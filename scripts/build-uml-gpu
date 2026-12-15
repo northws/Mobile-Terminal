@@ -40,10 +40,11 @@ fetch "m/mesa/mesa_$UML_MESA_VERSION.orig.tar.gz" "$UML_MESA_SHA256"
 tar xf "mesa_$UML_MESA_VERSION.orig.tar.gz"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-icd.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-scanout.patch"
+patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-pool.patch"
 icd="$root/scripts/uml-vulkan"
 wire="$virgl/vtest/uml-icd"
 mkdir "$wire"
-cp "$icd/"{protocol.h,wire.h,server.c} "$wire/"
+cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h} "$wire/"
 python3 "$icd/generate.py" "mesa-$UML_MESA_VERSION/src/vulkan/registry/vk.xml" "$wire"
 cp "$root/scripts/uml-ahb.c" "$virgl/src/vrend/"
 cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c,uml-send-frame.c} "$virgl/vtest/"
@@ -123,6 +124,8 @@ dpkg-deb -x guest/libvulkan1_*.deb loader
     "$icd/dispatch.comp" -o "$wire/dispatch.inc"
 vkcc=(aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h"
       -I"mesa-$UML_MESA_VERSION/include" -I"$wire")
+wayland-scanner client-header "$root/scripts/uml-scanout.xml" "$wire/uml-scanout.h"
+wayland-scanner private-code "$root/scripts/uml-scanout.xml" "$wire/uml-scanout.inc"
 "${vkcc[@]}" -Wno-unused-parameter -Wno-clobbered -D_GNU_SOURCE -fPIC -shared "$icd/client.c" -I"$icd" -lwayland-client -pthread -o guest/libvulkan_uml.so
 "${vkcc[@]}" "$icd/dispatch.c" -Lloader/usr/lib/aarch64-linux-gnu -l:libvulkan.so.1 -o guest/uml-vk-dispatch
 xdg=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
@@ -134,7 +137,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h" -I. 
     -l:libvulkan.so.1 -lwayland-client -o guest/uml-vk-window
 install -m644 "$icd/uml.json" guest/
 install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench} guest/
-install -m644 "$root/scripts/uml-gpu-electron.js" "$root/graphics/webgl.html" guest/
+install -m644 "$root/scripts/"{uml-gpu-electron.js,uml-electron-drain.cjs} "$root/graphics/webgl.html" guest/
 cat >guest/install.sh <<'INSTALL'
 #!/bin/bash
 set -eu
@@ -142,7 +145,7 @@ cd "$(dirname "$0")"
 dpkg -i ./*.deb
 install -d /usr/local/lib/uml-gpu/bin
 install -m644 libwayland-client.so.0 Wayland-COPYING libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst mesa-demos-COPYING \
-    uml.json libvulkan_uml.so webgl.html uml-gpu-electron.js /usr/local/lib/uml-gpu/
+    uml.json libvulkan_uml.so webgl.html uml-gpu-electron.js uml-electron-drain.cjs /usr/local/lib/uml-gpu/
 install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
 install -m755 uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
 INSTALL
