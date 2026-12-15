@@ -7,6 +7,13 @@ assets="$artifacts/android-assets/generated/uml"
 libs="$artifacts/android-libs/arm64-v8a"
 output="$artifacts/uml"
 mkdir -p "$output" "$libs" "$assets" "$cache/virgl"
+# Link the same bionic XCB as the private Xwayland server. build-uml can
+# also run independently, before build-graphics has populated the cache.
+checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"
+x11="$cache/tawc/build/xwayland-aarch64/install"
+if [[ ! -f $x11/include/xcb/xcb.h || ! -f $x11/lib/libxcb.so ]]; then
+    ANDROID_NDK_HOME="$sdk/ndk/$ndk_version" bash "$root/scripts/build-graphics" "$cache/tawc" "$assets" "$libs" x11
+fi
 work=$(mktemp -d "$artifacts/virgl.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -27,6 +34,10 @@ tar xf "virglrenderer_$UML_VIRGL_VERSION.orig.tar.bz2"
 virgl="virglrenderer-$UML_VIRGL_VERSION"
 epoxy="libepoxy-$UML_EPOXY_VERSION"
 patch --batch -d "$virgl" -p1 <"$root/upstream/virgl-android.patch"
+patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-present.patch"
+cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c} "$virgl/vtest/"
+"$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.0 -O -mfmt=c \
+    "$root/scripts/uml-vk.comp" -o "$virgl/vtest/uml-vk.inc"
 cat >ndk.ini <<INI
 [binaries]
 c = '$bin/aarch64-linux-android$UML_NDK_API-clang'
@@ -43,7 +54,8 @@ endian = 'little'
 needs_exe_wrapper = true
 pkg_config_libdir = '$work/local/lib/pkgconfig'
 [built-in options]
-c_link_args = ['-Wl,-z,max-page-size=16384', '-ldl', '-lm']
+c_args = ['-I$x11/include']
+c_link_args = ['-Wl,-z,max-page-size=16384', '-ldl', '-lm', '-L$x11/lib', '-lxcb', '-lvulkan']
 INI
 opts=(--cross-file "$work/ndk.ini" --prefix="$work/local" --libdir=lib --buildtype=release
       -Ddefault_library=static --wrap-mode=nodownload)
@@ -58,6 +70,7 @@ mkdir guest
 fetch "m/mesa/mesa_$UML_MESA_VERSION.orig.tar.gz" "$UML_MESA_SHA256"
 tar xf "mesa_$UML_MESA_VERSION.orig.tar.gz"
 patch --batch -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-virpipe-xlib.patch"
+patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-present.patch"
 bash "$root/scripts/build-uml-glx" "mesa-$UML_MESA_VERSION"
 # Debian's gears clients do not handle WM_DELETE_WINDOW. Build private
 # versions so the compositor can request a clean exit from either demo.
@@ -79,15 +92,18 @@ while read -r sha path; do
     cp "${path##*/}" guest/
 done <"$root/upstream/uml-gpu-debs.sha256"
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$root/scripts/uml-gpu-probe.c" -lEGL -lGLESv2 -o guest/uml-gpu-probe
-install -m755 "$root/scripts/uml-gpu" guest/uml-gpu
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$root/scripts/uml-vk-check.c" -o guest/uml-vk-check
+install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench} guest/
+install -m644 "$root/scripts/uml-gpu-electron.js" "$root/graphics/webgl.html" guest/
 cat >guest/install.sh <<'INSTALL'
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
 dpkg -i ./*.deb
 install -d /usr/local/lib/uml-gpu/bin
-install -m644 libGL.so.1 Mesa-license.rst mesa-demos-COPYING /usr/local/lib/uml-gpu/
+install -m644 libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst mesa-demos-COPYING \
+    webgl.html uml-gpu-electron.js /usr/local/lib/uml-gpu/
 install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
-install -m755 uml-gpu uml-gpu-probe /usr/local/bin/
+install -m755 uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
 INSTALL
 tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$assets/virgl-guest.tar" -C guest .

@@ -62,6 +62,8 @@ internal enum class Builtin(val title: String, val monogram: String, val tint: C
     Xeyes("xeyes", "X", Color(0xFFF3CCE7)),
     Chromium("Chromium", "Cr", Color(0xFF8BD588)),
     Electron("Electron", "E", Color(0xFF9FD5FF)),
+    ChromiumGpu("Chromium GPU", "Cr", Color(0xFF85D9C2)),
+    ElectronGpu("Electron GPU", "E", Color(0xFF85D9C2)),
     Virgl("VirGL 加速", "3D", Color(0xFF85D9C2)),
     Gles("Adreno GLES", "GL", Color(0xFFF4C786)),
     Docker("Docker", "D", Color(0xFF78A9FF)),

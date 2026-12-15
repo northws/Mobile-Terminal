@@ -25,6 +25,8 @@ class UmlSessionTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val gpu = InstrumentationRegistry.getArguments().getString("gpu") == "true"
+        val vulkan = InstrumentationRegistry.getArguments().getString("vulkan") == "true"
+        require(!vulkan || gpu)
         // ADB reverse terminates on Android loopback, exposed by umnetx over TCP at 10.0.2.3.
         // Scope the opt-in relay to this fresh test disk. Debian HTTPS and APT stay direct.
         val proxy = InstrumentationRegistry.getArguments().getString("dockerRelayPort")?.let {
@@ -63,6 +65,7 @@ class UmlSessionTest {
                     val sink = DataOutputStream(process.outputStream)
                     var sent = false
                     var outputChecked = false
+                    var computeChecked = !vulkan
                     var passed = false
                     var remounted = false
                     process.inputStream.bufferedReader().useLines { lines ->
@@ -74,7 +77,8 @@ class UmlSessionTest {
                                 // Echoing the command itself must never look like a completed test.
                                 val check = if (gpu) {
                                     record("guest-shader")
-                                    "EGL_PLATFORM=surfaceless timeout 60 uml-gpu /usr/local/bin/uml-gpu-probe"
+                                    "EGL_PLATFORM=surfaceless timeout 60 uml-gpu /usr/local/bin/uml-gpu-probe" +
+                                        if (vulkan) " && uml-gpu --vulkan-check" else ""
                                 } else "${proxy}mobile-terminal-verify"
                                 val command = ("cp /host/Downloads/host /host/guest && $check " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
@@ -94,13 +98,18 @@ class UmlSessionTest {
                                 outputChecked = true
                                 record("shader-readback")
                             }
+                            if (vulkan && line.startsWith("Android Vulkan ")) {
+                                instrumentation.sendStatus(2, Bundle().apply { putString("hostVulkan", line.take(320)) })
+                                computeChecked = line.endsWith("256 compute results verified.")
+                                if (computeChecked) record("vulkan-compute")
+                            }
                             if (!gpu && line.contains("Hello from Docker!")) {
                                 outputChecked = true
                                 record("container-output")
                             }
                             if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
-                                passed = line == "UML-TEST-OK" && outputChecked
+                                passed = line == "UML-TEST-OK" && outputChecked && computeChecked
                                 if (passed) record("shutdown")
                                 runtime.request(UmlAction.SHUTDOWN)
                             }

@@ -100,7 +100,7 @@ gles_demo() {
 
 watch_requests() {
     while :; do
-        for action in shutdown start-docker mousepad xeyes chromium electron gles virgl; do
+        for action in shutdown start-docker mousepad xeyes chromium electron chromium-gpu electron-gpu gles virgl; do
             [[ -f $control/req-$action ]] && rm "$control/req-$action" || continue
             case "$action" in
                 shutdown) kill -USR1 1; return ;;
@@ -110,11 +110,12 @@ watch_requests() {
                 chromium) desktop_app chromium --ozone-platform=x11 --in-process-gpu --disable-gpu \
                     --no-first-run --ipc-connection-timeout=300 about:blank & ;;
                 electron) desktop_app /opt/electron/electron --ozone-platform=x11 --in-process-gpu --disable-gpu /opt/electron/demo.js & ;;
+                chromium-gpu|electron-gpu) desktop_app uml-gpu "--${action%-gpu}" & ;;
                 gles) gles_demo & ;;
                 virgl)
                     (
                         if timeout 60 uml-gpu --check; then
-                            echo 'VirGL ready. Run uml-gpu PROGRAM to use it.'
+                            echo 'VirGL ready. Run uml-gpu --chromium, uml-gpu --electron or uml-gpu PROGRAM.'
                             desktop_app uml-gpu glxgears -geometry 320x320
                         else
                             echo 'VirGL check failed. Use uml-gpu --check for diagnostics.' >&2
@@ -127,7 +128,7 @@ watch_requests() {
 }
 cd /root || exit 1
 mount -t hostfs -o control none "$control" || echo 'Control mount failed. Use exit to shut down.' >&2
-touch "$control/virgl-installed"
+touch "$control/virgl-dock-v4" "$control/virgl-installed"
 echo 'Mobile Terminal UML Debian. Use exit to power off, mobile-terminal-verify to test networking and Docker.'
 while :; do
     # A shutdown request interrupts wait. If the disk stays busy, resume the

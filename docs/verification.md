@@ -1,5 +1,42 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta4 · UML 宿主呈现和 WebGL，2026-12-15
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 系统页，Adreno 840，PC 模式）。独立调试包 `dev.warpterminal.mobile.beta.gpuqa`（版本 21，Mobile Terminal (GPU)）经 USB ADB 覆盖本轮实验包。设备上已有 `beta` 和 `beta.preview` 在运行 UML，本轮没有覆盖这两个包或使用它们的磁盘。标准 beta4 包完成构建和比对，未安装到平板。未发 Release。
+
+### 构建与主机测试
+
+- WSL2 分阶段复用已构建的 4/16 KiB UML 内核、TAWC Xwayland 和 Debian 基础模板。重编 umnetx、控制台、NDK r29 的 libepoxy/virglrenderer 和 Linux ARM64 Mesa 22.3.6 的 GLX 与 EGL/GLES 前端。图形补丁在上一版源码上用 `patch --fuzz=0` 验证。`dpkg --audit`、动态库检查、`e2fsck -fn`、两个变体的 Gradle clean、单元测试、APK v2 签名和打包校验通过。压缩盘 819,576,581 字节，SHA-256 为 `0a4ce6081a24e804f4aeb53cf888e8c6fedc27975d11f2a7faa1d51f09c06beb`。
+- 标准包 883,314,725 字节，SHA-256 为 `ef90973240538e35647fb5923f76311197a1ed3e9c986ca66c89bbad6e2917fa`。独立 GPU 包 883,314,741 字节，SHA-256 为 `8bec7700714ab12d02cd0a675ceafc9f6b13faa95644129e6ffca90008b8e378`。已核实设备上的 `base.apk` 摘要。两个 APK 的所有 UML 资产和所有原生库逐项比对 SHA-256 一致。
+- `scripts/doctor` 通过。`scripts/test-host` 通过 18 项 JVM、2 项 Rust 测试、两种 PTY 测试及 umnetx 的 X11/VirGL 数据、FIN 和空闲 CPU 回归。WSLg 的 X11 目录只读，另在私有挂载命名空间运行该套件。`test-uml-present.py` 用模拟的 vtest 资源向真实 Xvfb 发送两帧，验证 24/32 位像素、跨块行顺序、单行尾块、未协商、长度错误、尺寸和格式不符、资源不存在和 drawable 已释放。此项无真实 GPU。
+
+### 设备测试
+
+- 等效 `--uml --vulkan` 的独立临时盘测试用时 61.259 秒，`OK (1 test)`。客体报告 `virgl (Adreno (TM) 840) / OpenGL ES 3.2 Mesa 22.3.6`，宿主报告 `Qualcomm / Adreno (TM) 840`。两帧三角形像素从红变绿，背景均为蓝色。宿主 Android Vulkan 1.4.295 的固定计算由客体逐项复核，256 项全部一致。同时验证了文件交换、只读重挂载和 UML 内核退出码 0。图形测试不使用 ADB 转发。
+- 在独立包保留的本轮 Beta3 测试盘上，旧版工具可启动齿轮。按[离线升级说明](uml-runtime.md#旧磁盘安装)校验并安装 `virgl-guest.tar`，不替换 PID 1。`uml-gpu --check` 报告 OpenGL 2.1、OpenGL ES 3.2 和 Adreno 840。两帧着色器和 `uml-gpu --vulkan-check` 通过。
+- 在该测试盘的 `/tmp` 解包 Debian ARM64 的 `libvulkan1` 1.3.239、`vulkan-tools` 1.3.239 和 `mesa-vulkan-drivers` 22.3.6，使用 `VK_DRIVER_FILES` 分别指定 `freedreno_icd.aarch64.json` 和 `lvp_icd.aarch64.json` 运行 `vulkaninfo --summary`。Turnip 在 `vkEnumeratePhysicalDevices` 报 `ERROR_INITIALIZATION_FAILED`，Lavapipe 只枚举出 `PHYSICAL_DEVICE_TYPE_CPU`、`llvmpipe (LLVM 15.0.6, 128 bits)`。同一设备 Android 有 KGSL、DRM 和系统 `vulkan.adreno.so`，UML 无 `/dev/kgsl*` 或 `/dev/dri/*`。两个 UML 内核都未启用 `CONFIG_VIRTIO_UML`。未将这些诊断用 ICD 打进离线镜像。
+- 等效 `--uml --docker-via-adb` 的另一块临时盘用时 284.744 秒，`OK (1 test)`。验证 DNS、Debian HTTPS、APT 更新、按需启动 Docker、拉取并运行 `hello-world`、收到 `Hello from Docker!` 和正常关机。Docker Hub 通过受限的临时 ADB CONNECT 转发，TLS 由客体验证，随后移除转发。未复测设备直连 Docker Hub。
+
+### 同机传输对照
+
+独立测试包从 APK 解压全新持久盘，点击「VirGL 加速」并正常关闭自动打开的齿轮后运行 `uml-gpu-bench`。保持同一套 Mesa、设备和窗口布局，先 `guest` 后 `host`，每组 17 秒。切换只改变完整帧呈现方式。窗口初始 300×300 时记录 `fallback ... status=5`，调整为 926×650 后均记录 `host ... status=0`。记录 `vec0` 收发增量之和及每组 3 次约 5 秒采样的中位数。
+
+| 客户端 | 客体回读双向字节 | 宿主呈现双向字节 | 流量降幅 | 客体回读 FPS | 宿主呈现 FPS | 提交速率比 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GLX `glxgears` | 1,225,315,393 | 11,510,049 | 99.06% | 13.349 | 186.060 | 13.94× |
+| GLES `es2gears_x11` | 1,099,786,877 | 4,839,829 | 99.56% | 12.260 | 160.975 | 13.13× |
+
+缩放到 1110×776 的两帧窗口截图中，任一 RGB 通道变化超过 25 的像素分别为 105,005 和 105,044。齿轮有实际动画。FPS 衡量程序提交吞吐量，不能代表屏幕刷新率、浏览器帧率或游戏性能。网卡计数会包含其他客体流量。宿主仍有 GPU 回读、XCB 上传和同步开销，显式读取像素以及局部更新仍走原路径。
+
+### Chromium 和 Electron
+
+- 适配时普通 ANGLE `gles` 无法生成配置。切到 `gles-egl` 后，关闭 GPU 合成可以通过 WebGL 双帧，开启整窗合成时 Chromium 曾丢失上下文，Electron 报找不到 EGL 配置并退回软件合成。Xwayland 提供 24 位及 32 位 TrueColor visual，专用 Mesa EGL 把 RGBA8 映射到 32 位 visual 后恢复硬件合成。最终启动器保留渲染进程沙箱，未使用 `--ignore-gpu-blocklist`。
+- 新盘从「Chromium GPU」启动 Chromium 156.0.8078.149，本地测试页的 WebGL 1/2 都报告 `ANGLE (Mesa/X.org, virgl (Adreno (TM) 840), OpenGL ES 3.2)`，两帧右侧像素分别为 `[0,0,255,255]` 和 `[0,255,0,255]`。延迟检查仍显示 `WebGL OK`。`chrome://gpu` 显示 Canvas、Compositing、Rasterization 和 WebGL 硬件加速，Vulkan 禁用，视频编解码为软件。随后导航到 `https://deb.debian.org/debian/`，确认地址和正文均更新。
+- 「Electron GPU」打开 Electron 45.7.0，`app.getGPUFeatureStatus()` 显示 `GPU compositing enabled`、`rasterization enabled`。WebGL 1、2 的渲染器和两帧 RGBA 与 Chromium 一致。两个客户端在首次截图 24 秒后复查仍显示 `WebGL OK`。另外分别采集 6 帧，两块画布右半幅均出现蓝色和绿色。应用显式读回与屏幕动态显示两项都通过。
+- 从窗口菜单关闭两个客户端后，`vec0` RX/TX 错误与丢包均为 0，客体无残留的 Chromium、Electron 或齿轮进程。正常关机并检查渲染器退出后，直接点「Chromium GPU」冷启动，UML、VirGL 和 Xwayland 自动启动并再次通过 WebGL 1/2。
+
+本次仅在以上 4 KiB 页真机验证。未运行 Android 模拟器、16 KiB 页设备、其他 GPU、完整 tawcroot 回归或长时间负载测试。默认软件入口保留，硬件结果限于专用启动器与上述应用。未验收任意 Electron 应用、WebGPU 工作负载或视频硬解。Android Vulkan 是独立固定计算测试，尚无通用客体 Vulkan ICD 或 Turnip 直通。
+
 ## 0.3.0-beta3 · UML 客体 VirGL，2026-12-15
 
 设备为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。原 `dev.warpterminal.mobile.beta` 正在运行 UML，保留其进程和磁盘。本次通过 USB ADB 安装并测试 `dev.warpterminal.mobile.beta.preview`（版本 20），使用独立应用目录。普通 `beta` 包完成构建和包内校验，未覆盖安装。未发布 Release。

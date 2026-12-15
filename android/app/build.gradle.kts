@@ -9,6 +9,7 @@ val tawc = file(System.getenv("WARP_TAWC_DIR") ?: "../../.upstream/tawc")
 val revisions = rootProject.file("../upstream/revisions.env").readLines().associate { line ->
     line.substringBefore('=') to line.substringAfter('=')
 }
+val gpuTest = providers.gradleProperty("warpGpuTest").orNull == "true"
 val isolatedTest = providers.gradleProperty("warpIsolatedTest").orNull == "true"
 val debian = revisions.getValue("DEBIAN_REV")
 val debianUrl = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/$debian/trixie/slim/oci/blobs/rootfs.tar.gz"
@@ -24,8 +25,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name_beta"
         minSdk = 29
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.3.0-beta3"
+        versionCode = 21
+        versionName = "0.3.0-beta4"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
@@ -34,7 +35,10 @@ android {
     }
 
     buildTypes.named("debug") {
-        if (isolatedTest) {
+        if (gpuTest) {
+            applicationIdSuffix = ".gpuqa"
+            manifestPlaceholders["appLabel"] = "@string/app_name_gpu_test"
+        } else if (isolatedTest) {
             applicationIdSuffix = ".preview"
             manifestPlaceholders["appLabel"] = "@string/app_name_preview"
         }

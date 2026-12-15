@@ -3,4 +3,5 @@
     <string name="app_name">Mobile Terminal</string>
     <string name="app_name_beta">Mobile Terminal Beta</string>
     <string name="app_name_preview">Mobile Terminal (Test)</string>
+    <string name="app_name_gpu_test">Mobile Terminal (GPU)</string>
 </resources>

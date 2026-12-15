@@ -7,6 +7,8 @@
 3. 运行 `mobile-terminal-verify` 检查 DNS、HTTPS、APT、Docker Hub 拉取和容器实际输出。分别记录设备直连和可选 ADB 转发拉取的结果。撤掉转发并重启后，用 `docker run --rm --pull=never hello-world` 验证持久缓存。验证未请求时服务未启动、关闭最后窗口后通知可重连、通知关机以及下次启动磁盘一致性。
 4. 用 Mousepad 验证输入、保存确认与窗口重绑，xeyes 验证指针。Chromium 加载网页，Electron 示例接收输入。关闭窗口后检查 umnetx 是否在半关闭连接上持续占用 CPU。单独验证 Adreno、GLES 和 Android 表面像素。模拟器与真机结果分别写入[验收记录](verification.md)。
 5. 用 `bash scripts/test-device --uml --gpu` 验证客体 EGL 着色器双帧读回和宿主 Adreno 身份。分别用 Debian 原版 GLX 与 GLES 客户端验证绘制，并用支持 `WM_DELETE_WINDOW` 的版本验证窗口关闭、重新启动、退出码和渲染进程回收。区分独立宿主演示、客体 VirGL 和浏览器软件合成。
+6. 同机同一驱动切换 `UML_GPU_PRESENT=guest` 和 `host`。对照 `vec0` 双向流量、窗口内容变化、提交速率和正常关闭，保留局部更新、旧服务器和显式回读的兼容路径。
+7. 从两个 GPU 入口分别验收 Chromium 和 Electron 的动态 WebGL 1/2 着色器、像素值和上下文存活，检查合成状态。用 `--uml --vulkan` 验证 Android Vulkan 的 256 项结果，另用客体 ICD 枚举判断 Turnip，禁止把软件回退算作 Adreno。
 
 ## 图形标签扩展
 

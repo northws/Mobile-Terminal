@@ -83,9 +83,10 @@ chroot "$guest" /bin/bash "${gpu_stage#"$guest"}/install.sh"
 rm -rf -- "$gpu_stage"
 chroot "$guest" dpkg --audit >"$out/dpkg-audit.txt"
 [[ ! -s "$out/dpkg-audit.txt" ]] || { cat "$out/dpkg-audit.txt"; exit 1; }
-for program in /usr/bin/{glxinfo,glxgears,es2_info,es2gears_x11,socat} /usr/local/bin/uml-gpu-probe /usr/local/lib/uml-gpu/libGL.so.1 \
+for program in /usr/bin/{glxinfo,glxgears,es2_info,es2gears_x11,socat} /usr/local/bin/{uml-gpu-probe,uml-vk-check} \
+               /usr/local/lib/uml-gpu/{libGL.so.1,libEGL.so.1,libGLESv2.so.2,swrast_dri.so} \
                /usr/local/lib/uml-gpu/bin/{glxgears,es2gears_x11}; do
-    chroot "$guest" /lib/ld-linux-aarch64.so.1 --list "$program" >/dev/null
+    chroot "$guest" /lib/ld-linux-aarch64.so.1 --library-path /usr/local/lib/uml-gpu --list "$program" >/dev/null
 done
 install -m 755 "$root/scripts/uml-guest-init.sh" "$guest/umarm-init"
 install -m 755 "$root/scripts/uml-docker-start.sh" "$guest/usr/local/sbin/mobile-terminal-docker"

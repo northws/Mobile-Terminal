@@ -31,13 +31,26 @@ pkg_config_libdir = '$pkgdirs'
 c_args = ['-include', '$PWD/bookworm.h']
 cpp_args = ['-include', '$PWD/bookworm.h']
 INI
-meson setup glx-build "$mesa" --cross-file linux-arm.ini --wrap-mode=nodownload \
-    -Db_ndebug=true -Doptimization=1 -Dglx=xlib -Dplatforms=x11 -Dgallium-drivers=swrast,virgl \
-    -Dllvm=disabled -Dvulkan-drivers= -Dgbm=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
-    -Dshared-glapi=disabled -Dglvnd=false -Dgallium-vdpau=disabled -Dgallium-va=disabled \
+options=( --cross-file linux-arm.ini --wrap-mode=nodownload \
+    -Db_ndebug=true -Doptimization=1 -Dplatforms=x11 -Dgallium-drivers=swrast,virgl \
+    -Dllvm=disabled -Dvulkan-drivers= -Dgbm=disabled -Dgles1=disabled \
+    -Dglvnd=false -Dgallium-vdpau=disabled -Dgallium-va=disabled \
     -Dgallium-xa=disabled -Dgallium-nine=false -Dgallium-omx=disabled -Dgallium-opencl=disabled \
-    -Dvalgrind=disabled -Dlibunwind=disabled -Dselinux=false -Dzstd=disabled -Dxlib-lease=disabled -Dbuild-tests=false
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dselinux=false -Dzstd=disabled -Dxlib-lease=disabled -Dbuild-tests=false)
+meson setup glx-build "$mesa" "${options[@]}" -Dglx=xlib -Degl=disabled -Dgles2=disabled -Dshared-glapi=disabled
 target=src/gallium/targets/libgl-xlib/libGL.so.1.5.0
 ninja -j "${WARP_JOBS:-8}" -C glx-build "$target"
 aarch64-linux-gnu-strip -o guest/libGL.so.1 "glx-build/$target"
 install -m644 "$mesa/docs/license.rst" guest/Mesa-license.rst
+
+# Xlib GLX requires static GLAPI. EGL, GLES and the swrast DRI loader need
+# shared GLAPI so ANGLE and Mesa see the same per-thread dispatch table.
+meson setup egl-build "$mesa" "${options[@]}" -Dglx=disabled -Ddri3=disabled -Degl=enabled \
+    -Dgles2=enabled -Dshared-glapi=enabled
+dri=src/gallium/targets/dri/libgallium_dri.so
+egl=src/egl/libEGL.so.1.0.0
+gles=src/mapi/es2api/libGLESv2.so.2.0.0
+ninja -j "${WARP_JOBS:-8}" -C egl-build "$dri" "$egl" "$gles"
+aarch64-linux-gnu-strip -o guest/swrast_dri.so "egl-build/$dri"
+aarch64-linux-gnu-strip -o guest/libEGL.so.1 "egl-build/$egl"
+aarch64-linux-gnu-strip -o guest/libGLESv2.so.2 "egl-build/$gles"

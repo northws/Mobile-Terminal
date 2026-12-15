@@ -296,12 +296,14 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                                 Builtin.Vim -> openApp(TerminalApp.Vim)
                                 Builtin.Command -> showCommand = true
                                 Builtin.Docker -> start(Intent(TerminalService.START_DOCKER))
-                                Builtin.Mousepad, Builtin.Xeyes, Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles ->
+                                Builtin.Mousepad, Builtin.Xeyes, Builtin.Chromium, Builtin.Electron,
+                                Builtin.ChromiumGpu, Builtin.ElectronGpu, Builtin.Virgl, Builtin.Gles ->
                                     start(Intent(TerminalService.UML_APP).putExtra(TerminalService.APP_ID, item.name.uppercase()))
                             }
                         }, builtins = if (tawcBackend) listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command)
                             else listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad, Builtin.Xeyes,
-                                Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles),
+                                Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles,
+                                Builtin.ChromiumGpu, Builtin.ElectronGpu),
                         open = { app ->
                             keyboard?.hide()
                             val existing = graphics.existingElectron(app)

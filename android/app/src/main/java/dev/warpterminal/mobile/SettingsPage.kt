@@ -82,7 +82,8 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                     if (service.backendChoice == LinuxBackendChoice.UML) {
                                         Text("VirGL 加速（实验性）", style = MaterialTheme.typography.titleMedium)
                                         Text("在程序坞点击「VirGL 加速」，为当前 UML 会话启动 Android 渲染器。仅运行可信程序。关机后服务自动退出。")
-                                        Text("在终端用 uml-gpu --check 检测 Adreno，用 uml-gpu glxgears 或 uml-gpu 程序名 启动应用。Chromium 和 Electron 默认使用软件合成。")
+                                        Text("新磁盘可直接点击「Chromium GPU」或「Electron GPU」验证 WebGL。普通入口仍使用软件合成。")
+                                        Text("终端用 uml-gpu --check 检测 Adreno，uml-gpu-bench 对照传输量。uml-gpu --vulkan-check 只测试宿主计算，不提供客体 Vulkan 驱动。")
                                         service.uml.gpuDriver?.let { Text("宿主驱动  $it") }
                                         Text("旧版磁盘可在启用 VirGL 后按构建说明离线安装工具。独立 Adreno GLES 示例只检测 Android 绘制。")
                                     } else {

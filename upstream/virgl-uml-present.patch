@@ -1,0 +1,97 @@
+--- a/vtest/meson.build
++++ b/vtest/meson.build
+@@ -22,6 +22,7 @@
+ #
+
+ vtest_sources = [
++   'uml-vk-host.c',
+    'threadpool.c',
+    'util.c',
+    'util.h',
+--- a/vtest/vtest.h
++++ b/vtest/vtest.h
+@@ -81,6 +81,10 @@
+ void vtest_poll_resource_busy_wait(void);
+
+ int vtest_ping_protocol_version(uint32_t length_dw);
++#include "uml-vk.h"
++int vtest_uml_vk(struct vtest_input *input, int fd);
++#define UML_PRESENT 0x554d4c31u
++int vtest_uml_present(uint32_t length_dw);
+ int vtest_protocol_version(uint32_t length_dw);
+
+ /* since protocol version 3 */
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -156,6 +156,7 @@
+    unsigned protocol_version;
+    unsigned capset_id;
+    bool context_initialized;
++   bool uml_present;
+
+    struct util_hash_table *resource_table;
+    struct util_hash_table *sync_table;
+@@ -726,6 +727,7 @@
+    ctx->protocol_version = 0;
+    ctx->capset_id = 0;
+    ctx->context_initialized = false;
++   ctx->uml_present = false;
+
+    return ctx;
+ }
+@@ -904,7 +906,9 @@
+    hdr_buf[VTEST_CMD_LEN] = VCMD_PROTOCOL_VERSION_SIZE;
+    hdr_buf[VTEST_CMD_ID] = VCMD_PROTOCOL_VERSION;
+
+-   version_buf[VCMD_PROTOCOL_VERSION_VERSION] = ctx->protocol_version;
++   ctx->uml_present = version_buf[VCMD_PROTOCOL_VERSION_VERSION] == UML_PRESENT &&
++                      getenv("UMNETX_X11_PATH");
++   version_buf[VCMD_PROTOCOL_VERSION_VERSION] = ctx->uml_present ? UML_PRESENT : ctx->protocol_version;
+
+    ret = vtest_block_write(ctx->out_fd, hdr_buf, sizeof(hdr_buf));
+    if (ret < 0) {
+@@ -1654,6 +1658,17 @@
+    return ret;
+ }
+
++#include "uml-x11-present.c"
++
++int vtest_uml_vk(struct vtest_input *input, int fd)
++{
++   struct uml_vk_result reply = {0};
++   if (input->read(input, reply.items, sizeof(reply.items)) != sizeof(reply.items))
++      return -EINVAL;
++   uml_vk_compute(&reply);
++   return vtest_block_write(fd, &reply, sizeof(reply));
++}
++
+ int vtest_transfer_get(UNUSED uint32_t length_dw)
+ {
+    struct vtest_context *ctx = vtest_get_current_context();
+--- a/vtest/vtest_server.c
++++ b/vtest/vtest_server.c
+@@ -750,7 +750,12 @@
+       return VTEST_CLIENT_ERROR_INPUT_READ;
+
+    if (!client->context) {
+-      /* The first command MUST be VCMD_CREATE_RENDERER */
++      /* A dedicated one-shot probe accepts only a fixed-size data vector. */
++      if (header[1] == UML_VK_COMPUTE && header[0] == UML_VK_COUNT) {
++         ret = vtest_uml_vk(&client->input, client->out_fd);
++         return ret < 0 ? VTEST_CLIENT_ERROR_COMMAND_DISPATCH : VTEST_CLIENT_DISCONNECTED;
++      }
++      /* The first vtest command MUST be VCMD_CREATE_RENDERER */
+       if (header[1] != VCMD_CREATE_RENDERER) {
+          return VTEST_CLIENT_ERROR_CONTEXT_MISSING;
+       }
+@@ -767,6 +772,10 @@
+    }
+
+    vtest_poll_resource_busy_wait();
++   if (header[1] == UML_PRESENT) {
++      vtest_set_current_context(client->context);
++      return vtest_uml_present(header[0]) ? VTEST_CLIENT_ERROR_COMMAND_DISPATCH : 0;
++   }
+    /* This endpoint accepts only the original stream protocol. */
+    if (header[1] == 0 || header[1] > VCMD_PROTOCOL_VERSION) {
+       return VTEST_CLIENT_ERROR_COMMAND_ID;

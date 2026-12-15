@@ -46,7 +46,7 @@ docker run --rm hello-world
 
 ## 显示和硬件验证
 
-两个内核无法直接共享 Wayland 套接字或 GPU 文件描述符。图形入口准备原有 TAWC 合成器，客体以普通用户 `desktop` 运行 X11 客户端。`DISPLAY=10.0.2.2:0` 经 `scripts/patch-umnetx.py` 的固定目标规则转到应用私有 Xwayland `share/xtmp/.X11-unix/X0`，不会在宿主监听 TCP 6000。TAWC 的原生窗口回调建立标签并负责输入、表面重绑及窗口关闭。Chromium 和 Electron 使用 `--in-process-gpu --disable-gpu` 进行软件合成，保留渲染进程沙箱。Chromium 使用 `--ipc-connection-timeout=300`，给慢速启动的子进程留出连接时间。应用不把 UML PID 当成 Android PID 保存快捷方式。
+两个内核无法直接共享 Wayland 套接字或 GPU 文件描述符。图形入口准备原有 TAWC 合成器，客体以普通用户 `desktop` 运行 X11 客户端。`DISPLAY=10.0.2.2:0` 经 `scripts/patch-umnetx.py` 的固定目标规则转到应用私有 Xwayland `share/xtmp/.X11-unix/X0`，不会在宿主监听 TCP 6000。TAWC 的原生窗口回调建立标签并负责输入、表面重绑及窗口关闭。普通 Chromium 和 Electron 入口使用 `--in-process-gpu --disable-gpu` 进行软件合成，保留渲染进程沙箱。Chromium 使用 `--ipc-connection-timeout=300`，给慢速启动的子进程留出连接时间。应用不把 UML PID 当成 Android PID 保存快捷方式。
 
 「Adreno GLES」是一个独立示例。客体收到请求后发起固定三色画面绘制，Android `GLSurfaceView` 创建 EGL 上下文并执行 GLES 2 绘制。只有厂商和渲染器包含 Qualcomm 和 Adreno、三色 `glReadPixels` 与 Android `PixelCopy` 均正确，界面才显示通过。关闭示例会将结果返回控制台。该路径只验证一次跨内核请求和宿主绘制，没有为任意客体 OpenGL 应用提供 GPU 驱动。
 
@@ -64,16 +64,40 @@ uml-gpu es2gears_x11
 
 可把最后两行的程序名替换为其他使用系统 Mesa 的 GLX 或 EGL/GLES 应用，参数原样传给程序。测试非交互式命令时也可使用 `EGL_PLATFORM=surfaceless uml-gpu /usr/local/bin/uml-gpu-probe`。程序自带的 ANGLE、SwiftShader 或 Vulkan 实现不一定经过 Mesa。Chromium 和 Electron 的默认入口仍保留软件合成。
 
+### Chromium 和 Electron
+
+Beta4 新磁盘上的「Chromium GPU」和「Electron GPU」会按需启动 VirGL 并加载本地 `webgl.html`，无需先运行齿轮。普通入口保留软件合成。已启用 VirGL 时也可在终端运行以下命令。无参数时打开同一测试页，最后两条展示如何打开指定网址或已有应用。
+
+```sh
+uml-gpu --chromium
+uml-gpu --electron
+uml-gpu --chromium https://example.com/
+uml-gpu --electron /home/desktop/my-app
+```
+
+浏览器通过 `desktop` 用户、X11 和 D-Bus 会话运行，保留渲染进程沙箱。Chromium 使用独立配置目录 `~desktop/.config/uml-gpu-chromium`，避免任务被已经运行的软件合成进程接手。`--use-gl=angle --use-angle=gles-egl` 让 ANGLE 选择专用的 EGL/GLES 实现。启动器禁用 Vulkan 和软件光栅后备，未修改系统 Mesa。`--in-process-gpu` 将 GPU 服务放入浏览器进程。仅在可信客体中使用实验路径。
+
+测试页分别创建 WebGL 1 和 2 上下文，要求渲染器包含 Adreno，并对两帧的右半幅像素作蓝、绿读回校验。确认页面显示 `WebGL OK` 后仍交替变色。Electron 还显示 `app.getGPUFeatureStatus()` 中的合成和光栅化状态。浏览器自报的其他能力没有逐项测试。应用自带的 ANGLE 版本和启动参数可能影响结果。
+
 ### 跨内核调用路径
 
 1. `uml-gpu` 用 `LIBGL_ALWAYS_SOFTWARE=1` 选择 Mesa 的 swrast 装载路径，再用 `GALLIUM_DRIVER=virpipe` 选择远程 Gallium 驱动。单看第一个变量不能确定实际渲染设备。Mesa 22.3.6 将 GPU 命令写入客体的 `/tmp/.virgl_test`。套接字由 `desktop` 持有，权限 0600。
-2. 客体 `socat` 将字节流送到 `10.0.2.2:4050`，umnetx 只在这个虚拟地址和端口上路由到应用私有 `gpu.sock`。Android 不监听 TCP 4050。只有用户启用后才有渲染器接收连接。UML 与 Android 无法互传 `SCM_RIGHTS` 文件描述符，因此补丁只协商 vtest 0，并拒绝较新版本的命令。
+2. 客体 `socat` 将字节流送到 `10.0.2.2:4050`，umnetx 只在这个虚拟地址和端口上路由到应用私有 `gpu.sock`。Android 不监听 TCP 4050。只有用户启用后才有渲染器接收连接。UML 与 Android 无法互传 `SCM_RIGHTS` 文件描述符，因此基础协议使用 vtest 0。专用前端请求 `0x554d4c31`，只有宿主原样回显才启用本地呈现扩展。
 3. 宿主 virglrenderer 通过 libepoxy 调用 Android 系统 EGL 和 GLES。它把客体的 Gallium 状态、资源和着色器翻译成宿主 GL 调用。每次客户端连接有独立的渲染子进程。结束会话会关闭监听器，子进程随父进程退出。
-4. 应用通过 Mesa 将渲染结果读回客体，再经 X11 和 TAWC Xwayland 显示。像素读回和传输有开销，尤其是高分辨率窗口。此实现不共享 DMA-BUF，不向客体开放 KGSL、DRM 或 Vulkan 设备。vtest 面向可信客户端，启用后请仅在该 UML 环境运行可信程序。
+4. 对符合条件的完整 BGRA/BGRX 帧，Mesa 将资源号、X11 drawable、宽、高发给宿主。宿主从当前连接的资源表查找并核对格式、尺寸和窗口深度。每边最多 4096 像素，总计最多 8388608 像素。渲染进程在 Android 内回读到可复用的缓冲区，用 XCB 分块送入同应用的 Xwayland，等候 X11 确认后向客体返回状态。这样省去每帧从 Android 到 UML、再经 X11 返回 Android 的两次像素搬运。宿主仍有 GPU 到 CPU 的回读和 X11 拷贝，不共享 DMA-BUF。
+5. 未协商、局部更新、尺寸暂时不符或宿主拒绝请求时，Mesa 仍走客体回读和 XPutImage。窗口刚建立时的 `fallback ... status=5` 可能来自首次缩放。显式 `glReadPixels` 保持原行为。`UML_GPU_STATS=1 uml-gpu glxgears` 在状态或尺寸变化时打印诊断，`host ... status=0` 表示宿主呈现成功。用 `UML_GPU_PRESENT=guest uml-gpu glxgears` 强制走旧路径。
+
+在独占的测试会话中运行 `uml-gpu-bench`，不要手工关闭测试窗口。它对 GLX、GLES 分别按 guest、host 顺序运行 17 秒，输出两个方向的 `vec0` 字节增量。该计数器包含其他网络活动。齿轮报告的 FPS 表示程序提交吞吐量，不能推算屏幕刷新率或浏览器性能。
+
+### Vulkan 和 Turnip 的范围
+
+`uml-gpu --vulkan-check` 向独立宿主子进程提交 256 个随机整数，Android 系统 Vulkan 驱动用构建时编译的固定 SPIR-V 计算，客体逐项复算并验证 Qualcomm 厂商和 Adreno 名称。连接只接收固定长度的数据，完成一次计算即关闭。该测试不接受客体着色器或设备句柄，也不向 Linux 应用提供 Vulkan ICD。`bash scripts/test-device --uml --vulkan` 在原有离屏 EGL 验收后追加此项校验。
+
+Turnip 需要兼容的 GPU 内核接口。当前 UML 看不到 Android 的 KGSL 和 DRM 渲染节点。Mesa 22.3.6 的 Venus vtest 客户端要求至少协议 3，并依赖 `SCM_RIGHTS` 和共享映射。当前跨内核字节流不能承载这些资源。不要把软件 Vulkan 枚举成功或宿主计算通过当成客体 Turnip 可用。
 
 ### Xwayland 兼容性
 
-TAWC 使用 `-Dglx=false` 的 Xwayland。客体系统的 GLX 加载器无法从它取得 GLX visual，程序会报告 `couldn't find RGB GLX visual or fbconfig`。`uml-gpu` 临时在 `LD_LIBRARY_PATH` 前加入 `/usr/local/lib/uml-gpu`。该目录提供 Mesa 22.3.6 Xlib 版 `libGL.so.1`。Xlib 在客户端实现常用 GLX 接口并用 XPutImage 呈现，EGL/GLES 仍经过 Debian 系统库。这里没有为 X 服务器添加 GLX 扩展，直接查询服务端扩展或要求 GLX 服务器端功能的程序仍可能不兼容。
+TAWC 使用 `-Dglx=false` 的 Xwayland。客体系统的 GLX 加载器无法从它取得 GLX visual，程序会报告 `couldn't find RGB GLX visual or fbconfig`。`uml-gpu` 临时在 `LD_LIBRARY_PATH` 前加入 `/usr/local/lib/uml-gpu`。该目录提供 Mesa 22.3.6 Xlib 版 `libGL.so.1`。Xlib 在客户端实现常用 GLX 接口。另一套构建提供 `libEGL.so.1`、`libGLESv2.so.2` 和 `swrast_dri.so`，共用 Debian 的 GLAPI。带 alpha 的 RGBA8 配置绑定 Xwayland 的 32 位 visual，避免 ANGLE 在创建合成窗口时匹配到 24 位 visual。这里没有为 X 服务器添加 GLX 扩展，直接查询服务端扩展或要求 GLX 服务器端功能的程序仍可能不兼容。
 
 Xwayland 虽然声明了 MIT-SHM，UML 与 Android 仍然各有独立的 System V 共享内存 ID。启动器设置 `XLIB_NO_SHM=true`，避免把客体的共享内存段交给宿主。不要去掉这个变量。GLX 诊断时在同一显示上对照 `uml-gpu glxinfo -B` 和 `uml-gpu es2_info`，再分别打开窗口确认内容实际在变化。
 
@@ -81,7 +105,7 @@ Xwayland 虽然声明了 MIT-SHM，UML 与 Android 仍然各有独立的 System 
 
 ### 旧磁盘安装
 
-Beta1 和 Beta2 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它们。先正常关闭 UML 并备份磁盘，安装新版 APK 后点击「VirGL 加速」。若没有 `uml-gpu`，等待约 20 秒，Android 会把随包工具放入私有控制目录。下列步骤针对本项目原始 Debian 12 ARM64 磁盘，先核对工具包摘要再安装。若已自行更换 Debian 版本或升级过 GLVND，请先核实包版本，避免降级。以下摘要适用于本轮调试包，自行编译时使用对应 APK 的 `assets/generated/uml/virgl-guest.tar` 摘要。
+Beta1 至 Beta3 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它们。先正常关闭 UML 并备份磁盘，安装新版 APK 后点击「VirGL 加速」。Beta3 即使已有 `uml-gpu` 也需要更新。若启动了旧版齿轮，先从窗口菜单关闭。Beta1、Beta2 请等待约 20 秒，Android 会把随包工具放入私有控制目录。下列步骤针对本项目原始 Debian 12 ARM64 磁盘，先核对工具包摘要再安装。若已自行更换 Debian 版本或升级过 GLVND，请先核实包版本，避免降级。以下摘要适用于本轮调试包，自行编译时使用对应 APK 的 `assets/generated/uml/virgl-guest.tar` 摘要。
 
 ```sh
 (
@@ -89,14 +113,14 @@ Beta1 和 Beta2 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '558ae92dd001eae92e4b1fdcec60c9675d691f5c9a9d93c7a8538d6b9fbd7863  virgl-guest.tar' | sha256sum -c -
+    echo '049c463fe7051e399b1a3fb0f1dd189973a929ba19514e7eae9df6a498f1aba0  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )
 uml-gpu --check
 ```
 
-这条升级路径只安装客体工具，保留 `/umarm-init`。旧启动脚本不会处理自动打开齿轮的请求，每次冷启动先从程序坞启用渲染器，再从终端手动运行 `uml-gpu`。磁盘使用 `/tmp` 的 tmpfs 存放临时安装目录，关机后释放。
+这条升级路径只安装客体工具，保留 `/umarm-init`。旧启动脚本无法处理新增的浏览器 GPU 程序坞请求。每次冷启动先从程序坞启用渲染器，再从终端手动运行 `uml-gpu --chromium` 或 `uml-gpu --electron`。升级后仍会看到旧磁盘提示，无需重复安装同一个工具包。磁盘使用 `/tmp` 的 tmpfs 存放临时安装目录，关机后释放。
 
 ### 如何判定加速生效
 

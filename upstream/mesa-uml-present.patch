@@ -1,0 +1,290 @@
+--- a/include/GL/internal/dri_interface.h
++++ b/include/GL/internal/dri_interface.h
+@@ -105,6 +105,11 @@
+ struct __DRIextensionRec {
+     const char *name;
+     int version;
++};
++
++struct uml_x11_loader {
++   __DRIextension base;
++   unsigned (*xid)(void *loader_private);
+ };
+
+ /**
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -829,15 +829,9 @@
+                if (dri2_conf->base.ConfigID == config_count + 1)
+                   config_count++;
+
+-            /* Allow a 24-bit RGB visual to match a 32-bit RGBA EGLConfig.
+-             * Ditto for 30-bit RGB visuals to match a 32-bit RGBA EGLConfig.
+-             * Otherwise it will only match a 32-bit RGBA visual.  On a
+-             * composited window manager on X11, this will make all of the
+-             * EGLConfigs with destination alpha get blended by the
+-             * compositor.  This is probably not what the application
+-             * wants... especially on drivers that only have 32-bit RGBA
+-             * EGLConfigs! */
+-            if (d.data->depth == 24 || d.data->depth == 30) {
++            /* Xwayland supplies an ARGB visual. ANGLE needs its exact XID
++             * for RGBA8 windows. Do not merge it with depth 24 first. */
++            if (d.data->depth == 32 || d.data->depth == 30) {
+                unsigned int rgba_mask = ~(visuals[i].red_mask |
+                                           visuals[i].green_mask |
+                                           visuals[i].blue_mask);
+@@ -1207,6 +1201,9 @@
+ dri2_x11_get_msc_rate(_EGLDisplay *display, _EGLSurface *surface,
+                       EGLint *numerator, EGLint *denominator)
+ {
++#ifndef HAVE_DRI3
++   return EGL_FALSE;
++#else
+    struct dri2_egl_display *dri2_dpy = dri2_egl_display(display);
+
+    loader_dri3_update_screen_resources(&dri2_dpy->screen_resources);
+@@ -1269,6 +1266,7 @@
+     */
+
+    return EGL_TRUE;
++#endif
+ }
+
+ static EGLBoolean
+@@ -1404,7 +1402,22 @@
+     .SetSurfaceCreateInfo   = kopperSetSurfaceCreateInfo,
+ };
+
++static unsigned
++uml_x11_xid(void *private)
++{
++   struct dri2_egl_surface *surf = private;
++   if (!surf || !surf->drawable || surf->bytes_per_pixel != 4)
++      return 0;
++   xcb_flush(dri2_egl_display(surf->base.Resource.Display)->conn);
++   return surf->drawable;
++}
++
++static const struct uml_x11_loader uml_x11 = {
++   .base = { "UML_X11", 1 }, .xid = uml_x11_xid,
++};
++
+ static const __DRIextension *swrast_loader_extensions[] = {
++   &uml_x11.base,
+    &swrast_loader_extension.base,
+    &image_lookup_extension.base,
+    &kopper_loader_extension.base,
+@@ -1791,8 +1804,10 @@
+ void
+ dri2_teardown_x11(struct dri2_egl_display *dri2_dpy)
+ {
++#ifdef HAVE_DRI3
+    if (dri2_dpy->dri2_major >= 3)
+       loader_dri3_destroy_screen_resources(&dri2_dpy->screen_resources);
++#endif
+
+    if (dri2_dpy->own_device)
+       xcb_disconnect(dri2_dpy->conn);
+--- a/src/gallium/frontends/dri/dri_util.c
++++ b/src/gallium/frontends/dri/dri_util.c
+@@ -82,6 +82,8 @@
+             psp->dri2.useInvalidate = (__DRIuseInvalidateExtension *) extensions[i];
+         if (strcmp(extensions[i]->name, __DRI_BACKGROUND_CALLABLE) == 0)
+             psp->dri2.backgroundCallable = (__DRIbackgroundCallableExtension *) extensions[i];
++        if (strcmp(extensions[i]->name, "UML_X11") == 0 && extensions[i]->version == 1)
++            psp->uml_x11 = (const struct uml_x11_loader *)extensions[i];
+         if (strcmp(extensions[i]->name, __DRI_SWRAST_LOADER) == 0)
+             psp->swrast_loader = (__DRIswrastLoaderExtension *) extensions[i];
+         if (strcmp(extensions[i]->name, __DRI_IMAGE_LOADER) == 0)
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -191,6 +191,7 @@
+     const __DRIextension **extensions;
+
+     const __DRIswrastLoaderExtension *swrast_loader;
++    const struct uml_x11_loader *uml_x11;
+     const __DRIkopperLoaderExtension *kopper_loader;
+
+     struct {
+--- a/src/gallium/frontends/dri/drisw.c
++++ b/src/gallium/frontends/dri/drisw.c
+@@ -529,7 +529,16 @@
+    NULL
+ };
+
++static unsigned
++drisw_uml_xid(struct dri_drawable *drawable)
++{
++   __DRIdrawable *d = drawable->dPriv;
++   const struct uml_x11_loader *ext = d->driScreenPriv->uml_x11;
++   return ext ? ext->xid(d->loaderPrivate) : 0;
++}
++
+ static const struct drisw_loader_funcs drisw_lf = {
++   .uml_xid = drisw_uml_xid,
+    .get_image = drisw_get_image,
+    .put_image = drisw_put_image,
+    .put_image2 = drisw_put_image2
+--- a/src/gallium/include/frontend/drisw_api.h
++++ b/src/gallium/include/frontend/drisw_api.h
+@@ -12,6 +12,7 @@
+  */
+ struct drisw_loader_funcs
+ {
++   unsigned (*uml_xid)(struct dri_drawable *drawable);
+    void (*get_image) (struct dri_drawable *dri_drawable,
+                       int x, int y, unsigned width, unsigned height, unsigned stride,
+                       void *data);
+--- a/src/gallium/include/frontend/sw_winsys.h
++++ b/src/gallium/include/frontend/sw_winsys.h
+@@ -65,0 +66,3 @@
++   /* Only the private X11 frontends supply an XID for local presentation. */
++   unsigned (*uml_xid)(struct sw_winsys *ws, void *drawable);
++
+--- a/src/gallium/winsys/sw/dri/dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
+@@ -292,6 +292,13 @@
+    FREE(winsys);
+ }
+
++static unsigned
++uml_dri_xid(struct sw_winsys *ws, void *drawable)
++{
++   const struct drisw_loader_funcs *lf = dri_sw_winsys(ws)->lf;
++   return lf->uml_xid ? lf->uml_xid(drawable) : 0;
++}
++
+ struct sw_winsys *
+ dri_create_sw_winsys(const struct drisw_loader_funcs *lf)
+ {
+@@ -316,6 +323,7 @@
+    ws->base.displaytarget_map = dri_sw_displaytarget_map;
+    ws->base.displaytarget_unmap = dri_sw_displaytarget_unmap;
+
++   ws->base.uml_xid = uml_dri_xid;
+    ws->base.displaytarget_display = dri_sw_displaytarget_display;
+
+    return &ws->base;
+--- a/src/gallium/winsys/sw/xlib/xlib_sw_winsys.c
++++ b/src/gallium/winsys/sw/xlib/xlib_sw_winsys.c
+@@ -474,6 +474,14 @@
+ }
+
+
++static unsigned
++uml_xlib_xid(struct sw_winsys *ws, void *drawable)
++{
++   struct xlib_drawable *x = drawable;
++   XFlush(((struct xlib_sw_winsys *)ws)->display);
++   return x->drawable;
++}
++
+ struct sw_winsys *
+ xlib_create_sw_winsys(Display *display)
+ {
+@@ -495,6 +503,7 @@
+    ws->base.displaytarget_unmap = xlib_displaytarget_unmap;
+    ws->base.displaytarget_destroy = xlib_displaytarget_destroy;
+
++   ws->base.uml_xid = uml_xlib_xid;
+    ws->base.displaytarget_display = xlib_displaytarget_display;
+
+    return &ws->base;
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
+@@ -142,6 +142,30 @@
+    return 0;
+ }
+
++/* UML1 requests a private extension while retaining vtest 0 semantics.
++ * Only a peer echoing the exact token may receive the extra command. */
++#define UML_PRESENT 0x554d4c31u
++
++bool virgl_vtest_present(struct virgl_vtest_winsys *vws, unsigned handle,
++                         unsigned xid, unsigned width, unsigned height)
++{
++   uint32_t request[] = {4, UML_PRESENT, handle, xid, width, height};
++   uint32_t status;
++   if (virgl_block_write(vws->sock_fd, request, sizeof(request)) < 0 ||
++       virgl_block_read(vws->sock_fd, &status, sizeof(status)) != sizeof(status))
++      return false;
++   if (getenv("UML_GPU_STATS") && (!vws->uml_reported || vws->uml_status != status ||
++                                   vws->uml_width != width || vws->uml_height != height)) {
++      fprintf(stderr, "UML present: %s %ux%u status=%u\n",
++              status ? "fallback" : "host", width, height, status);
++      vws->uml_reported = true;
++      vws->uml_status = status;
++      vws->uml_width = width;
++      vws->uml_height = height;
++   }
++   return status == 0;
++}
++
+ static int virgl_vtest_negotiate_version(struct virgl_vtest_winsys *vws)
+ {
+    uint32_t vtest_hdr[VTEST_HDR_SIZE];
+@@ -173,7 +197,9 @@
+
+      vtest_hdr[VTEST_CMD_LEN] = VCMD_PROTOCOL_VERSION_SIZE;
+      vtest_hdr[VTEST_CMD_ID] = VCMD_PROTOCOL_VERSION;
+-     version_buf[VCMD_PROTOCOL_VERSION_VERSION] = VTEST_PROTOCOL_VERSION;
++     const char *present = getenv("UML_GPU_PRESENT");
++     bool request = present && !strcmp(present, "host");
++     version_buf[VCMD_PROTOCOL_VERSION_VERSION] = request ? UML_PRESENT : VTEST_PROTOCOL_VERSION;
+      virgl_block_write(vws->sock_fd, &vtest_hdr, sizeof(vtest_hdr));
+      virgl_block_write(vws->sock_fd, &version_buf, sizeof(version_buf));
+
+@@ -181,6 +207,10 @@
+      assert(ret);
+      ret = virgl_block_read(vws->sock_fd, version_buf, sizeof(version_buf));
+      assert(ret);
++     if (request && version_buf[VCMD_PROTOCOL_VERSION_VERSION] == UML_PRESENT) {
++        vws->uml_present = true;
++        return 0;
++     }
+      return version_buf[VCMD_PROTOCOL_VERSION_VERSION];
+    }
+
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -655,6 +655,19 @@
+       box.depth = 1;
+    }
+
++   /* Only present full 2D X11 swaps. glReadPixels and damage regions
++    * continue to use the ordinary guest transfer path. */
++   if (vtws->uml_present && !sub_box && !level && !layer &&
++       winsys_drawable_handle && vtws->sws->uml_xid &&
++       (res->format == PIPE_FORMAT_B8G8R8X8_UNORM ||
++        res->format == PIPE_FORMAT_B8G8R8A8_UNORM ||
++        res->format == PIPE_FORMAT_B8G8R8X8_SRGB ||
++        res->format == PIPE_FORMAT_B8G8R8A8_SRGB)) {
++      unsigned xid = vtws->sws->uml_xid(vtws->sws, winsys_drawable_handle);
++      if (xid && virgl_vtest_present(vtws, res->res_handle, xid, res->width, res->height))
++         return;
++   }
++
+    virgl_vtest_transfer_get_internal(vws, res, &box, res->stride, 0, offset,
+                                      level, true);
+
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -50,6 +50,9 @@
+    mtx_t mutex;
+
+    unsigned protocol_version;
++   bool uml_present;
++   bool uml_reported;
++   uint32_t uml_status, uml_width, uml_height;
+ };
+
+ struct virgl_hw_res {
+@@ -103,6 +106,8 @@
+ }
+
+
++bool virgl_vtest_present(struct virgl_vtest_winsys *vws, unsigned handle,
++                         unsigned xid, unsigned width, unsigned height);
+ int virgl_vtest_connect(struct virgl_vtest_winsys *vws);
+ int virgl_vtest_send_get_caps(struct virgl_vtest_winsys *vws,
+                               struct virgl_drm_caps *caps);

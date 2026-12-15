@@ -24,7 +24,8 @@ internal enum class UmlMemory(val mebibytes: Int, val label: String) {
 
 internal enum class UmlAction(val request: String) {
     DOCKER("start-docker"), MOUSEPAD("mousepad"), XEYES("xeyes"), CHROMIUM("chromium"),
-    ELECTRON("electron"), GLES("gles"), VIRGL("virgl"), SHUTDOWN("shutdown"),
+    ELECTRON("electron"), GLES("gles"), VIRGL("virgl"),
+    CHROMIUMGPU("chromium-gpu"), ELECTRONGPU("electron-gpu"), SHUTDOWN("shutdown"),
 }
 
 internal fun umlSupported() = Build.VERSION.SDK_INT >= 30 && "arm64-v8a" in Build.SUPPORTED_ABIS &&
@@ -113,7 +114,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     fun beginSession() {
         check(!active)
         prepareRunner()
-        val markers = UmlAction.entries.map { "req-${it.request}" } + listOf("draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready")
+        val markers = UmlAction.entries.map { "req-${it.request}" } +
+            listOf("draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
@@ -219,6 +221,11 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         gpuDriver = null
         val process = ProcessBuilder(binary.path, "--use-egl-surfaceless", "--use-gles",
             "--socket-path", gpuSocket.path).directory(runtimeDir)
+            .apply {
+                environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
+                    "share/xtmp/.X11-unix/X0").path
+            }
             .redirectOutput(File("/dev/null")).start()
         renderer = process
         thread(isDaemon = true, name = "uml-virgl") {
@@ -238,6 +245,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     fun booted() = guest?.isAlive == true
     fun hasVirglTools() = File(control, "virgl-installed").isFile
+
+    fun hasVirglDock() = File(control, "virgl-dock-v4").isFile
 
     // Existing disks keep their own init. Offer a manual, offline upgrade without
     // writing anything to the running ext4 filesystem from Android.

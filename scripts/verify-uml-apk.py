@@ -3,6 +3,7 @@
 import hashlib
 from pathlib import Path
 import sys
+import tarfile
 from zipfile import ZipFile, ZIP_STORED
 
 apk, libs = map(Path, sys.argv[1:])
@@ -30,7 +31,12 @@ with ZipFile(apk) as package:
         path = f'arm64-v8a/lib{name}.so'
         if sha256(package.open('lib/' + path)) != sha256((libs / path).open('rb')):
             raise SystemExit(f'Packaged program differs from the checked ELF: {path}')
-    for name in ('tawcroot', 'compositor', 'xwayland'):
+    for name in ('tawcroot', 'compositor', 'xwayland', 'xcb', 'Xau'):
         package.getinfo(f'lib/arm64-v8a/lib{name}.so')
-    package.getinfo(assets + 'virgl-guest.tar')
+    with package.open(assets + 'virgl-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
+        names = {Path(item.name).name for item in tar if item.isfile() and item.size}
+        required = {'libGL.so.1', 'libEGL.so.1', 'libGLESv2.so.2', 'swrast_dri.so', 'uml-gpu-probe',
+                    'uml-vk-check', 'uml-gpu', 'uml-gpu-bench', 'uml-gpu-electron.js', 'webgl.html', 'install.sh'}
+        if required - names:
+            raise SystemExit(f'Missing GPU tools: {sorted(required - names)}')
     print(f'Verified 7 UML executables and {image.file_size} disk bytes ({expected})')

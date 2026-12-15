@@ -1,0 +1,18 @@
+#!/bin/bash
+# Compare identical drivers with and without host presentation. vec0 includes
+# other network users, so run this on an otherwise idle UML guest.
+set -euo pipefail
+stats=/sys/class/net/vec0/statistics
+for program in glxgears es2gears_x11; do
+    for mode in guest host; do
+        echo "$program $mode (17 s)"
+        rx=$(<"$stats/rx_bytes"); tx=$(<"$stats/tx_bytes")
+        result=0
+        UML_GPU_STATS=1 UML_GPU_PRESENT=$mode timeout 17 uml-gpu stdbuf -oL "$program" || result=$?
+        if (( result != 124 )); then
+            echo "Benchmark interrupted (exit $result)" >&2
+            exit 1
+        fi
+        echo "rx=$(( $(<"$stats/rx_bytes") - rx )) tx=$(( $(<"$stats/tx_bytes") - tx ))"
+    done
+done

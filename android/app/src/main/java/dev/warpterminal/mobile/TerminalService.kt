@@ -293,7 +293,8 @@ class TerminalService : Service() {
                     graphics.activate()
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
-                if (action == UmlAction.VIRGL) {
+                val gpuBrowser = action == UmlAction.CHROMIUMGPU || action == UmlAction.ELECTRONGPU
+                if (action == UmlAction.VIRGL || gpuBrowser) {
                     for (attempt in 1..200) {
                         if (uml.booted()) break
                         if (!uml.running()) return@launch
@@ -305,12 +306,14 @@ class TerminalService : Service() {
                         if (!uml.booted()) return@launch
                         delay(100)
                     }
-                    if (!uml.hasVirglTools()) {
+                    if (!uml.hasVirglDock()) {
                         uml.offerVirglTools()
-                        umlNotice = "VirGL 已启动。旧磁盘请按构建说明安装客体工具。"
-                        return@launch
+                        umlNotice = "旧磁盘请按构建说明升级工具，再用 uml-gpu --chromium 或 --electron。"
+                        if (gpuBrowser || !uml.hasVirglTools()) return@launch
+                    } else {
+                        umlNotice = if (gpuBrowser) "正在通过 VirGL 启动 WebGL 示例。"
+                            else "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"
                     }
-                    umlNotice = "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"
                 }
                 uml.request(action)
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"

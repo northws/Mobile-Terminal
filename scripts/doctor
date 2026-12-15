@@ -25,8 +25,8 @@ if ! python3 -c 'import mako' 2>/dev/null; then
     missing=1
 fi
 arm_pc=${PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu:-/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig}
-if ! PKG_CONFIG_LIBDIR="$arm_pc" pkg-config --exists x11 xext xcb xcb-randr libdrm zlib expat; then
-    echo 'Missing ARM64 development libraries for Mesa Xlib (x11, xext, xcb, xcb-randr, libdrm, zlib, expat).'
+if ! PKG_CONFIG_LIBDIR="$arm_pc" pkg-config --exists x11 x11-xcb xext xcb xcb-dri2 xcb-xfixes xcb-randr libdrm zlib expat; then
+    echo 'Missing ARM64 development libraries for Mesa Xlib/EGL (x11, x11-xcb, xext, xcb, xcb-dri2, xcb-xfixes, xcb-randr, libdrm, zlib, expat).'
     missing=1
 fi
 if ! java -version 2>&1 | grep -q 'version "21\.'; then
@@ -40,6 +40,10 @@ for path in "platforms/android-36/android.jar" "ndk/$ndk_version/source.properti
     fi
 done
 uml_ndk="${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}"
+if [[ ! -x $uml_ndk/shader-tools/linux-x86_64/glslc ]]; then
+    echo "Missing glslc in $uml_ndk"
+    missing=1
+fi
 if ! grep -Fq "Pkg.Revision = $UML_NDK_VERSION" "$uml_ndk/source.properties" 2>/dev/null; then
     echo "Missing UML NDK $UML_NDK_VERSION. Set WARP_UML_NDK."
     missing=1

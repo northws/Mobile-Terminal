@@ -2,7 +2,7 @@
 # Restrict virpipe to the requested program. The normal desktop stays on software GL.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --check | uml-gpu PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --check | --vulkan-check | --chromium [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
@@ -26,10 +26,33 @@ if [[ ! -S $sock ]]; then
     )
 fi
 [[ $(stat -c %u "$sock") == "$(id -u desktop)" ]] || { echo 'Unexpected vtest socket owner' >&2; exit 1; }
+if [[ $1 == --vulkan-check ]]; then exec /usr/local/bin/uml-vk-check; fi
+if [[ $1 == --chromium || $1 == --electron ]]; then
+    # Do not inherit root's profile. Re-enter after runuser has sanitized the
+    # dynamic loader environment. Keep the renderer sandbox enabled.
+    if (( EUID == 0 )); then
+        cd /home/desktop
+        exec runuser -u desktop -- env HOME=/home/desktop XDG_RUNTIME_DIR=/run/desktop \
+            DISPLAY="${DISPLAY:-10.0.2.2:0}" dbus-run-session -- /usr/local/bin/uml-gpu "$@"
+    fi
+    browser=$1; shift
+    flags=(--ozone-platform=x11 --in-process-gpu --ipc-connection-timeout=300
+           --use-gl=angle --use-angle=gles-egl --enable-webgl --disable-software-rasterizer
+           --disable-vulkan --disable-features=Vulkan)
+    if [[ $browser == --chromium ]]; then
+        (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
+        set -- chromium --user-data-dir="$HOME/.config/uml-gpu-chromium" --no-first-run "${flags[@]}" "$@"
+    else
+        (( $# )) || set -- /usr/local/lib/uml-gpu/uml-gpu-electron.js
+        set -- /opt/electron/electron "${flags[@]}" "$@"
+    fi
+fi
 # Select the swrast loader, then the virpipe Gallium backend instead of llvmpipe.
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe
-# TAWC has no GLX extension. Xlib presents by XPutImage. SysV shm IDs
-# are local to UML even when the display advertises MIT-SHM.
+# Negotiate Android-side presentation. The ordinary XPutImage fallback
+# must avoid MIT-SHM because System V shared memory is local to UML.
+export UML_GPU_PRESENT=${UML_GPU_PRESENT:-host}
+export LIBGL_DRIVERS_PATH=/usr/local/lib/uml-gpu
 export LD_LIBRARY_PATH=/usr/local/lib/uml-gpu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export PATH=/usr/local/lib/uml-gpu/bin:$PATH
 export XLIB_NO_SHM=true
