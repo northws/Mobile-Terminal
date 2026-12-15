@@ -301,6 +301,8 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                                     start(Intent(TerminalService.UML_APP).putExtra(TerminalService.APP_ID, item.name.uppercase()))
                             }
                         }, builtins = if (tawcBackend) listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command)
+                            else if (service.uml.nativeWayland) listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad,
+                                Builtin.Chromium, Builtin.Electron, Builtin.Gles)
                             else listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad, Builtin.Xeyes,
                                 Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles,
                                 Builtin.ChromiumGpu, Builtin.ElectronGpu),

@@ -52,11 +52,25 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     @Volatile private var guest: Process? = null
     private var networkProcess: Process? = null
     private val installationMutex = Mutex()
+    private val waySocket = File(runtimeDir, "way.sock")
+    private val wayMutex = Mutex()
+    private var waypipe: Process? = null
     private val gpuSocket = File(runtimeDir, "gpu.sock")
     private val gpuMutex = Mutex()
     @Volatile private var renderer: Process? = null
     var gpuDriver by mutableStateOf<String?>(null)
         private set
+
+    // Prefer native Wayland for new disks. Existing disks retain their original init and X11 defaults.
+    var nativeWayland by mutableStateOf(preferences.getBoolean("nativeWayland",
+        !disk.exists() || File(base, "wayland-supported").isFile))
+        private set
+
+    fun setWaylandWhileStopped(enabled: Boolean) {
+        if (running()) return
+        nativeWayland = enabled
+        preferences.edit().putBoolean("nativeWayland", enabled).apply()
+    }
 
     var vulkanIcd by mutableStateOf(preferences.getBoolean("vulkanIcd", false))
         private set
@@ -123,6 +137,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                     throw IOException("UML Debian 磁盘大小不符，Beta APK 必须携带 16 GiB ext4 镜像")
                 }
                 coroutine.ensureActive()
+                File(base, "wayland-supported").createNewFile()
                 Os.rename(image.path, disk.path)
             } finally {
                 image.delete()
@@ -135,11 +150,13 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         check(!active)
         prepareRunner()
         val markers = UmlAction.entries.map { "req-${it.request}" } +
-            listOf("draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
+            listOf("native-wayland", "wayland-ready", "wayland-v6",
+                "draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
         }
+        if (nativeWayland) File(control, "native-wayland").createNewFile()
         active = true
     }
 
@@ -159,8 +176,12 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             .apply {
                 environment()["UMNETX_LOG_PATH"] = netLog.path
                 environment()["UMNETX_VIRGL_PATH"] = gpuSocket.path
-                environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
-                    "share/xtmp/.X11-unix/X0").path
+                if (nativeWayland) {
+                    environment()["UMNETX_WAYLAND_PATH"] = waySocket.path
+                } else {
+                    environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
+                        "share/xtmp/.X11-unix/X0").path
+                }
             }
             .start()
         networkProcess = helper
@@ -211,6 +232,51 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     fun request(action: UmlAction) {
         check(active) { "UML 客体尚未启动" }
         File(control, "req-${action.request}").createNewFile()
+    }
+
+    // Only an explicit Wayland launch exposes the compositor to this guest.
+    suspend fun startWayland() = wayMutex.withLock {
+        val session = guest ?: throw IOException("等待 UML 启动后再试")
+        check(nativeWayland)
+        withContext(Dispatchers.IO) {
+            val capability = File(control, "wayland-v6")
+            for (attempt in 1..200) {
+                check(guest === session && session.isAlive) { "UML 已关闭" }
+                if (capability.isFile) break
+                delay(100)
+            }
+            if (!capability.isFile) {
+                offerTools("wayland-guest.tar")
+                throw IOException("未检测到 Wayland 支持。旧磁盘请按构建说明离线升级，或关机后选择 X11 兼容模式。")
+            }
+            val process = synchronized(this@UmlEnvironment) {
+                check(guest === session && session.isAlive) { "UML 已关闭" }
+                waypipe?.takeIf { it.isAlive } ?: launchWaypipe().also { waypipe = it }
+            }
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!waySocket.exists() && process.isAlive && System.nanoTime() < deadline) delay(25)
+            synchronized(this@UmlEnvironment) {
+                check(guest === session && session.isAlive && waypipe === process) { "UML 已关闭" }
+                if (!process.isAlive || !waySocket.exists()) {
+                    process.destroyForcibly()
+                    throw IOException("Waypipe 未能启动，请重新打开程序。")
+                }
+                Os.chmod(waySocket.path, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+                File(control, "wayland-ready").createNewFile()
+            }
+        }
+    }
+
+    private fun launchWaypipe(): Process {
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libwaypipe.so")
+        val share = File(context.applicationInfo.dataDir, "share")
+        waySocket.delete()
+        File(control, "wayland-ready").delete()
+        return ProcessBuilder(binary.path, "--no-gpu", "--compress", "none", "--threads", "2",
+            "--socket", waySocket.path, "client").directory(runtimeDir).apply {
+            environment()["WAYLAND_DISPLAY"] = File(share, "wayland-0").path
+            environment()["XDG_RUNTIME_DIR"] = share.path
+        }.redirectErrorStream(true).redirectOutput(File("/dev/null")).start()
     }
 
     // The guest cannot start a renderer by sending packets. Only an explicit dock
@@ -282,13 +348,15 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     // Existing disks keep their own init. Offer a manual, offline upgrade without
     // writing anything to the running ext4 filesystem from Android.
-    suspend fun offerVirglTools() = withContext(Dispatchers.IO) {
-        val tmp = File.createTempFile("virgl-", ".tmp", control)
+    suspend fun offerVirglTools() = offerTools("virgl-guest.tar")
+
+    private suspend fun offerTools(name: String) = withContext(Dispatchers.IO) {
+        val tmp = File.createTempFile("tools-", ".tmp", control)
         try {
-            context.assets.open("generated/uml/virgl-guest.tar").use { src ->
+            context.assets.open("generated/uml/$name").use { src ->
                 tmp.outputStream().use { dst -> src.copyTo(dst) }
             }
-            Os.rename(tmp.path, File(control, "virgl-guest.tar").path)
+            Os.rename(tmp.path, File(control, name).path)
         } finally {
             tmp.delete()
         }
@@ -305,6 +373,9 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     @Synchronized fun guestExited(process: Process?) {
         if (guest !== process) return
         guest = null
+        waypipe?.destroyForcibly()
+        waypipe = null
+        File(control, "wayland-ready").delete()
         renderer?.destroyForcibly()
         File(control, "virgl-ready").delete()
         renderer = null
@@ -321,6 +392,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         ?: throw IOException("Beta APK 缺少 UML 磁盘校验值")
 
     private fun cleanupSockets() {
+        waySocket.delete()
         gpuSocket.delete()
         File(runtimeDir, "net.sock").delete()
         File(runtimeDir, "uml.sock").delete()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression for umnetx idle CPU after Xwayland or VirGL closes a stream."""
+"""Regression for private display routes and idle CPU after a stream closes."""
 import os
 from pathlib import Path
 import shutil
@@ -12,7 +12,7 @@ import time
 
 
 def guest_packet(port, flags, acknowledgement=0):
-    # The BESS socket carries Ethernet packets. Both display services use private gateway routes.
+    # The BESS socket carries Ethernet packets. Display services use private gateway routes.
     ethernet = bytes.fromhex('020000000002 020000000001 0800')
     ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40, 1, 0, 64, 6, 0,
                      socket.inet_aton('10.0.2.15'), socket.inet_aton('10.0.2.2'))
@@ -39,6 +39,10 @@ def exercise(process, listener, path, port):
                 time.sleep(0.02)
         else:
             raise TimeoutError('BESS listener missing')
+        disabled = 6000 if port == 4051 else 4051
+        guest.sendall(guest_packet(disabled, 2))
+        reset = guest.recv(2048)
+        assert reset[47] & 4 and struct.unpack_from('!H', reset, 34)[0] == disabled, 'missing private route must reset'
         guest.sendall(guest_packet(port, 2))
         peer, _ = listener.accept()
         with peer:
@@ -72,14 +76,15 @@ with tempfile.TemporaryDirectory() as tmp:
     patch = Path(__file__).with_name('patch-umnetx.py')
     subprocess.run([sys.executable, patch, source], check=True)
     subprocess.run(['g++', '-std=c++17', '-O2', source, '-o', binary], check=True)
-    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH')]:
+    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH'), (4051, 'UMNETX_WAYLAND_PATH')]:
         path = str(Path(tmp) / f'bess{port}')
         display = str(Path(tmp) / f'socket{port}')
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(display)
             listener.settimeout(3)
             listener.listen(1)
-            env = {**os.environ, route: display, 'UMNETX_LOG_PATH': os.devnull}
+            env = {k: v for k, v in os.environ.items() if not k.startswith('UMNETX_')}
+            env.update({route: display, 'UMNETX_LOG_PATH': os.devnull})
             with subprocess.Popen([binary, '--listen', path], cwd=tmp, env=env) as helper:
                 try:
                     exercise(helper, listener, path, port)

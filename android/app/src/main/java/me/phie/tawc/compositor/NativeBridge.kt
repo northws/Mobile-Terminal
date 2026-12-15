@@ -20,6 +20,7 @@ internal object NativeBridge {
     var activeInputConnection: TawcInputConnection? = null
     val imeOutput: ImeOutput = RealImeOutput
 
+    external fun nativeSetXwaylandEnabled(enabled: Boolean)
     external fun nativeStartActivation(xwayland: Boolean)
     external fun nativeStartCompositor(scale: Float, width: Int, height: Int, xwayland: Boolean, pointer: Int): Boolean
     external fun nativeStopCompositor()

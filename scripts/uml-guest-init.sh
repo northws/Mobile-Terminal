@@ -81,8 +81,8 @@ shutdown_guest() {
 
 desktop_app() {
     cd /home/desktop || return 1
-    runuser -u desktop -- env HOME=/home/desktop XDG_RUNTIME_DIR=/run/desktop DISPLAY="$DISPLAY" \
-        dbus-run-session -- "$@" >/dev/null 2>&1 || echo "$1 exited with status $?. If no window opened, check DISPLAY and Xwayland."
+    runuser -u desktop -- env HOME=/home/desktop XDG_RUNTIME_DIR=/run/desktop \
+        dbus-run-session -- "$@" >/dev/null 2>&1 || echo "$1 exited with status $?. If no window opened, check the selected display mode."
 }
 
 gles_demo() {
@@ -105,11 +105,10 @@ watch_requests() {
             case "$action" in
                 shutdown) kill -USR1 1; return ;;
                 start-docker) mobile-terminal-docker & ;;
-                mousepad|xeyes) desktop_app "$action" & ;;
-                # The default 15 s IPC deadline expired during slow ARM64 UML boots.
-                chromium) desktop_app chromium --ozone-platform=x11 --in-process-gpu --disable-gpu \
-                    --no-first-run --ipc-connection-timeout=300 about:blank & ;;
-                electron) desktop_app /opt/electron/electron --ozone-platform=x11 --in-process-gpu --disable-gpu /opt/electron/demo.js & ;;
+                xeyes) desktop_app xeyes & ;;
+                mousepad) desktop_app "${bridge[@]}" mousepad & ;;
+                chromium) desktop_app "${bridge[@]}" chromium "${flags[@]}" --no-first-run about:blank & ;;
+                electron) desktop_app "${bridge[@]}" /opt/electron/electron "${flags[@]}" /opt/electron/demo.js & ;;
                 chromium-gpu|electron-gpu) desktop_app uml-gpu "--${action%-gpu}" & ;;
                 gles) gles_demo & ;;
                 virgl)
@@ -128,6 +127,21 @@ watch_requests() {
 }
 cd /root || exit 1
 mount -t hostfs -o control none "$control" || echo 'Control mount failed. Use exit to shut down.' >&2
+bridge=()
+ozone=x11
+if [[ -f $control/native-wayland ]]; then
+    unset DISPLAY
+    export GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland XDG_SESSION_TYPE=wayland
+    bridge=(uml-wayland)
+    ozone=wayland
+    if [[ -x /usr/local/bin/uml-waypipe && -x /usr/local/bin/uml-wayland ]]; then
+        touch "$control/wayland-v6"
+    fi
+fi
+# The default 15 s IPC deadline expired during slow ARM64 UML boots.
+flags=(--ozone-platform="$ozone" --disable-gpu --ipc-connection-timeout=300)
+# In-process Viz can block the Wayland event thread on close with two Ozone windows.
+if [[ $ozone == x11 ]]; then flags+=(--in-process-gpu); fi
 touch "$control/virgl-icd-v5" "$control/virgl-dock-v4" "$control/virgl-installed"
 echo 'Mobile Terminal UML Debian. Use exit to power off, mobile-terminal-verify to test networking and Docker.'
 while :; do

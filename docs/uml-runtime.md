@@ -4,7 +4,7 @@
 
 [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64/tree/32e5e10b81d8882bdaf77b71e4106a941840c750/tools/um-arm64) 把 Linux 的 UML 架构移植到 AArch64。以 `ARCH=um SUBARCH=arm64 LLVM=1` 构建，得到 Android 应用 UID 可以执行的 Bionic ELF。Android 继续调度宿主进程，UML 用宿主文件和 `mmap` 提供客体内存，用 SKAS 和 `stub_exe` 管理客体用户地址空间。ARM64 用户程序直接执行指令，系统调用经 seccomp 或 ptrace 交给 UML 内核处理。`seccomp=auto` 在启动时探测可用路径。ARM64 用户 PC 补丁让客体对应用报告的 `SIGSYS.si_call_addr` 与信号帧一致，详见[上游补丁说明](../upstream/README.md)。客体有自己的调度、系统调用实现、PID 1、VFS、网络栈、命名空间和 cgroup。Android 无需 root、KVM 或加载内核模块。
 
-Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so`、`libumlconsole.so` 和 `libvirgl.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件均为独立可执行程序。内核、stub、umnetx 和控制台静态链接，VirGL 程序使用 Android 系统动态链接器。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均使用单核配置。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
+Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so`、`libumlconsole.so`、`libwaypipe.so` 和 `libvirgl.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件均为独立可执行程序。内核、stub、umnetx 和控制台静态链接，Waypipe 和 VirGL 程序使用 Android 系统动态链接器。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均使用单核配置。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
 
 `ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。镜像不运行 udev，PID 1 在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。控制台默认是客体 root。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
 
@@ -46,13 +46,55 @@ docker run --rm hello-world
 
 ## 显示和硬件验证
 
-两个内核无法直接共享 Wayland 套接字或 GPU 文件描述符。图形入口准备原有 TAWC 合成器，客体以普通用户 `desktop` 运行 X11 客户端。`DISPLAY=10.0.2.2:0` 经 `scripts/patch-umnetx.py` 的固定目标规则转到应用私有 Xwayland `share/xtmp/.X11-unix/X0`，不会在宿主监听 TCP 6000。TAWC 的原生窗口回调建立标签并负责输入、表面重绑及窗口关闭。普通 Chromium 和 Electron 入口使用 `--in-process-gpu --disable-gpu` 进行软件合成，保留渲染进程沙箱。Chromium 使用 `--ipc-connection-timeout=300`，给慢速启动的子进程留出连接时间。应用不把 UML PID 当成 Android PID 保存快捷方式。
+### 原生 Wayland
+
+Beta6 新装磁盘默认使用此模式。已有磁盘默认保留 X11。正常关机后在「设置 → 硬件加速」切换，重新启动 UML 后生效。TAWC 的 Smithay 合成器运行在 Android 进程内，负责输入、应用标签、窗口关闭和 Android Surface 绑定。原生模式下，应用关闭 TAWC 的 X11 激活监听及 Xwayland，umnetx 不接收 X11 路径。单独启动控制台或 Docker 不会启动 Waypipe。
+
+1. Android 在开机前清理过期标志并按显示设置创建 `native-wayland`。客体 PID 1 检查两个可执行文件，发布 `wayland-v6`，清除 `DISPLAY`。点击 Mousepad、Chromium 或 Electron 后，Android 检查能力标志，启动 `libwaypipe.so client`。它在私有目录监听 `cache/um/way.sock`，连接 `share/wayland-0`。Waypipe 是协议代理，实际窗口由 TAWC 合成。
+2. UML 以 `desktop` 用户启动独立的 D-Bus 会话和 `uml-wayland`。每次启动通过 `socat` 在 `/run/desktop` 下建立私有套接字，经客体 `10.0.2.2:4051` 转发到宿主。Android 不对外监听 TCP 4051。Waypipe server 为该应用分配 `WAYLAND_DISPLAY`，每个应用可建立多个连接。GTK 使用 `GDK_BACKEND=wayland`，Chromium 与 Electron 强制 `--ozone-platform=wayland --disable-gpu`，保留沙箱。原生模式采用独立 GPU 进程，避免 Chromium 与 Electron 并用时 Electron 遇到的关闭卡顿。
+3. 两个内核不能互传 Unix 文件描述符。Waypipe 在接收端重建独立文件，传递本地 `SCM_RIGHTS`，同步 `wl_shm` 的修改区域，转发释放、输入与窗口协议事件。当前关闭 DMA-BUF、视频和压缩。像素仍需跨内核传输，大面积动画可能较慢。VirGL 的 X11 窗口标识、AHardwareBuffer 直显、WebGL 硬件加速和 Vulkan 交换链均未接入这条路径。
+4. 每次开机先从程序坞打开一个原生图形程序，然后可在控制台执行 `uml-wayland mousepad` 等命令。它会切到 `desktop` 用户，程序须支持 Wayland。关闭窗口后对应中继退出，当前 UML 会话保留 Waypipe 监听器，正常关机后 Android 清理进程与套接字。代理与合成器处理客体传入的协议和数据，请只运行可信程序。
+
+调试包可在打开图形窗口时用 `adb logcat -s UmlWayland:I` 查看 TAWC 计数。多包共存时用当前包的 PID 过滤。检查 `xwayland_running=false`、`x11_surfaces=0`，同时核对窗口内容和交互。浏览器提交空表面或释放缓冲区后，单次 `surfaces_shm` 计数可能为零。
+
+### 旧盘启用原生 Wayland
+
+先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击 Mousepad。约 20 秒后，如未发现新启动脚本，应用会在私有控制目录放置 `wayland-guest.tar`，并提示升级。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。Beta1 至 Beta3 如缺少 `socat`，先按[旧磁盘安装](#旧磁盘安装)补齐工具。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时从对应 APK 的 `assets/generated/uml/wayland-guest.tar` 读取 SHA-256。
+
+在 UML 控制台执行以下命令。它为当前 PID 1 脚本保留硬链接，以新文件原子替换启动路径，下一次开机才使用新脚本。已有备份时会停止。
+
+```sh
+(
+    set -eu
+    id desktop
+    command -v socat
+    dir=$(mktemp -d /tmp/wayland.XXXXXXXX)
+    cd "$dir"
+    cp /mnt/mobile-terminal-control/wayland-guest.tar .
+    echo 'add4ad20b61249d445dcef37470d4937d639911a7ac819469c48f0157fc54479  wayland-guest.tar' | sha256sum -c -
+    tar xf wayland-guest.tar
+    ./uml-waypipe --version
+    bash -n umarm-init
+    bash -n uml-wayland
+    install -m 755 uml-waypipe uml-wayland /usr/local/bin/
+    ln /umarm-init /umarm-init.before-wayland
+    install -m 755 umarm-init /umarm-init.next
+    mv -T /umarm-init.next /umarm-init
+    sync
+)
+```
+
+确认成功后输入 `exit`，等待正常关机，再从程序坞打开 Mousepad。若要使用旧的显示路径，可直接在关机后选择「X11 兼容」。
+
+### X11 兼容模式
+
+图形入口准备原有 TAWC 合成器，客体以普通用户 `desktop` 运行 X11 客户端。`DISPLAY=10.0.2.2:0` 经 `scripts/patch-umnetx.py` 的固定目标规则转到应用私有 Xwayland `share/xtmp/.X11-unix/X0`，不会在宿主监听 TCP 6000。TAWC 的原生窗口回调建立标签并负责输入、表面重绑及窗口关闭。普通 Chromium 和 Electron 入口使用 `--in-process-gpu --disable-gpu` 进行软件合成，保留渲染进程沙箱。Chromium 使用 `--ipc-connection-timeout=300`，给慢速启动的子进程留出连接时间。应用不把 UML PID 当成 Android PID 保存快捷方式。
 
 「Adreno GLES」是一个独立示例。客体收到请求后发起固定三色画面绘制，Android `GLSurfaceView` 创建 EGL 上下文并执行 GLES 2 绘制。只有厂商和渲染器包含 Qualcomm 和 Adreno、三色 `glReadPixels` 与 Android `PixelCopy` 均正确，界面才显示通过。关闭示例会将结果返回控制台。该路径只验证一次跨内核请求和宿主绘制，没有为任意客体 OpenGL 应用提供 GPU 驱动。
 
 ## VirGL 客体图形加速（实验性）
 
-在程序坞点击「VirGL 加速」，Android 为本次 UML 会话启动 Xwayland 和独立的 `libvirgl.so`。新装磁盘会运行检测，通过后以 `desktop` 身份打开 `glxgears`。在「设置 → 硬件加速」可以查看宿主驱动。关机后需要再次点击。只有明确使用 `uml-gpu` 的进程和它的子进程选择 VirGL，普通启动的图形应用保持原配置。
+在 X11 兼容模式的程序坞点击「VirGL 加速」，Android 为本次 UML 会话启动 Xwayland 和独立的 `libvirgl.so`。新装磁盘会运行检测，通过后以 `desktop` 身份打开 `glxgears`。在「设置 → 硬件加速」可以查看宿主驱动。关机后需要再次点击。只有明确使用 `uml-gpu` 的进程和它的子进程选择 VirGL，普通启动的图形应用保持原配置。
 
 ```sh
 uml-gpu --check
@@ -150,7 +192,7 @@ uml-gpu --check
 
 ## 图形回归步骤
 
-先通过程序坞启动 Chromium，等 Xwayland 就绪。在 UML 控制台生成一个本地网页，再在 Chromium 地址栏打开 `file:///tmp/uml-web.html`。输入 `beta42` 后检查页面标题从 `UMLWeb` 变成 `input-beta42`。随后打开 `https://example.com/`，检查标题、正文和背景是否一起变化。单看窗口出现或标题变化无法判断内容区是否完成绘制。
+先通过程序坞启动 Chromium，等所选显示模式的窗口就绪。在 UML 控制台生成一个本地网页，再在 Chromium 地址栏打开 `file:///tmp/uml-web.html`。输入 `beta42` 后检查页面标题从 `UMLWeb` 变成 `input-beta42`。随后打开 `https://example.com/`，检查标题、正文和背景是否一起变化。单看窗口出现或标题变化无法判断内容区是否完成绘制。
 
 ```sh
 cat >/tmp/uml-web.html <<'HTML'

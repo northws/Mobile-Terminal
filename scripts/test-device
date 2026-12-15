@@ -14,7 +14,8 @@ fi
 [[ -f "$(apk_path)" ]] || bash "$root/scripts/build-debug"
 package=$("$sdk/build-tools/36.0.0/aapt" dump badging "$(apk_path)" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 [[ $package == dev.warpterminal.mobile.beta || $package == dev.warpterminal.mobile.beta.preview ||
-   $package == dev.warpterminal.mobile.beta.gpuqa || $package == dev.warpterminal.mobile.beta.gpu5 ]] || {
+   $package == dev.warpterminal.mobile.beta.gpuqa || $package == dev.warpterminal.mobile.beta.gpu5 ||
+   $package == dev.warpterminal.mobile.beta.wayqa ]] || {
     echo 'Build the beta APK before running device tests.' >&2; exit 1;
 }
 checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"
@@ -24,6 +25,7 @@ export ANDROID_HOME="$sdk"
 gradle_args=()
 if [[ $package == *.preview ]]; then gradle_args+=(-PwarpIsolatedTest=true); fi
 if [[ $package == *.gpuqa ]]; then gradle_args+=(-PwarpGpuTest=true); fi
+if [[ $package == *.wayqa ]]; then gradle_args+=(-PwarpWaylandTest=true); fi
 if [[ $package == *.gpu5 ]]; then gradle_args+=(-PwarpGpu5Test=true); fi
 run_gradle --no-daemon "${gradle_args[@]}" :app:assembleDebugAndroidTest
 "$adb" shell getprop ro.product.model

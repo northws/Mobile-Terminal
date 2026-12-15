@@ -80,22 +80,38 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                 Section.Appearance -> AppearanceControls(appearance, change)
                                 Section.Gpu -> {
                                     if (service.backendChoice == LinuxBackendChoice.UML) {
-                                        Text("VirGL 加速（实验性）", style = MaterialTheme.typography.titleMedium)
-                                        Text("在程序坞点击「VirGL 加速」，为当前 UML 会话启动 Android 渲染器。仅运行可信程序。关机后服务自动退出。")
-                                        Text("新磁盘可直接点击「Chromium GPU」或「Electron GPU」验证 WebGL。普通入口仍使用软件合成。")
-                                        Text("终端用 uml-gpu --check 检测 Adreno，uml-gpu-bench 对照传输量。")
-                                        FilterChip(selected = service.uml.vulkanIcd,
-                                            onClick = { service.uml.setVulkanWhileStopped(!service.uml.vulkanIcd) },
-                                            enabled = !service.uml.running(),
-                                            label = { Text("客体 Vulkan ICD（实验性，关机后可切换）") })
-                                        Text("启用后客体可向 Android 驱动提交着色器和命令，仅限可信环境。启动 VirGL 后用 uml-gpu --vulkan uml-vk-dispatch 测试系统驱动，或把 --vulkan 改为 --turnip 测试 Mesa KGSL。暂不支持 Vulkan 窗口显示。")
-                                        FilterChip(selected = service.uml.directDisplay,
-                                            onClick = { service.uml.setDirectDisplayWhileStopped(!service.uml.directDisplay) },
-                                            enabled = !service.uml.running(),
-                                            label = { Text("AHardwareBuffer 直显（关机后可切换）") })
-                                        service.uml.presentation?.let { Text("最近呈现  $it") }
-                                        service.uml.gpuDriver?.let { Text("宿主驱动  $it") }
-                                        Text("旧版磁盘可在启用 VirGL 后按构建说明离线安装工具。独立 Adreno GLES 示例只检测 Android 绘制。")
+                                        Text("UML 显示模式", style = MaterialTheme.typography.titleMedium)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            for (native in listOf(true, false)) {
+                                                FilterChip(selected = service.uml.nativeWayland == native,
+                                                    onClick = { service.uml.setWaylandWhileStopped(native) },
+                                                    enabled = !service.uml.running(),
+                                                    label = { Text(if (native) "原生 Wayland" else "X11 兼容") })
+                                            }
+                                        }
+                                        Text("关机后可切换。请仅运行可信的客体程序。")
+                                        if (service.uml.nativeWayland) {
+                                            Text("Mousepad、Chromium 和 Electron 通过 Waypipe 连接 TAWC 合成器，不启动 Xwayland。当前使用共享内存和软件绘制。")
+                                            Text("先从程序坞打开一个图形应用，再用 uml-wayland 程序名 启动其他 Wayland 客户端。旧磁盘需先离线升级。")
+                                            Text("Adreno GLES 示例仅验证 Android 绘制。VirGL 和 GPU 浏览器入口位于 X11 兼容模式。")
+                                        } else {
+                                            Text("VirGL 加速（实验性）", style = MaterialTheme.typography.titleMedium)
+                                            Text("在程序坞点击「VirGL 加速」，为当前 UML 会话启动 Android 渲染器。仅运行可信程序。关机后服务自动退出。")
+                                            Text("新磁盘可直接点击「Chromium GPU」或「Electron GPU」验证 WebGL。普通入口仍使用软件合成。")
+                                            Text("终端用 uml-gpu --check 检测 Adreno，uml-gpu-bench 对照传输量。")
+                                            FilterChip(selected = service.uml.vulkanIcd,
+                                                onClick = { service.uml.setVulkanWhileStopped(!service.uml.vulkanIcd) },
+                                                enabled = !service.uml.running(),
+                                                label = { Text("客体 Vulkan ICD（实验性，关机后可切换）") })
+                                            Text("启用后客体可向 Android 驱动提交着色器和命令，仅限可信环境。启动 VirGL 后用 uml-gpu --vulkan uml-vk-dispatch 测试系统驱动，或把 --vulkan 改为 --turnip 测试 Mesa KGSL。暂不支持 Vulkan 窗口显示。")
+                                            FilterChip(selected = service.uml.directDisplay,
+                                                onClick = { service.uml.setDirectDisplayWhileStopped(!service.uml.directDisplay) },
+                                                enabled = !service.uml.running(),
+                                                label = { Text("AHardwareBuffer 直显（关机后可切换）") })
+                                            service.uml.presentation?.let { Text("最近呈现  $it") }
+                                            service.uml.gpuDriver?.let { Text("宿主驱动  $it") }
+                                            Text("旧版磁盘可在启用 VirGL 后按构建说明离线安装工具。独立 Adreno GLES 示例只检测 Android 绘制。")
+                                        }
                                     } else {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             FilterChip(gpu.automatic, { graphics.setAutomaticGraphics(true) }, { Text("自动检测") })
@@ -111,7 +127,8 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                 }
                                 Section.Chromium -> {
                                     if (service.backendChoice == LinuxBackendChoice.UML) {
-                                        Text("UML 使用独立的 Chromium 配置和 X11 软件渲染。")
+                                        Text(if (service.uml.nativeWayland) "Chromium 使用原生 Wayland 和软件渲染。"
+                                            else "Chromium 使用 X11 软件渲染，GPU 入口单独启用 VirGL。")
                                     } else {
                                         GpuStatus(gpu, GpuPath.CHROMIUM)
                                         Text("默认渲染方式", style = MaterialTheme.typography.titleMedium)
@@ -122,7 +139,8 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                 }
                                 Section.Electron -> {
                                     if (service.backendChoice == LinuxBackendChoice.UML) {
-                                        Text("UML 内置 Electron 示例，以普通用户通过 X11 启动。")
+                                        Text(if (service.uml.nativeWayland) "Electron 示例以普通用户通过原生 Wayland 启动。"
+                                            else "Electron 示例以普通用户通过 X11 启动。")
                                     } else {
                                         Text("兼容启动会关闭 Electron 沙箱，并在 Wayland 下使用软件渲染。",
                                             style = MaterialTheme.typography.bodyMedium)

@@ -8,13 +8,17 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 - **tawcroot** 支持 ARM64 Android 10 以上，沿用 Debian 13、多标签、Warp 命令块和原有图形路径。
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认使用 2 GiB 内存、16 GiB 稀疏磁盘。支持 1、2、4 GiB 内存预设，关机后可调。已有磁盘不会因更新 APK 被替换。
-- UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、xeyes、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
+- UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta5 增加 AHardwareBuffer 直显和实验性 Vulkan ICD。** 在新装的 UML 环境点击「Chromium GPU」或「Electron GPU」可直接打开本地 WebGL 1/2 示例。普通入口保留软件合成。点击「VirGL 加速」会检测 Adreno 并启动齿轮。在控制台用 `uml-gpu --check` 检查驱动，用 `uml-gpu 程序名` 启动其他 GLX 或 EGL/GLES 应用。请仅在可信客体中启用。已有 Beta1 至 Beta3 磁盘请先[离线更新工具](docs/uml-runtime.md#旧磁盘安装)，再使用 `uml-gpu --chromium` 和 `uml-gpu --electron`。
+**0.3.0-beta6 新装 UML 默认使用原生 Wayland。** 在程序坞打开 Mousepad、Chromium 或 Electron，客体通过 Waypipe 直接连接 Android 内的 TAWC 合成器。原生模式关闭 Xwayland 和 X11 转发。首次打开图形程序后，当前会话还可在控制台使用 `uml-wayland 程序名`。请只运行可信程序。现阶段客体使用软件绘制，经 `wl_shm` 同步像素，尚无原生 Wayland 的 GPU 零拷贝显示。
+
+**切换显示模式。** 正常关闭 UML 后，在「设置 → 硬件加速」选择「原生 Wayland」或「X11 兼容」。已有磁盘保留 X11，使用原生模式前请[离线升级](docs/uml-runtime.md#旧盘启用原生-wayland)。
+
+**X11 兼容模式保留 xeyes、VirGL、AHardwareBuffer 直显和实验性 Vulkan ICD。** 点击「Chromium GPU」或「Electron GPU」可直接打开本地 WebGL 1/2 示例。普通入口保留软件合成。点击「VirGL 加速」会检测 Adreno 并启动齿轮。在控制台用 `uml-gpu --check` 检查驱动，用 `uml-gpu 程序名` 启动其他 GLX 或 EGL/GLES 应用。请仅在可信客体中启用。已有 Beta1 至 Beta3 磁盘请先[离线更新工具](docs/uml-runtime.md#旧磁盘安装)，再使用 `uml-gpu --chromium` 和 `uml-gpu --electron`。
 
 符合条件的完整帧由 VirGL 写入 Android 硬件缓冲区，TAWC 直接采样，无需 CPU 读回整帧。在「设置 → 硬件加速」查看最近的 AHB 和 XCB 计数。窗口不匹配时自动回退。`uml-gpu-bench` 对照客体回传与宿主呈现的传输量和提交速度。
 
-**Vulkan 仅供可信客体使用，默认关闭。** UML 关机后，在「设置 → 硬件加速」打开「客体 Vulkan ICD」。点击「VirGL 加速」并关闭齿轮窗口，再到控制台运行下列命令。已有 Beta4 盘需在打开 ICD 后[升级工具](docs/uml-runtime.md#旧磁盘安装)。
+**Vulkan 仅供可信客体使用，默认关闭。** UML 关机后，在「设置 → 硬件加速」选择「X11 兼容」并打开「客体 Vulkan ICD」。点击「VirGL 加速」并关闭齿轮窗口，再到控制台运行下列命令。已有 Beta4 盘需在打开 ICD 后[升级工具](docs/uml-runtime.md#旧磁盘安装)。
 
 ```sh
 uml-gpu --vulkan vulkaninfo --summary
@@ -24,7 +28,7 @@ uml-gpu --turnip uml-vk-dispatch
 
 `--vulkan` 选择 Android 系统驱动，`--turnip` 选择 APK 中的 Mesa Turnip KGSL。两者均通过 Debian Vulkan 加载器接受客体着色器，当前限于 Vulkan 1.0 核心调用的实验性子集，支持计算和离屏绘制。暂不提供 Vulkan 窗口、交换链和扩展。Chromium 和 Electron 继续用 ANGLE GLES。详见[接口与限制](docs/uml-runtime.md#vulkan-和-turnip-的范围)。
 
-在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）实测，926×650 齿轮窗口的 `vec0` 双向字节数在 GLX、GLES 下分别减少 99.06% 和 99.56%。Chromium 156 与 Electron 45.7.0 的 WebGL 1/2 双帧读回、窗口合成和光栅化通过。Docker 通过临时 ADB 转发拉取并运行 `hello-world`。其他设备和 16 KiB 页仍待验证。
+此前在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）实测 X11 兼容路径，926×650 齿轮窗口的 `vec0` 双向字节数在 GLX、GLES 下分别减少 99.06% 和 99.56%。Chromium 156 与 Electron 45.7.0 的 WebGL 1/2 双帧读回、窗口合成和光栅化通过。Docker 通过临时 ADB 转发拉取并运行 `hello-world`。其他设备和 16 KiB 页仍待验证。
 
 当前版本和验证边界见 [UML 实现](docs/uml-runtime.md) 和 [测试记录](docs/verification.md)。下方正式版下载链接指向稳定版，不包含本分支的 UML 功能。
 
@@ -99,6 +103,8 @@ APK 和 SHA-256 默认位于 `build/mobile-terminal-arm64-debug.apk` 和 `build/
 
 `--uml --gpu` 使用另一块临时盘，离线检查 Adreno 与客体着色器读回，和 Docker 测试分开执行。`--uml --vulkan` 在离屏 GL 检查后追加系统 Vulkan 固定计算和客体 ICD 提交。`--uml --turnip` 再使用私有 Turnip 驱动复测客体提交。`scripts/build-uml-gpu` 和 `scripts/build-uml-glx` 使用 TAWC 的 XCB 与 NDK r29 的 `glslc`，构建 Android 渲染器和客体 Xlib GLX、EGL、GLES 库，校验四个源码归档及七个 Debian 包。`scripts/build-uml-turnip` 另校验和交叉编译 Mesa 26.3.2。装有 `libvulkan-dev mesa-vulkan-drivers` 的 Linux 构建机可运行 `bash scripts/test-uml-vulkan`，用 Lavapipe 验证序列化、计算、离屏图形和错误输入。Mesa 默认使用 8 个编译任务，可用 `WARP_JOBS` 调整。
 
+`scripts/build-uml-waypipe` 从校验过的 Waypipe 0.9.2 归档交叉编译 Android 和 Debian 两端，完整构建自动执行。安装 `qemu-user-static` 和 `libc6-arm64-cross` 并准备好 `wayland-guest.tar` 后，`scripts/test-host` 会测试 Wayland 消息分片、共享内存重建和局部更新。
+
 `scripts/test-host` 在可用时启动临时 Xvfb，用模拟的 VirGL 资源测试实际 XCB 呈现、24/32 位像素、分块和回退。WSLg 的 `/tmp/.X11-unix` 可能为只读，此时会跳过该项。在专用的 root 构建环境可用私有挂载命名空间单独运行，不改动桌面显示。
 
 ```sh
@@ -116,7 +122,7 @@ WARP_BUILD_DIR="$PWD/build/preview" ORG_GRADLE_PROJECT_warpIsolatedTest=true bas
 adb install -r build/preview/mobile-terminal-arm64-debug.apk
 ```
 
-若标准 beta 和预览包都在使用，改传 `-PwarpGpuTest=true`（或 `ORG_GRADLE_PROJECT_warpGpuTest=true`）可生成 **Mobile Terminal (GPU)**，包名为 `dev.warpterminal.mobile.beta.gpuqa`。也可用 `-PwarpGpu5Test=true` 生成独立的 **Mobile Terminal (GPU 5)**，包名为 `dev.warpterminal.mobile.beta.gpu5`。各应用的数据互相独立。运行 `scripts/test-device` 前请先正常关闭对应测试包内的会话，仪器测试会重启该应用。
+若标准 beta 和预览包都在使用，改传 `-PwarpGpuTest=true`（或 `ORG_GRADLE_PROJECT_warpGpuTest=true`）可生成 **Mobile Terminal (GPU)**，包名为 `dev.warpterminal.mobile.beta.gpuqa`。也可用 `-PwarpGpu5Test=true` 生成独立的 **Mobile Terminal (GPU 5)**，包名为 `dev.warpterminal.mobile.beta.gpu5`。使用 `-PwarpWaylandTest=true` 生成 **Mobile Terminal (Wayland)**，包名为 `dev.warpterminal.mobile.beta.wayqa`。各应用的数据互相独立。运行 `scripts/test-device` 前请先正常关闭对应测试包内的会话，仪器测试会重启该应用。
 
 ## 工程资料
 

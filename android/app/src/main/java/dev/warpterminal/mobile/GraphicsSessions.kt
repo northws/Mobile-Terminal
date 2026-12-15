@@ -97,8 +97,19 @@ internal class GraphicsSessions(
                 (webGlPixels && title.isNotEmpty() && (!gpuCompositing || visibleColors == 3)))
     }
 
-    suspend fun prepare() = preparation.withLock {
-        if (prepared) return@withLock
+    // Socket activation can restart the compositor after the last client exits.
+    // Keep the selected backend's X11 policy for those asynchronous callbacks.
+    private var allowX11 = true
+
+    suspend fun prepare(enableX11: Boolean = true) = preparation.withLock {
+        if (prepared) {
+            if (allowX11 != enableX11) {
+                check(activeCount == 0) { "请先关闭图形窗口再切换显示模式" }
+                allowX11 = enableX11
+                NativeBridge.nativeSetXwaylandEnabled(enableX11)
+            }
+            return@withLock
+        }
         withContext(Dispatchers.IO) {
             val share = linux.graphicsShare
             val runtime = File(share, "xtmp")
@@ -130,12 +141,13 @@ internal class GraphicsSessions(
                 "TAWC_XWAYLAND_DIR" to xwayland.path,
                 "TAWC_XWAYLAND_RUNTIME_DIR" to runtime.path,
                 "TAWC_XKB_CONFIG_ROOT" to rules.path,
-                "TAWC_XWAYLAND_ENABLED" to "1",
+                "TAWC_XWAYLAND_ENABLED" to if (enableX11) "1" else "0",
                 "TAWC_NATIVE_LIB_DIR" to context.applicationInfo.nativeLibraryDir,
             )
             environments.forEach { (key, value) -> Os.setenv(key, value, true) }
-            startActivation(share, runtime)
+            startActivation(share, runtime, enableX11)
         }
+        allowX11 = enableX11
         NativeBridge.sessions = this
         prepared = true
     }
@@ -143,7 +155,7 @@ internal class GraphicsSessions(
     fun activate() {
         if (!prepared) return
         val metrics = context.resources.displayMetrics
-        if (NativeBridge.nativeStartCompositor(metrics.density, metrics.widthPixels, metrics.heightPixels, true, 2)) {
+        if (NativeBridge.nativeStartCompositor(metrics.density, metrics.widthPixels, metrics.heightPixels, allowX11, 2)) {
             compositorStarted = true
             NativeBridge.nativeSetTintBuffersByType(false)
         }
@@ -503,6 +515,14 @@ internal class GraphicsSessions(
             processId = info?.processId ?: 0
         }
         tabs.add(tab)
+        if (BuildConfig.DEBUG && !allowX11) scope.launch(Dispatchers.IO) {
+            // The first Ozone commit may be an empty surface. Only log numeric metadata.
+            delay(4000)
+            val fields = setOf("clients", "toplevels", "surfaces_shm", "frames", "xwayland_running", "x11_surfaces")
+            val counters = NativeBridge.nativeQueryState()?.substringBefore(" x11_surfaces_with_host=")
+                ?.split(' ')?.filter { it.substringBefore('=') in fields } ?: return@launch
+            android.util.Log.i("UmlWayland", counters.joinToString(" "))
+        }
         selected(tab.id)
         changed()
     }
@@ -591,14 +611,17 @@ internal class GraphicsSessions(
         private var activationReady = false
 
         @Synchronized
-        fun startActivation(share: File, runtime: File) {
-            if (activationReady) return
+        fun startActivation(share: File, runtime: File, enableX11: Boolean) {
+            if (activationReady) {
+                NativeBridge.nativeSetXwaylandEnabled(enableX11)
+                return
+            }
             // Android can kill the app before Smithay removes its display files.
             // The holder belongs to this app process, even when its Service is recreated.
             for (path in listOf(".X0-lock", ".X11-unix/X0")) {
                 Files.deleteIfExists(File(runtime, path).toPath())
             }
-            NativeBridge.nativeStartActivation(true)
+            NativeBridge.nativeStartActivation(enableX11)
             check(OsConstants.S_ISSOCK(Os.lstat(File(share, "wayland-0").path).st_mode))
             activationReady = true
         }

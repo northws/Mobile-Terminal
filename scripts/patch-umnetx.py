@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapt the pinned umnetx relay for Android, Xwayland and idle connections."""
+"""Adapt the pinned umnetx relay for Android, Wayland, Xwayland and idle connections."""
 
 from pathlib import Path
 import sys
@@ -29,10 +29,12 @@ replacements = (
         """        // Route only these virtual gateway ports to private Unix sockets.
         const bool x11 = dst_ip == g_gw_ip && dport == 6000;
         const bool virgl = dst_ip == g_gw_ip && dport == 4050;
-        const bool local = x11 || virgl;
+        const bool wayland = dst_ip == g_gw_ip && dport == 4051;
+        const bool local = x11 || virgl || wayland;
         struct sockaddr_un display = {};
         if (local) {
-            const char *path = getenv(virgl ? "UMNETX_VIRGL_PATH" : "UMNETX_X11_PATH");
+            const char *path = getenv(wayland ? "UMNETX_WAYLAND_PATH" :
+                                      virgl ? "UMNETX_VIRGL_PATH" : "UMNETX_X11_PATH");
             if (!path || !*path || strlen(path) >= sizeof(display.sun_path)) {
                 tcp_reset(src_mac, dst_ip, src_ip, dport, sport, 0, seq + 1, true);
                 return;

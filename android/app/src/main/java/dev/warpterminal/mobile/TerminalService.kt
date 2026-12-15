@@ -285,21 +285,31 @@ class TerminalService : Service() {
 
     private fun requestUml(action: UmlAction) {
         if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready) return
+        val window = action != UmlAction.DOCKER && action != UmlAction.GLES
+        val native = uml.nativeWayland && window
+        if (native && action !in listOf(UmlAction.MOUSEPAD, UmlAction.CHROMIUM, UmlAction.ELECTRON)) {
+            umlNotice = "该程序需要关机后切换到 X11 兼容模式。"
+            return
+        }
         val id = addTab() ?: return
         scope.launch {
             try {
-                if (action != UmlAction.DOCKER && action != UmlAction.GLES) {
-                    graphics.prepare()
+                if (window) {
+                    graphics.prepare(enableX11 = !native)
                     graphics.activate()
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
                 val gpuBrowser = action == UmlAction.CHROMIUMGPU || action == UmlAction.ELECTRONGPU
-                if (action == UmlAction.VIRGL || gpuBrowser) {
+                if (native || action == UmlAction.VIRGL || gpuBrowser) {
                     for (attempt in 1..200) {
                         if (uml.booted()) break
                         if (!uml.running()) return@launch
                         delay(50)
                     }
+                    if (tabs.none { it.id == id && !it.exited }) return@launch
+                }
+                if (native) uml.startWayland()
+                if (action == UmlAction.VIRGL || gpuBrowser) {
                     uml.startVirgl()
                     for (attempt in 1..200) {
                         if (uml.hasVirglTools()) break
@@ -315,6 +325,7 @@ class TerminalService : Service() {
                             else "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"
                     }
                 }
+                if (tabs.none { it.id == id && !it.exited }) return@launch
                 uml.request(action)
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
                 if (action == UmlAction.GLES) {

@@ -4,5 +4,6 @@
     <string name="app_name_beta">Mobile Terminal Beta</string>
     <string name="app_name_preview">Mobile Terminal (Test)</string>
     <string name="app_name_gpu_test">Mobile Terminal (GPU)</string>
+    <string name="app_name_wayland_test">Mobile Terminal (Wayland)</string>
     <string name="app_name_gpu5_test">Mobile Terminal (GPU 5)</string>
 </resources>

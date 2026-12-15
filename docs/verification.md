@@ -1,5 +1,34 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta6 · UML 原生 Wayland，2026-12-15
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，SM8850P，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840，PC 模式。无线 ADB 安装独立调试包 `dev.warpterminal.mobile.beta.wayqa`，显示为 Mobile Terminal (Wayland)，版本号 23。设备已有其他包运行 UML 和 Xwayland，本轮使用独立 UID、磁盘、控制目录和窗口。标准包只做构建与内容比对。未发布 Release。
+
+### 构建和主机测试
+
+- WSL2 分阶段构建。复用已有 ARM64 UML 内核、TAWC、VirGL、Turnip 和 Debian 基础盘，重新编译 umnetx 和两端的 Waypipe 0.9.2。`libwaypipe.so` 的 LOAD 段均按 16 KiB 对齐。`dpkg --audit`、客体动态链接、`e2fsck -fn`、Gradle clean、签名 v2 和 APK 资源检查通过。初次并行构建时 APK 合并了上一版磁盘，安装前的摘要比对将其拦截。随后等待新镜像校验完成再打包。
+- 标准 APK 901,214,432 字节，SHA-256 为 `44e2e45d17983001a74beda8903a7be952583792e5b9cf1e7f24fda274ad1bb8`。独立包 901,214,444 字节，SHA-256 为 `1372a852baf4fa38b7576e21892aff439b43b4da4d8d1b7bf740c089b3e58f64`。两包 68 个原生库及 UML 资产逐项 SHA-256 一致。离线磁盘压缩后 834,013,438 字节，SHA-256 为 `9c6b38e5a34992fe91cab991943cb835ed9f8ea28bf43456b9e9c5f8e81e5b0d`。
+- `scripts/doctor`、`scripts/test-host` 通过。包括 18 项 JVM、2 项 Rust、控制台与 PTY、Xvfb 下的 XCB 像素、Vulkan 离屏与错误输入回归。umnetx 的 6000、4050、4051 三条路由均传递数据与 FIN，半关闭后 0.8 秒的 CPU 时间为 0.00 秒。未配置的 Waypipe 或 X11 路由返回 RST。
+- QEMU 用户态运行包内 Debian ARM64 Waypipe 两端，模拟客户端与合成器验证两次连接、分片注册表请求、独立 `wl_shm` 文件描述符、局部修改和 `wl_buffer.release`。修正测试程序在 `bind` 和 `listen` 之间抢先连接的竞态后连续运行十次通过。该项不涉及 Android 图形驱动。
+
+### 真机窗口
+
+- 新盘默认原生 Wayland。Mousepad 显示并接收输入，使用窗口菜单关闭时出现保存对话框，选择不保存后回到控制台。Chromium 成功加载 Debian HTTPS 目录。本地 HTML 页输入后同时改变输出和标题。Electron 45.7.0 显示中文标签并接收输入。
+- 初版保留 `--in-process-gpu` 时，在 Chromium 保持打开的情况下，Electron 两次在关闭时阻塞，主线程和 `wayland-fd` 处于 futex 等待。仅在独立测试盘内结束这两个挂起的示例。改为原生 Wayland 不传该参数，保持 `--disable-gpu`，X11 兼容模式维持原参数。用修正后的全新磁盘重新启动，连续两次打开 Electron、输入并正常关闭，均只剩 Chromium 的两个转发连接。重新选中 Chromium 后页面输入仍保留。关闭 Chromium 后只剩监听进程，控制台 `exit` 后监听器及套接字清理完成。
+- 以上两次双窗口采样在更新设置页 Electron 说明文字前完成，使用与交付包相同的内核、代理、合成器及磁盘。TAWC 的两次计数分别为 `clients=4 toplevels=2 surfaces_shm=2 frames=55` 和 `clients=4 toplevels=2 surfaces_shm=2 frames=111`，均为 `xwayland_running=false x11_surfaces=0`。独立包 UID 下没有 Xwayland 进程，私有 `.X11-unix` 为空。其他应用的 Xwayland 继续运行。
+- 交付包再次验证 Mousepad 输入、撤销、关闭，计数为 `clients=1 toplevels=1 surfaces_shm=1 frames=4`。Chromium 页面输入与 Electron 输入均可见，同时打开时采样为 `clients=4 toplevels=2 surfaces_shm=2 frames=43 xwayland_running=false x11_surfaces=0`。先关闭 Electron 再选中 Chromium，检查输入仍保留，正常关闭并关机。
+- 关机时在「设置 → 硬件加速」切至「X11 兼容」，确认 xeyes、Chromium GPU 和 Electron GPU 入口出现，切回「原生 Wayland」后隐藏。保留原生模式，没有启动 Xwayland 测试应用。仅启动控制台和 Docker 时该 UID 下无 Waypipe、Xwayland 或 VirGL 进程。
+
+### 离屏 GPU 和容器
+
+- 核对平板安装的 `base.apk` 与独立包摘要一致。在独立临时磁盘运行 `UmlSessionTest`，开启 GPU、Vulkan、Turnip 三个测试参数。VirGL 返回 `virgl (Adreno (TM) 840) / OpenGL ES 3.2 Mesa 22.3.6`，三角形从红色变为绿色，背景保持蓝色。Android Vulkan 1.4.295 校验 256 个结果，客体 ICD 经系统驱动与 Mesa Turnip 各校验 1,024 个 SPIR-V 计算结果，厂商均为 `0x5143`。文件交换、只读重挂载和关机通过，`umlStage=verified`、`OK (1 test)`。
+- 本次新临时盘通过内核、文件交换、DNS、Debian HTTPS、APT、Docker 服务启动。经 `scripts/test-uml-docker-relay.py` 的 Docker Hub 拉取阶段失败，构建机直连 Registry 也超时。确认本次 `adb reverse` 端口映射已清除。
+- 持久盘初始未启动 Docker。`mobile-terminal-docker` 按需启动成功。Docker Hub 直连等待响应头超时，改从 `docker.m.daocloud.io/library/hello-world@sha256:5099b89d7666cc2186cad769ddc262ddc7c335b33f5fe79f9ffe50a01282b23e` 拉取并核对 ARM64 镜像 ID `sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688`。运行输出 `Hello from Docker!`，添加本地 `hello-world:latest` 标签后 `docker run --rm --pull=never hello-world` 同样成功。正常关机再启动，确认服务最初未运行，按需启动后用 `--pull=never` 再次成功。未修改默认仓库。测试结束后正常关闭 UML，清理测试脚本与临时盘，独立包保留原生模式、新盘及本地镜像缓存。
+
+### 验证范围
+
+以 QEMU 用户态和测试文件检查了离线包摘要、可执行文件、升级备份硬链接和原子替换。未在用户的旧盘上更新 PID 1。本轮未重测完整 tawcroot、Android 模拟器、16 KiB 设备及其他 GPU。原生模式验证的是 Wayland 软件缓冲区显示，像素更新仍要经过两个内核。离屏计算或着色器测试均不代表 Wayland 已支持 Adreno 零拷贝、加速 WebGL 或 Vulkan 窗口。
+
 ## 0.3.0-beta5 · AHardwareBuffer 直显、Vulkan ICD 和 Turnip，2026-12-15
 
 荣耀 MagicPad3 Pro 13.3，YLP-W00，SM8850P，Android 17 / API 37，ARM64，4 KiB 系统页，Adreno 840，PC 模式。无线 ADB 安装 `dev.warpterminal.mobile.beta.gpu5`，应用名 Mobile Terminal (GPU 5)，版本号 22。设备原有的 `beta`、`beta.preview` 和 `beta.gpuqa` 均在运行 UML，未覆盖它们的 APK 或磁盘。标准包只做构建和内容比对。未发 Release。

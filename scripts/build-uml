@@ -162,4 +162,5 @@ printf 'UML kernel %s\numnetx %s\nNDK %s API %s\n' \
     > "$artifacts/android-assets/generated/uml/upstream.txt"
 
 bash "$root/scripts/build-uml-gpu"
+bash "$root/scripts/build-uml-waypipe"
 bash "$root/scripts/build-uml-image"

@@ -9,6 +9,7 @@ val tawc = file(System.getenv("WARP_TAWC_DIR") ?: "../../.upstream/tawc")
 val revisions = rootProject.file("../upstream/revisions.env").readLines().associate { line ->
     line.substringBefore('=') to line.substringAfter('=')
 }
+val waylandTest = providers.gradleProperty("warpWaylandTest").orNull == "true"
 val gpu5Test = providers.gradleProperty("warpGpu5Test").orNull == "true"
 val gpuTest = providers.gradleProperty("warpGpuTest").orNull == "true"
 val isolatedTest = providers.gradleProperty("warpIsolatedTest").orNull == "true"
@@ -26,8 +27,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name_beta"
         minSdk = 29
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.3.0-beta5"
+        versionCode = 23
+        versionName = "0.3.0-beta6"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
@@ -36,7 +37,10 @@ android {
     }
 
     buildTypes.named("debug") {
-        if (gpu5Test) {
+        if (waylandTest) {
+            applicationIdSuffix = ".wayqa"
+            manifestPlaceholders["appLabel"] = "@string/app_name_wayland_test"
+        } else if (gpu5Test) {
             applicationIdSuffix = ".gpu5"
             manifestPlaceholders["appLabel"] = "@string/app_name_gpu5_test"
         } else if (gpuTest) {
@@ -68,7 +72,7 @@ android {
     androidResources.noCompress += "imgz"
     packaging {
         jniLibs.useLegacyPackaging = true
-        listOf("tawcroot", "uml", "uml16k", "stub", "stub16k", "umnetx", "umlconsole", "virgl", "vulkan_freedreno").forEach {
+        listOf("tawcroot", "uml", "uml16k", "stub", "stub16k", "umnetx", "umlconsole", "virgl", "vulkan_freedreno", "waypipe").forEach {
             jniLibs.keepDebugSymbols.add("**/lib$it.so")
         }
     }
