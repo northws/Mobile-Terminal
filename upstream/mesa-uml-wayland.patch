@@ -1,0 +1,294 @@
+--- a/include/GL/internal/dri_interface.h
++++ b/include/GL/internal/dri_interface.h
+@@ -110,6 +110,8 @@
+ struct uml_x11_loader {
+    __DRIextension base;
+    unsigned (*xid)(void *loader_private);
++   /* Query with a NULL key before exporting. Commit only after host ACK. */
++   int (*wayland)(void *, unsigned w, unsigned h, const unsigned *key);
+ };
+
+ /**
+--- a/src/gallium/frontends/dri/dri_drawable.h
++++ b/src/gallium/frontends/dri/dri_drawable.h
+@@ -59,6 +59,7 @@
+    struct pipe_resource *textures[ST_ATTACHMENT_COUNT];
+    struct pipe_resource *msaa_textures[ST_ATTACHMENT_COUNT];
+    unsigned int texture_mask, texture_stamp;
++   bool uml_swapping, uml_committed;
+    int swap_interval;
+
+    struct pipe_fence_handle *throttle_fence;
+--- a/src/gallium/frontends/dri/drisw.c
++++ b/src/gallium/frontends/dri/drisw.c
+@@ -273,7 +273,17 @@
+       screen->base.screen->fence_finish(screen->base.screen, ctx->st->pipe,
+                                         fence, PIPE_TIMEOUT_INFINITE);
+       screen->base.screen->fence_reference(screen->base.screen, &fence, NULL);
++      drawable->uml_swapping = true;
++      drawable->uml_committed = false;
+       drisw_copy_to_front(ctx->st->pipe, dPriv, ptex);
++      drawable->uml_swapping = false;
++      if (drawable->uml_committed) {
++         /* VirGL never caches display targets. Leave the image immutable
++          * for the external texture, including after resize or disconnect. */
++         pipe_resource_reference(&drawable->textures[ST_ATTACHMENT_BACK_LEFT], NULL);
++         pipe_resource_reference(&drawable->msaa_textures[ST_ATTACHMENT_BACK_LEFT], NULL);
++         drawable->texture_mask &= ~(1u << ST_ATTACHMENT_BACK_LEFT);
++      }
+    }
+ }
+
+@@ -534,11 +544,24 @@
+ {
+    __DRIdrawable *d = drawable->dPriv;
+    const struct uml_x11_loader *ext = d->driScreenPriv->uml_x11;
+-   return ext ? ext->xid(d->loaderPrivate) : 0;
++   return ext && ext->xid ? ext->xid(d->loaderPrivate) : 0;
++}
++
++static int
++drisw_uml_wayland(struct dri_drawable *drawable, unsigned w, unsigned h, const unsigned *key)
++{
++   __DRIdrawable *d = drawable->dPriv;
++   const struct uml_x11_loader *ext = d->driScreenPriv->uml_x11;
++   if (!drawable->uml_swapping || !ext || !ext->wayland ||
++       !ext->wayland(d->loaderPrivate, w, h, key))
++      return 0;
++   drawable->uml_committed = key != NULL;
++   return 1;
+ }
+
+ static const struct drisw_loader_funcs drisw_lf = {
+    .uml_xid = drisw_uml_xid,
++   .uml_wayland = drisw_uml_wayland,
+    .get_image = drisw_get_image,
+    .put_image = drisw_put_image,
+    .put_image2 = drisw_put_image2
+--- a/src/gallium/include/frontend/drisw_api.h
++++ b/src/gallium/include/frontend/drisw_api.h
+@@ -12,6 +12,7 @@
+  */
+ struct drisw_loader_funcs
+ {
++   int (*uml_wayland)(struct dri_drawable *, unsigned, unsigned, const unsigned *);
+    unsigned (*uml_xid)(struct dri_drawable *drawable);
+    void (*get_image) (struct dri_drawable *dri_drawable,
+                       int x, int y, unsigned width, unsigned height, unsigned stride,
+--- a/src/gallium/include/frontend/sw_winsys.h
++++ b/src/gallium/include/frontend/sw_winsys.h
+@@ -65,4 +65,5 @@ struct sw_winsys
+ {
+    /* Only the private X11 frontends supply an XID for local presentation. */
++   int (*uml_wayland)(struct sw_winsys *, void *, unsigned, unsigned, const unsigned *);
+    unsigned (*uml_xid)(struct sw_winsys *ws, void *drawable);
+
+--- a/src/gallium/winsys/sw/dri/dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
+@@ -292,6 +292,13 @@
+    FREE(winsys);
+ }
+
++static int
++uml_dri_wayland(struct sw_winsys *ws, void *drawable, unsigned w, unsigned h, const unsigned *key)
++{
++   const struct drisw_loader_funcs *lf = dri_sw_winsys(ws)->lf;
++   return lf->uml_wayland && lf->uml_wayland(drawable, w, h, key);
++}
++
+ static unsigned
+ uml_dri_xid(struct sw_winsys *ws, void *drawable)
+ {
+@@ -323,6 +330,7 @@
+    ws->base.displaytarget_map = dri_sw_displaytarget_map;
+    ws->base.displaytarget_unmap = dri_sw_displaytarget_unmap;
+
++   ws->base.uml_wayland = uml_dri_wayland;
+    ws->base.uml_xid = uml_dri_xid;
+    ws->base.displaytarget_display = dri_sw_displaytarget_display;
+
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -50,7 +50,7 @@
+    mtx_t mutex;
+
+    unsigned protocol_version;
+-   bool uml_present;
++   bool uml_present, uml_wayland;
+    bool uml_reported;
+    uint32_t uml_status, uml_width, uml_height;
+ };
+@@ -106,6 +106,7 @@
+ }
+
+
++bool virgl_vtest_wayland(struct virgl_vtest_winsys *, unsigned, unsigned, unsigned, unsigned *);
+ bool virgl_vtest_present(struct virgl_vtest_winsys *vws, unsigned handle,
+                          unsigned xid, unsigned width, unsigned height);
+ int virgl_vtest_connect(struct virgl_vtest_winsys *vws);
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
+@@ -145,6 +145,19 @@
+ /* UML1 requests a private extension while retaining vtest 0 semantics.
+  * Only a peer echoing the exact token may receive the extra command. */
+ #define UML_PRESENT 0x554d4c31u
++#define UML_WAYLAND 0x554d4c32u
++#include <sys/random.h>
++
++bool virgl_vtest_wayland(struct virgl_vtest_winsys *vws, unsigned handle,
++                         unsigned w, unsigned h, unsigned *key)
++{
++   if (getrandom(key, 16, 0) != 16 || !key[0])
++      return false;
++   uint32_t request[] = {7, UML_PRESENT, handle, key[0], w, h, key[1], key[2], key[3]};
++   uint32_t status;
++   return virgl_block_write(vws->sock_fd, request, sizeof(request)) >= 0 &&
++          virgl_block_read(vws->sock_fd, &status, sizeof(status)) == sizeof(status) && !status;
++}
+
+ bool virgl_vtest_present(struct virgl_vtest_winsys *vws, unsigned handle,
+                          unsigned xid, unsigned width, unsigned height)
+@@ -199,7 +212,8 @@
+      vtest_hdr[VTEST_CMD_ID] = VCMD_PROTOCOL_VERSION;
+      const char *present = getenv("UML_GPU_PRESENT");
+      bool request = present && !strcmp(present, "host");
+-     version_buf[VCMD_PROTOCOL_VERSION_VERSION] = request ? UML_PRESENT : VTEST_PROTOCOL_VERSION;
++     bool native = present && !strcmp(present, "wayland");
++     version_buf[VCMD_PROTOCOL_VERSION_VERSION] = native ? UML_WAYLAND : request ? UML_PRESENT : VTEST_PROTOCOL_VERSION;
+      virgl_block_write(vws->sock_fd, &vtest_hdr, sizeof(vtest_hdr));
+      virgl_block_write(vws->sock_fd, &version_buf, sizeof(version_buf));
+
+@@ -207,6 +221,10 @@
+      assert(ret);
+      ret = virgl_block_read(vws->sock_fd, version_buf, sizeof(version_buf));
+      assert(ret);
++     if (native && version_buf[VCMD_PROTOCOL_VERSION_VERSION] == UML_WAYLAND) {
++        vws->uml_wayland = true;
++        return 0;
++     }
+      if (request && version_buf[VCMD_PROTOCOL_VERSION_VERSION] == UML_PRESENT) {
+         vws->uml_present = true;
+         return 0;
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -655,6 +655,15 @@
+       box.depth = 1;
+    }
+
++   if (vtws->uml_wayland && !sub_box && !level && !layer && winsys_drawable_handle &&
++       vtws->sws->uml_wayland &&
++       vtws->sws->uml_wayland(vtws->sws, winsys_drawable_handle, res->width, res->height, NULL)) {
++      unsigned key[4];
++      if (virgl_vtest_wayland(vtws, res->res_handle, res->width, res->height, key) &&
++          vtws->sws->uml_wayland(vtws->sws, winsys_drawable_handle, res->width, res->height, key))
++         return;
++   }
++
+    /* Only present full 2D X11 swaps. glReadPixels and damage regions
+     * continue to use the ordinary guest transfer path. */
+    if (vtws->uml_present && !sub_box && !level && !layer &&
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -286,6 +286,7 @@
+    struct wl_drm *wl_drm;
+    uint32_t wl_drm_version, wl_drm_name;
+    struct wl_shm *wl_shm;
++   struct uml_scanout_v1 *uml_scanout;
+    struct wl_event_queue *wl_queue;
+    struct zwp_linux_dmabuf_v1 *wl_dmabuf;
+    struct dri2_wl_formats formats;
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -49,6 +49,8 @@
+
+ #include <wayland-egl-backend.h>
+ #include <wayland-client.h>
++#include "uml-scanout.h"
++#include "uml-scanout.inc"
+ #include "wayland-drm-client-protocol.h"
+ #include "linux-dmabuf-unstable-v1-client-protocol.h"
+
+@@ -2364,8 +2366,8 @@
+       for (int i = 0; i < ARRAY_SIZE(dri2_surf->color_buffers); i++) {
+          if (!dri2_surf->color_buffers[i].locked) {
+              dri2_surf->back = &dri2_surf->color_buffers[i];
+-             if (zink)
+-                continue;
++             if (zink || dri2_dpy->uml_scanout)
++                break;
+              if (!dri2_wl_swrast_allocate_buffer(dri2_surf,
+                                                  dri2_surf->format,
+                                                  dri2_surf->base.Width,
+@@ -2542,6 +2544,15 @@
+    assert(copy_width <= stride);
+
+    (void) swrast_update_buffers(dri2_surf);
++   if (!dri2_surf->back) return;
++   if (!dri2_surf->back->wl_buffer) {
++      /* Allocate SHM lazily if export or Android EGL import failed. */
++      if (!dri2_wl_swrast_allocate_buffer(dri2_surf, dri2_surf->format,
++             dri2_surf->base.Width, dri2_surf->base.Height,
++             &dri2_surf->back->data, &dri2_surf->back->data_size, &dri2_surf->back->wl_buffer))
++         return;
++      wl_buffer_add_listener(dri2_surf->back->wl_buffer, &wl_buffer_listener, dri2_surf);
++   }
+    dst = dri2_wl_swrast_get_backbuffer_data(dri2_surf);
+
+    /* partial copy, copy old content */
+@@ -2622,6 +2633,9 @@
+ {
+    struct dri2_egl_display *dri2_dpy = data;
+
++   if (!strcmp(interface, uml_scanout_v1_interface.name) && !dri2_dpy->uml_scanout &&
++       getenv("UML_GPU_PRESENT") && !strcmp(getenv("UML_GPU_PRESENT"), "wayland"))
++      dri2_dpy->uml_scanout = wl_registry_bind(registry, name, &uml_scanout_v1_interface, 1);
+    if (strcmp(interface, wl_shm_interface.name) == 0) {
+       dri2_dpy->wl_shm =
+          wl_registry_bind(registry, name, &wl_shm_interface, 1);
+@@ -2672,7 +2686,37 @@
+
+     .SetSurfaceCreateInfo   = kopperSetSurfaceCreateInfo,
+ };
++static int
++uml_submit(void *private, unsigned w, unsigned h, const unsigned *key)
++{
++   struct dri2_egl_surface *s = private;
++   struct dri2_egl_display *d = dri2_egl_display(s->base.Resource.Display);
++   if (!d->uml_scanout || !s->wl_win || swrast_update_buffers(s) ||
++       w != (unsigned)s->base.Width || h != (unsigned)s->base.Height)
++      return 0;
++   if (!key) return 1;
++   struct uml_scanout_v1 *proxy = wl_proxy_create_wrapper(d->uml_scanout);
++   if (!proxy) return 0;
++   wl_proxy_set_queue((struct wl_proxy *)proxy, s->wl_queue);
++   struct wl_buffer *buf = uml_scanout_v1_create_buffer(proxy, key[0], key[1], key[2], key[3]);
++   wl_proxy_wrapper_destroy(proxy);
++   if (!buf) return 0;
++   if (s->back->wl_buffer) wl_buffer_destroy(s->back->wl_buffer);
++   if (s->back->data) munmap(s->back->data, s->back->data_size);
++   s->back->data = NULL;
++   s->back->wl_buffer = buf;
++   s->back->wl_release = true;
++   wl_buffer_add_listener(buf, &wl_buffer_listener, s);
++   dri2_wl_swrast_commit_backbuffer(s);
++   return 1;
++}
++
++static const struct uml_x11_loader uml_wayland = {
++   .base = { "UML_X11", 1 }, .wayland = uml_submit,
++};
++
+ static const __DRIextension *swrast_loader_extensions[] = {
++   &uml_wayland.base,
+    &swrast_loader_extension.base,
+    &image_lookup_extension.base,
+    &kopper_loader_extension.base,
+@@ -2787,6 +2831,8 @@
+       zwp_linux_dmabuf_v1_destroy(dri2_dpy->wl_dmabuf);
+    if (dri2_dpy->wl_shm)
+       wl_shm_destroy(dri2_dpy->wl_shm);
++   if (dri2_dpy->uml_scanout)
++      uml_scanout_v1_destroy(dri2_dpy->uml_scanout);
+    if (dri2_dpy->wl_registry)
+       wl_registry_destroy(dri2_dpy->wl_registry);
+    if (dri2_dpy->wl_queue)

@@ -12,6 +12,7 @@
 | [Debian 镜像源码](https://github.com/debuerreotype/docker-debian-artifacts) | 首次安装所用 Debian 13 ARM64 基础文件 | Debian 各软件包的许可证见 guest 的 `/usr/share/doc` |
 | [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64) | beta 的 UML ARM64 内核，提交 `32e5e10b81d8882bdaf77b71e4106a941840c750`，合并上游 Docker 配置 | GPL-2.0-only，随包记录对应源提交 |
 | [umnetx](https://github.com/AAQWQ11/umnetx) | beta 的 BESS 用户态网络桥，提交 `b8a0db56d827bd21f776cb5ef1835383bfcf1d9b` | GPL-2.0-or-later，本地补丁停用跟踪并将虚拟网关的显示连接转至私有 Unix 套接字 |
+| [Wayland 1.23.1](https://deb.debian.org/debian/pool/main/w/wayland/wayland_1.23.1.orig.tar.gz) | `uml-gpu` 专用 `libwayland-client.so.0`，按 `wl_proxy_get_display` 选择窗口所属连接 | MIT，源码 SHA-256 见 `revisions.env`，客体附 `Wayland-COPYING` |
 | [Waypipe 0.9.2](https://deb.debian.org/debian/pool/main/w/waypipe/waypipe_0.9.2.orig.tar.gz) | 在 UML 与 Android 之间转发 Wayland 协议及共享内存更新 | MIT，源码 SHA-256 见 `revisions.env`，APK 附 `waypipe-COPYING` |
 | [Mesa Demos 8.5.0](https://deb.debian.org/debian/pool/main/m/mesa-demos/) | 为两个示例增加 X11 窗口关闭事件处理 | MIT，源码归档 SHA-256 见 `revisions.env`，客体随工具附 `mesa-demos-COPYING` |
 | [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz) | Android ARM64 Turnip KGSL，独立于客体 Mesa | SHA-256 见 `revisions.env`，APK 附 `mesa-26.3.2-license.rst` |
@@ -30,6 +31,8 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `mesa-demos-close.patch` 为单窗口客户端 `glxgears` 和 `es2gears_x11` 注册 X11 `WM_DELETE_WINDOW`，收到请求后分别走原有 EXIT 和 Esc 清理路径。原版退出时可能出现 XPutImage 对已销毁窗口返回 BadDrawable，或 EGL 循环留在后台。补丁只用于启动器的私有示例。回归时通过 TAWC 窗口菜单关闭，检查进程退出码和渲染器子进程。
 - `mesa-virpipe-xlib.patch` 修复 Xlib 前端探测未知核心配置和提交交换缓冲时的两个崩溃。创建核心上下文前查询驱动支持的版本，Xlib 已经 flush 且未传入 pipe context 时跳过重复 flush。`scripts/build-uml-glx` 生成客体程序专用的 libGL 与独立 EGL 构建，交叉编译时使用 Debian 12 可用的 strtol 和 scanf 符号。使用未修改的 `glxinfo -B` 和 `glxgears` 验证。`XLIB_NO_SHM=true` 避免向 Android 传递客体的 SysV 共享内存 ID。
 - `mesa-uml-present.patch` 在上一个 Mesa 补丁之后应用。给 Xlib 和私有 swrast loader 增加 XID 查询，补上无 DRI3 构建保护，让 ANGLE 在 Xwayland 选择 32 位 RGBA visual。通过 vtest 版本回显启用完整帧提交，保留局部更新与显式读回。`scripts/build-uml-glx` 分开构建静态 GLAPI 的 Xlib 和共享 GLAPI 的 EGL/GLES。用 `uml-gpu-bench`、WebGL 1/2 双帧和 Electron 合成状态复测。
+- `mesa-uml-wayland.patch` 扩展 vtest 与 EGL swrast 的完整帧提交，导出后更换渲染目标。`mesa-uml-angle.patch` 随后应用，在 GPU 浏览器进程内兼容 ANGLE 的平台选择，并为实际 `wl_egl_window` 建立独立事件队列。通过 EGL 色块、`chrome://gpu` 和 Electron 的 WebGL 1/2 验证。
+- `virgl-uml-scanout.patch` 把 VirGL 资源关联到一次性标识。`waypipe-uml-scanout.patch` 让两端识别 `scripts/uml-scanout.xml` 的无文件描述符请求。`tawc-uml-scanout.patch` 在合成器注册该协议，`scripts/uml-present.rs` 导入 AHB 并交给 Smithay。回归覆盖协议分片、`wl_buffer.release`、后台纹理回收与同机 `uml-gpu-bench`。
 - `virgl-uml-ahb.patch` 和 `tawc-uml-present.patch` 把 VirGL 显示纹理与 TAWC 的 EGLImage 导入器连接起来。用齿轮和浏览器核对颜色、方向、帧计数与窗口关闭。原 XCB 回退继续用 `scripts/test-uml-present.py` 验证。
 - `virgl-uml-icd.patch` 在渲染器独立子进程中增加可选的 Vulkan 连接。`scripts/uml-vulkan/generate.py` 使用锁定的 Mesa 22.3.6 中的 Vulkan 注册表，生成匹配的客体与宿主实现。`uml-gpu-debs.sha256` 另锁定 Debian 加载器 `libvulkan1` 与 `vulkan-tools`。回归命令为 `bash scripts/test-uml-vulkan` 和 `bash scripts/test-device --uml --turnip`。
 - `turnip-uml.patch` 用于 APK 私有的离屏 Turnip。移除对系统私有 gralloc HAL 的初始化，关闭对应 Android 缓冲区扩展，额外导出 ICD 查询函数。保留上游 KGSL 设备表和检测。构建脚本检查符号和动态依赖。本次核对了 [Mesa 发布维护者密钥](https://docs.mesa3d.org/download.html)，归档签名指纹为 `71C4 B756 20BC 7570 8B4B DB25 4C95 FAAB 3EB0 73EC`。

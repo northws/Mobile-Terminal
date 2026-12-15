@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="uml_scanout">
+  <interface name="uml_scanout_v1" version="1">
+    <description summary="redeem an Android-local image">
+      A renderer registers a completed, immutable AHardwareBuffer with TAWC.
+      A one-use random capability, never a file descriptor, crosses UML.
+      The resulting wl_buffer follows ordinary attach/commit/release rules.
+    </description>
+    <request name="create_buffer">
+      <arg name="id" type="new_id" interface="wl_buffer"/>
+      <arg name="key0" type="uint"/>
+      <arg name="key1" type="uint"/>
+      <arg name="key2" type="uint"/>
+      <arg name="key3" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

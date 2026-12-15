@@ -1,0 +1,53 @@
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -12 +12,2 @@ protocols = [
+-	'wayland.xml',
++	'wayland.xml',
++	'uml-scanout.xml',
+--- a/protocols/function_list.txt
++++ b/protocols/function_list.txt
+@@ -1,5 +1,6 @@
+ gtk_primary_selection_offer_req_receive
+ gtk_primary_selection_source_evt_send
++uml_scanout_v1_req_create_buffer
+ wl_buffer_evt_release
+ wl_data_offer_req_receive
+ wl_data_source_evt_send
+--- a/src/handlers.c
++++ b/src/handlers.c
+@@ -46,6 +46,6 @@
+ };
+
+-enum buffer_type { BUF_SHM, BUF_DMA };
++enum buffer_type { BUF_SHM, BUF_DMA, BUF_UML };
+
+ // This should be a safe limit for the maximum number of dmabuf planes
+ #define MAX_DMABUF_PLANES 8
+@@ -197 +197,2 @@ static const struct wp_interface *const global_interfaces[] = {
+-		&intf_gtk_primary_selection_device_manager,
++		&intf_gtk_primary_selection_device_manager,
++		&intf_uml_scanout_v1,
+@@ -508,3 +509,14 @@
++}
++
++/* This image lives entirely in Android. Track the object for attach and
++ * release, but there is no guest fd or dirty region to replicate. */
++void do_uml_scanout_v1_req_create_buffer(struct context *ctx,
++		struct wp_object *id, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
++{
++	(void)a; (void)b; (void)c; (void)d;
++	struct obj_wl_buffer *buf = (struct obj_wl_buffer *)id;
++	buf->type = BUF_UML;
++	buf->unique_id = ctx->g->tracker.buffer_seqno++;
+ }
+
+ void do_wl_buffer_evt_release(struct context *ctx) { (void)ctx; }
+@@ -776,2 +788,6 @@
+-	surface->attached_buffer_uids[0] = buf->unique_id;
+-	if (buf->type == BUF_DMA) {
++	surface->attached_buffer_uids[0] = buf->unique_id;
++	if (buf->type == BUF_UML) {
++		rotate_damage_lists(surface);
++		return;
++	}
++	if (buf->type == BUF_DMA) {

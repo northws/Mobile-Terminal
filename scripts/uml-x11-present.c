@@ -46,6 +46,19 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
         info.virgl_format != VIRGL_FORMAT_B8G8R8X8_SRGB &&
         info.virgl_format != VIRGL_FORMAT_B8G8R8A8_SRGB))
       return 2;
+#ifdef __ANDROID__
+   if (getenv("UML_WAYLAND")) {
+      AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id);
+      uint32_t header[] = {xid, w, h, 0x574c0000u | (info.virgl_format == VIRGL_FORMAT_B8G8R8A8_UNORM),
+                           request[4], request[5], request[6]};
+      bool sent = buffer && uml_send_buffer(buffer, header, sizeof(header));
+      static uint32_t frames, fallback;
+      uint32_t count = sent ? ++frames : ++fallback;
+      if (count == 1 || count % 240 == 0)
+         fprintf(stderr, "UML-DISPLAY wayland %ux%u AHB=%u fallback=%u\n", w, h, frames, fallback);
+      return sent ? 0 : 10;
+   }
+#endif
    xcb_connection_t *c = uml_display();
    if (!c)
       return 3;
@@ -61,7 +74,8 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
 #ifdef __ANDROID__
    AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id);
    static uint32_t direct, readbacks;
-   bool shown = buffer && uml_send_frame(buffer, xid, w, h, depth);
+   uint32_t header[] = {xid, w, h, depth};
+   bool shown = buffer && uml_send_buffer(buffer, header, sizeof(header));
    if (shown) ++direct; else ++readbacks;
    if ((shown ? direct : readbacks) == 1 || (direct + readbacks) % 240 == 0)
       fprintf(stderr, "UML-DISPLAY %s %ux%u AHB=%u XCB=%u\n",
@@ -109,9 +123,10 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
 int vtest_uml_present(uint32_t length_dw)
 {
    struct vtest_context *ctx = vtest_get_current_context();
-   uint32_t request[4];
-   if (!ctx->uml_present || !ctx->context_initialized || length_dw != 4 ||
-       ctx->input->read(ctx->input, request, sizeof(request)) != sizeof(request))
+   uint32_t request[7];
+   size_t size = getenv("UML_WAYLAND") ? sizeof(request) : 4 * sizeof(*request);
+   if (!ctx->uml_present || !ctx->context_initialized || length_dw != size / 4 ||
+       ctx->input->read(ctx->input, request, size) != (int)size)
       return -EINVAL;
    uint32_t status = uml_present(ctx, request);
    return vtest_block_write(ctx->out_fd, &status, sizeof(status)) < 0 ? -EIO : 0;

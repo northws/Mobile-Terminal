@@ -72,6 +72,23 @@ def exercise(app, compositor):
                 compositor.sendall(release)
                 expect(app, release)
 
+    # A scanout has no FD. Exercise both independent object namespaces
+    # and ensure no SHM bytes or descriptors leak into this transaction.
+    announce = msg(2, 0, 3, 'uml_scanout_v1', 1)
+    compositor.sendall(announce)
+    expect(app, announce)
+    bind = msg(2, 0, 3, 'uml_scanout_v1', 1, 10)
+    create = msg(10, 0, 11, 0x12345678, 0xffffffff, 0, 42)
+    attach = msg(5, 1, 11, 0, 0) + msg(5, 2, 0, 0, 32, 32) + msg(5, 6)
+    app.sendall(bind + create[:5])
+    app.sendall(create[5:] + attach)
+    expect(compositor, bind + create + attach)
+    compositor.sendall(msg(11, 0))
+    expect(app, msg(11, 0))
+    destroy = msg(11, 0) + msg(10, 1)
+    app.sendall(destroy)
+    expect(compositor, destroy)
+
 
 def stop(proc):
     try:
@@ -127,4 +144,4 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 compositor.settimeout(10)
                 expect(compositor, msg(1, 0, 9))
                 exercise(app, compositor)
-    print('Wayland: two clients, fragmented registry, independent wl_shm FD, damage and release passed')
+    print('Wayland: two clients, fragmented registry, independent wl_shm FD, damage, scanout and release passed')

@@ -26,6 +26,13 @@ if [[ ! -S $sock ]]; then
     )
 fi
 [[ $(stat -c %u "$sock") == "$(id -u desktop)" ]] || { echo 'Unexpected vtest socket owner' >&2; exit 1; }
+platform=x11
+if [[ ${XDG_SESSION_TYPE:-} == wayland || -n ${WAYLAND_DISPLAY:-} ]]; then
+    platform=wayland
+    unset DISPLAY
+    export EGL_PLATFORM=${EGL_PLATFORM:-wayland}
+    export UML_GPU_PRESENT=${UML_GPU_PRESENT:-wayland}
+fi
 if [[ $1 == --vulkan || $1 == --turnip ]]; then
     export UML_VK_DRIVER=${1#--}
     shift
@@ -39,14 +46,22 @@ if [[ $1 == --chromium || $1 == --electron ]]; then
     # Do not inherit root's profile. Re-enter after runuser has sanitized the
     # dynamic loader environment. Keep the renderer sandbox enabled.
     if (( EUID == 0 )); then
+        if [[ $platform == wayland ]]; then exec uml-wayland uml-gpu "$@"; fi
         cd /home/desktop
         exec runuser -u desktop -- env HOME=/home/desktop XDG_RUNTIME_DIR=/run/desktop \
             DISPLAY="${DISPLAY:-10.0.2.2:0}" dbus-run-session -- /usr/local/bin/uml-gpu "$@"
     fi
     browser=$1; shift
-    flags=(--ozone-platform=x11 --in-process-gpu --ipc-connection-timeout=300
+    flags=(--ozone-platform="$platform" --in-process-gpu --ipc-connection-timeout=300
            --use-gl=angle --use-angle=gles-egl --enable-webgl --disable-software-rasterizer
-           --disable-vulkan --disable-features=Vulkan)
+           --disable-vulkan)
+    if [[ $platform == wayland ]]; then
+        # ANGLE needs window-capable EGL and the wl_egl_window's connection.
+        export UML_ANGLE_WAYLAND=1
+        flags+=(--disable-features=Vulkan,WaylandFractionalScaleV1 --ignore-gpu-blocklist --enable-gpu-rasterization)
+    else
+        flags+=(--disable-features=Vulkan)
+    fi
     if [[ $browser == --chromium ]]; then
         (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
         set -- chromium --user-data-dir="$HOME/.config/uml-gpu-chromium" --no-first-run "${flags[@]}" "$@"
@@ -64,9 +79,10 @@ export LIBGL_DRIVERS_PATH=/usr/local/lib/uml-gpu
 export LD_LIBRARY_PATH=/usr/local/lib/uml-gpu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export PATH=/usr/local/lib/uml-gpu/bin:$PATH
 export XLIB_NO_SHM=true
-export DISPLAY=${DISPLAY:-10.0.2.2:0}
+if [[ $platform == x11 ]]; then export DISPLAY=${DISPLAY:-10.0.2.2:0}; fi
 if [[ $1 == --check ]]; then
     EGL_PLATFORM=surfaceless /usr/local/bin/uml-gpu-probe
+    if [[ $platform == wayland ]]; then exit 0; fi
     # Xwayland starts lazily and may still be binding its socket.
     for attempt in {1..10}; do
         if info=$(glxinfo -B); then break; fi

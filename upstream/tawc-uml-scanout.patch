@@ -1,0 +1,50 @@
+--- a/compositor/src/protocol.rs
++++ b/compositor/src/protocol.rs
+@@ -20,6 +20,21 @@
+     }
+ }
+
++pub mod uml_scanout {
++    pub mod server {
++        use wayland_server;
++        use wayland_server::protocol::*;
++        pub mod __interfaces {
++            use wayland_server::backend as wayland_backend;
++            use wayland_server::protocol::__interfaces::*;
++            wayland_scanner::generate_interfaces!("protocols/uml-scanout.xml");
++        }
++        use self::__interfaces::*;
++
++        wayland_scanner::generate_server_code!("protocols/uml-scanout.xml");
++    }
++}
++
+ #[cfg(feature = "gfxstream")]
+ pub mod tawc_gfxstream {
+     pub mod server {
+--- a/compositor/src/compositor.rs
++++ b/compositor/src/compositor.rs
+@@ -299,6 +299,7 @@
+     /// X11 surfaces known to the window-manager side. Once an X11 surface
+     /// gets a backing wl_surface it is mirrored into `desktop` as a Smithay
+     /// `Window`; this list remains for XWM events and parent/selection policy.
++    pub uml_pending: crate::uml_present::Pending,
+     pub x11_surfaces: Vec<X11Surface>,
+     /// X display number Xwayland is listening on. None until the
+     /// XWayland Ready event arrives.
+@@ -407,6 +408,7 @@
+         CursorShapeManagerState::new::<Self>(&dh);
+
+         dh.create_global::<Self, AndroidWlegl, ()>(2, ());
++        dh.create_global::<Self, crate::uml_present::UmlScanoutV1, ()>(1, ());
+         dh.create_global::<Self, ZwpTextInputManagerV3, ()>(1, ());
+         // gfxstream-bridge custom Vulkan WSI. Disabled builds do not
+         // advertise the protocol or link the gfxstream backend.
+@@ -476,6 +478,7 @@
+             xwayland_start_pending: false,
+             xwayland_start_after: None,
+             xwm: None,
++            uml_pending: Default::default(),
+             x11_surfaces: Vec::new(),
+             xdisplay: None,
+             render,

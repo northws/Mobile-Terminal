@@ -1,10 +1,19 @@
 //! Receive Android-owned scanout buffers from the private UML renderer.
 //! Only the local vtest process sends handles. UML itself sends integer IDs.
 use crate::compositor::TawcState;
+use crate::protocol::uml_scanout::server::uml_scanout_v1;
 use smithay::backend::renderer::gles::GlesTexture;
+use smithay::backend::renderer::{
+    gles::GlesRenderer, ExternalBuffer, ExternalBufferData, ExternalBufferImportError, Renderer,
+};
 use smithay::reexports::calloop::{
     channel, generic::Generic, Interest, LoopHandle, Mode, PostAction,
 };
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+};
+use smithay::utils::{Buffer as BufferCoord, Rectangle, Size};
+use smithay::wayland::compositor::SurfaceData;
 use std::io::{Read, Write};
 use std::os::{
     fd::AsRawFd,
@@ -14,7 +23,95 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
+pub use uml_scanout_v1::UmlScanoutV1;
+
+// Only the compositor thread touches the table. Images are imported before
+// acknowledging the renderer, so a failed import can still fall back to SHM.
+#[derive(Default)]
+pub struct Pending(std::collections::HashMap<[u32; 4], (Instant, Scanout)>);
+impl Pending {
+    fn expire(&mut self) {
+        self.0
+            .retain(|_, (t, _)| t.elapsed() < Duration::from_secs(15));
+    }
+}
+struct Scanout {
+    texture: std::sync::Mutex<GlesTexture>,
+    size: Size<i32, BufferCoord>,
+    alpha: bool,
+}
+impl ExternalBuffer for Scanout {
+    fn dimensions(&self) -> Size<i32, BufferCoord> {
+        self.size
+    }
+    fn has_alpha(&self) -> Option<bool> {
+        Some(self.alpha)
+    }
+    fn y_inverted(&self) -> Option<bool> {
+        Some(false)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn import_gles(
+        &self,
+        _: &mut GlesRenderer,
+        _: Option<&SurfaceData>,
+        _: &[Rectangle<i32, BufferCoord>],
+    ) -> Option<Result<GlesTexture, ExternalBufferImportError>> {
+        static IMPORTED: AtomicUsize = AtomicUsize::new(0);
+        let n = IMPORTED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 3 || n % 120 == 0 {
+            log::info!(
+                "UML-WL AHB import {}x{} count={}",
+                self.size.w,
+                self.size.h,
+                n
+            );
+        }
+        Some(Ok(self.texture.lock().unwrap().clone()))
+    }
+}
+impl GlobalDispatch<UmlScanoutV1, ()> for TawcState {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<UmlScanoutV1>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(resource, ());
+    }
+}
+impl Dispatch<UmlScanoutV1, ()> for TawcState {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &UmlScanoutV1,
+        request: uml_scanout_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let uml_scanout_v1::Request::CreateBuffer {
+            id,
+            key0,
+            key1,
+            key2,
+            key3,
+        } = request
+        {
+            state.uml_pending.expire();
+            if let Some((_, image)) = state.uml_pending.0.remove(&[key0, key1, key2, key3]) {
+                init.init(id, ExternalBufferData::new(image));
+            } else {
+                resource.post_error(0u32, "unknown or expired UML scanout");
+            }
+        }
+    }
+}
 
 #[link(name = "GLESv2")]
 extern "C" {
@@ -40,6 +137,7 @@ pub struct Frame {
 }
 struct Request {
     header: [u32; 4],
+    token: Option<[u32; 4]>,
     buffer: Buffer,
     release: mpsc::SyncSender<u8>,
 }
@@ -78,10 +176,21 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
             || w > 4096
             || h > 4096
             || w * h > 8388608
-            || !matches!(depth, 24 | 32)
+            || !matches!(depth, 24 | 32 | 0x574c0000 | 0x574c0001)
         {
             return Ok(());
         }
+        let token = if depth > 32 {
+            let mut key = [xid, 0, 0, 0];
+            for word in &mut key[1..] {
+                let mut bytes = [0; 4];
+                client.read_exact(&mut bytes)?;
+                *word = u32::from_le_bytes(bytes);
+            }
+            Some(key)
+        } else {
+            None
+        };
         let mut raw = std::ptr::null_mut();
         if unsafe { ndk_sys::AHardwareBuffer_recvHandleFromUnixSocket(fd, &mut raw) } != 0
             || raw.is_null()
@@ -98,6 +207,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         if send
             .send(Request {
                 header: words,
+                token,
                 buffer,
                 release,
             })
@@ -114,6 +224,45 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
 
 fn present(state: &mut TawcState, req: &Request) -> bool {
     let [xid, w, h, depth] = req.header;
+    if let Some(key) = req.token {
+        state.uml_pending.expire();
+        if state.uml_pending.0.len() >= 8 || state.uml_pending.0.contains_key(&key) {
+            return false;
+        }
+        let Some(render) = state.render.get() else {
+            return false;
+        };
+        // Background hosts still submit buffers while TAWC has no bound
+        // Android surface. In that case no GlesFrame::finish runs to drain
+        // Smithay's deferred glDeleteTextures queue. Make the context current
+        // and collect released imports before allocating the next texture.
+        if render.renderer.cleanup_texture_cache().is_err() {
+            return false;
+        }
+        let renderer = &render.renderer;
+        let display = renderer.egl_context().display().get_display_handle();
+        let size = (w as i32, h as i32);
+        let Ok(texture) =
+            render
+                .importer
+                .import_ahb(renderer, **display, req.buffer.0, size.0, size.1)
+        else {
+            return false;
+        };
+        // The external GL texture owns a reference to the EGLImage storage.
+        state.uml_pending.0.insert(
+            key,
+            (
+                Instant::now(),
+                Scanout {
+                    texture: std::sync::Mutex::new(texture),
+                    size: size.into(),
+                    alpha: depth & 1 != 0,
+                },
+            ),
+        );
+        return true;
+    }
     let Some(xwin) = state.x11_surfaces.iter().find(|win| win.window_id() == xid) else {
         return false;
     };
@@ -164,6 +313,12 @@ pub fn listen(handle: &LoopHandle<'static, TawcState>) -> Result<(), Box<dyn std
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(path)?;
     listener.set_nonblocking(true)?;
+    use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+    let interval = Duration::from_secs(5);
+    handle.insert_source(Timer::from_duration(interval), move |_, _, state| {
+        state.uml_pending.expire();
+        TimeoutAction::ToDuration(interval)
+    })?;
     let (send, recv) = channel::channel::<Request>();
     handle.insert_source(recv, |ev, _, state| {
         if let channel::Event::Msg(req) = ev {

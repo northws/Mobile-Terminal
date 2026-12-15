@@ -1,5 +1,30 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta7 · 原生 Wayland GPU，2026-12-15
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，SM8850P，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840，PC 模式。无线 ADB 安装独立调试包 `dev.warpterminal.mobile.beta.wgpu`，版本号 24。测试在独立 UID 和新建的 UML 磁盘上进行。标准包只做构建和内容比对。未发布 Release。
+
+### 构建和主机测试
+
+- 在 WSL2 分阶段构建，复用已有 UML 内核、Turnip、依赖缓存和 Debian 基础盘。更新 Android 端的 TAWC、VirGL 和 Waypipe，交叉编译客体 Mesa EGL/GLES、Wayland 1.23.1、Waypipe、Vulkan ICD 和两个窗口程序。按锁定版本重放补丁，核对编译用的源码。`dpkg --audit`、动态链接、16 GiB 文件系统检查、APK 签名 v2、离线资产及原生程序检查通过。未在空缓存环境重建全部上游。
+- `scripts/doctor`、`scripts/test-host` 和两个变体的 Gradle clean 构建通过。18 项 JVM、2 项 Rust、控制台与 PTY、umnetx、Xvfb 的 XCB 回退均通过。QEMU 用户态执行两端 ARM64 Waypipe，覆盖两次连接、分片消息、`wl_shm` 局部更新、无文件描述符的 `uml_scanout_v1` 和缓冲区释放。主机标准 Vulkan 加载器及 Lavapipe 完成 1,024 项计算、离屏三角形、Wayland 三图像 FIFO 的 12 帧和错误输入测试。
+- 标准 APK 902,680,340 字节，SHA-256 为 `98d047d4cc4ff5a646437496b76fc209f16cc1bbb45b3eab1383757955315d5a`。隔离包 902,680,352 字节，SHA-256 为 `3c4fed1d31b8e6a2a154bbce638c713df06d5ae5e5d4636ea294269ac91c66d8`，与设备上的 `base.apk` 一致。两包 68 个原生库及 UML 资产逐项摘要一致。标准包的 `libcompositor.so` 与用 NDK r27c 去除符号后的构建产物逐字节相符。压缩磁盘 835,399,431 字节，SHA-256 为 `1be554698cd374bc4b72b7b6f71f26e0e185cce5ec03508a96c030fdd9c59fb2`。两个升级包的校验值与[离线升级说明](uml-runtime.md#旧盘启用原生-wayland)一致。
+
+### 真机实测
+
+- `UmlSessionTest` 的 `uml/gpu/vulkan/turnip` 组合用临时盘安装并启动，64.469 秒完成，`umlStage=verified`，`OK (1 test)`。修复了原生会话覆盖 `EGL_PLATFORM=surfaceless` 的问题。客体为 `virgl (Adreno (TM) 840) / OpenGL ES 3.2 Mesa 22.3.6`，宿主为 `Qualcomm / Adreno (TM) 840`。离屏三角形由红变绿，背景保持蓝色。Android Vulkan 1.4.295 交付 256 个计算结果，客体 Vulkan 1.0 的系统驱动与 Turnip 各通过 1,024 个 SPIR-V 结果。还核对文件交换、只读重挂载和退出码。
+- 在同包的另一块新盘上启动原生 Wayland。`uml-egl-window` 显示上红下蓝和移动绿块，480×320 渲染器计数 `AHB=240 fallback=0`，合成器记录导入 360 次。对照 `uml-gpu-bench` 的两次 120 帧提交，渲染器均为 `virgl (Adreno (TM) 840)`。客体回传模式的 `vec0` 接收 76,031,376 字节、发送 3,233,983 字节，AHB 模式接收 60,608 字节、发送 207,617 字节。双向总计 79,265,359 降到 268,225 字节，下降约 99.66%。`vec0` 包含所有客体网络活动，这个比例不代表帧率或延迟。
+- 在控制台分别执行 `uml-wayland uml-gpu --vulkan uml-vk-window 90` 和 `uml-wayland uml-gpu --turnip uml-vk-window 90`。两次分别报告 `Adreno (TM) 840` 和 `Turnip Adreno (TM) 840`，均完成 `Wayland Vulkan FIFO images=3 frames=90`。Turnip 窗口显示期间采样 `surfaces_shm=1 xwayland_running=false x11_surfaces=0`。两种后端另各通过 1,024 个计算结果检查。
+- `Chromium GPU` 和 `Electron GPU` 都显示 `ANGLE (Mesa/X.org, virgl (Adreno (TM) 840), OpenGL ES 3.2)`。WebGL 1 和 2 的两帧 RGBA 均为 `[0,0,255,255]` 和 `[0,255,0,255]`。Chrome 156.0.8078.149 的 `chrome://gpu` 显示 Compositing、Rasterization 和 WebGL 硬件加速，浏览器 Vulkan 关闭，视频编解码为软件。Electron 45.7.0 报告 `GPU compositing enabled` 和 `rasterization enabled_force`。双窗口时 TAWC 采样 `clients=6 toplevels=2 surfaces_shm=0 frames=1723 xwayland_running=false x11_surfaces=0`。
+- 保持 Chromium 运行，从程序坞连续三次打开、关闭内置 Electron GPU 示例。每次返回控制台后 Waypipe 都只剩监听器及 Chromium 的三个连接。切回 Chromium 后仍能看到 WebGL 页面并访问 `chrome://gpu`。关闭 Chromium 后只剩渲染器和 Waypipe 的监听器。
+- 新盘首次检查时 Docker 未启动，Debian HTTPS 正常。启动 containerd 和 dockerd 后，设备直连 Docker Hub 超时。通过 `docker.m.daocloud.io` 按固定摘要 `sha256:5099b89d7666cc2186cad769ddc262ddc7c335b33f5fe79f9ffe50a01282b23e` 拉取，核对镜像 ID `sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688` 后在测试盘标为 `hello-world:latest`。`docker run --rm --pull=never hello-world` 输出 `Hello from Docker!`。没有修改 APK 的镜像源、系统代理或网络配置。正常关机后重新启动同一块磁盘，确认 Docker 未自启，按需启动并再次以 `--pull=never` 成功运行。第二次正常关机后，本包 UID 下的 UML、umnetx、VirGL 和 Waypipe 进程及对应套接字均已回收。
+
+### 稳定性和范围
+
+- 初期开发包曾被 Android 的 `iAwareK[pssRepair]` 终止。另一轮保留 Chromium 三个多小时后记录到 ANR 和 SIGKILL，退出记录显示 RSS 6.7 GB。合成器没有绑定 Android Surface 时，Smithay 的帧结束清理可能长期不运行。已改为每次导入 AHB 前清理待删除纹理，也调整了客体 EGL 的代理和事件队列销毁顺序。修复后的双窗口测试中，Chromium 在 2778×1950 下记录 `AHB=3360 fallback=0`，Android 主进程 RSS 采样约 260 至 301 MiB，未重做三小时压力测试，不能据此排除长期增长。
+- 进程内 GPU 模式偶尔在退出时卡住。真机观察到主线程等待 `wayland-fd`，Electron 的 `quit` 已触发。调试时只结束本轮无保存内容的挂起示例。仅内置 Electron WebGL 示例在正常关闭窗口、触发 `quit` 后用 Node 内部接口 `process.reallyExit` 绕过最后的原生线程收尾。带事件记录的测试版连续五次回到控制台，每次只剩 Chromium 的三个 Waypipe 连接和监听器。第三方 Electron 应用及 Chromium 沿用各自的退出流程，个别轮次关窗后到 UML 关机前仍有 Chromium 进程。
+- VirGL 只在符合条件的完整帧上省去 CPU 像素回读，仍有资源分配、`glFinish` 和 GPU 合成。Vulkan WSI 仍通过暂存区回读到 `wl_shm`，只验证单队列、独占、BGRA8、FIFO。测试中 `socat` 在部分程序完成退出时报告 `Broken pipe`，未中断帧数和结果校验。本轮未覆盖 Android 模拟器、16 KiB 页、其他 GPU、通用 Vulkan 一致性或第三方 Electron 应用。
+
 ## 0.3.0-beta6 · UML 原生 Wayland，2026-12-15
 
 荣耀 MagicPad3 Pro 13.3，YLP-W00，SM8850P，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840，PC 模式。无线 ADB 安装独立调试包 `dev.warpterminal.mobile.beta.wayqa`，显示为 Mobile Terminal (Wayland)，版本号 23。设备已有其他包运行 UML 和 Xwayland，本轮使用独立 UID、磁盘、控制目录和窗口。标准包只做构建与内容比对。未发布 Release。

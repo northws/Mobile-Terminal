@@ -22,14 +22,13 @@ static int uml_frame_socket(void)
    return fd;
 }
 
-static bool uml_send_frame(AHardwareBuffer *buffer, uint32_t xid, uint32_t w, uint32_t h, uint32_t depth)
+static bool uml_send_buffer(AHardwareBuffer *buffer, const uint32_t *header, size_t size)
 {
    static int fd = -1;
    if (fd < 0) fd = uml_frame_socket();
    if (fd < 0) return false;
-   const uint32_t header[] = {xid,w,h,depth};
    uint8_t accepted;
-   if (send(fd, header, sizeof(header), MSG_NOSIGNAL) == sizeof(header) &&
+   if (send(fd, header, size, MSG_NOSIGNAL) == (ssize_t)size &&
        !AHardwareBuffer_sendHandleToUnixSocket(buffer, fd) &&
        recv(fd, &accepted, 1, 0) == 1)
       return accepted == 1;

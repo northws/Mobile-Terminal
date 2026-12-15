@@ -11,6 +11,8 @@
 7. 从两个 GPU 入口分别验收 Chromium 和 Electron 的动态 WebGL 1/2 着色器、像素值和上下文存活，检查合成状态。检查 AHB 与 XCB 帧计数，区分整帧传输、显式读回和窗口缩放回退。
 8. `--uml --turnip` 分别验收系统 Vulkan 固定计算、客体 ICD 系统驱动和 Turnip 的 SPIR-V 提交。核对 Qualcomm 厂商、后端名称和计算结果，分别检查离屏三角形中心与背景像素。窗口交换链、并发同步和通用应用兼容性单独验收。
 9. 新装 UML 用原生 Wayland 打开 Mousepad、Chromium 和 Electron。验证输入、关闭确认、页面交互、双窗口重绑及关机回收。核对 TAWC `xwayland_running=false`、`x11_surfaces=0` 和本包没有 X11 套接字、Xwayland 进程。检查旧盘默认兼容、手动升级以及两种模式间的切换。单独记录 `wl_shm` 同步和 GPU 呈现的结果。
+10. 原生 Wayland 用同尺寸 EGL 动画分别提交 120 帧，对照 `guest` 和 `wayland` 的 `vec0` 流量。交叉检查 VirGL AHB、TAWC 导入计数、色块方向和运动。用 Chromium 与 Electron 同时运行 WebGL 1/2，检查 ANGLE 渲染器、双帧像素、合成与光栅化，反复切换和关闭窗口，监测后台内存和句柄。
+11. 通过标准 Vulkan 加载器创建 `wl_surface` 对应的交换链，用系统 Vulkan 和 Turnip 分别验证三图像 FIFO、acquire fence、二进制信号量和连续 90 帧呈现。记录 `wl_shm` 回读和队列限制，单列后续 AHB 互操作验证。
 
 ## 图形标签扩展
 

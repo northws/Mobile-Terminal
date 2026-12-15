@@ -302,7 +302,8 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                             }
                         }, builtins = if (tawcBackend) listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command)
                             else if (service.uml.nativeWayland) listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad,
-                                Builtin.Chromium, Builtin.Electron, Builtin.Gles)
+                                Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles,
+                                Builtin.ChromiumGpu, Builtin.ElectronGpu)
                             else listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad, Builtin.Xeyes,
                                 Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles,
                                 Builtin.ChromiumGpu, Builtin.ElectronGpu),

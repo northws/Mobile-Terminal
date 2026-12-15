@@ -115,6 +115,10 @@ class Generator:
         for p in types[t].findall('member'):
             if name(p) == 'sType' and self.host and p.get('values'):
                 body.append(f'if (v->sType != {p.get("values")}) fail();')
+            # No host swapchain exists. Keep the private images in GENERAL
+            # whenever the guest names the WSI-only presentation layout.
+            if not self.host and typename(p) == 'VkImageLayout':
+                body.append(f'if (v->{name(p)} == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) v->{name(p)} = VK_IMAGE_LAYOUT_GENERAL;')
             if t == 'VkApplicationInfo' and name(p) == 'apiVersion':
                 body.append('v->apiVersion = VK_API_VERSION_1_0;')
             if t == 'VkShaderModuleCreateInfo' and name(p) == 'codeSize':
@@ -195,6 +199,8 @@ class Generator:
         else:
             error = 'VK_ERROR_DEVICE_LOST' if result else ''
             body = [f'static {ret} wrap_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
+            if cmd == 'vkCreateDevice':
+                body.append('uint32_t family = pCreateInfo->pQueueCreateInfos[0].queueFamilyIndex;')
             if cmd in ('vkQueueSubmit','vkQueueBindSparse','vkFlushMappedMemoryRanges'):
                 body.append('sync_mappings(true);')
             if cmd == 'vkFreeMemory':
@@ -203,6 +209,8 @@ class Generator:
             if result:
                 body.append('VkResult result; output(&result,sizeof(result));')
             body.extend(out)
+            if cmd == 'vkCreateDevice':
+                body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family);')
             if cmd in ('vkWaitForFences','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus','vkInvalidateMappedMemoryRanges'):
                 body.append('if (result == VK_SUCCESS) sync_mappings(false);')
             body += ['end_call();', 'return result;' if result else '', '}']
@@ -221,9 +229,15 @@ for host in (True, False):
     if host:
         calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
+        calls += '\n#include "wsi.h"\n'
         calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
         for cmd in api:
             calls += f'    ENTRY({cmd});\n'
+        for cmd in ('CreateWaylandSurface', 'DestroySurface', 'GetPhysicalDeviceWaylandPresentationSupport',
+                    'GetPhysicalDeviceSurfaceSupport', 'GetPhysicalDeviceSurfaceCapabilities',
+                    'GetPhysicalDeviceSurfaceFormats', 'GetPhysicalDeviceSurfacePresentModes',
+                    'CreateSwapchain', 'DestroySwapchain', 'GetSwapchainImages', 'AcquireNextImage', 'QueuePresent'):
+            calls += f'    ENTRY(vk{cmd}KHR);\n'
         calls += '    return NULL;\n}\n'
     (out / ('server.inc' if host else 'client.inc')).write_text(structs + calls + "\n")
 (out / 'objects.inc').write_text('enum { ' + ', '.join('T_' + t for t in handles) + ' };\n')

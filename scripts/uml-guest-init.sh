@@ -109,13 +109,17 @@ watch_requests() {
                 mousepad) desktop_app "${bridge[@]}" mousepad & ;;
                 chromium) desktop_app "${bridge[@]}" chromium "${flags[@]}" --no-first-run about:blank & ;;
                 electron) desktop_app "${bridge[@]}" /opt/electron/electron "${flags[@]}" /opt/electron/demo.js & ;;
-                chromium-gpu|electron-gpu) desktop_app uml-gpu "--${action%-gpu}" & ;;
+                chromium-gpu|electron-gpu) desktop_app "${bridge[@]}" uml-gpu "--${action%-gpu}" & ;;
                 gles) gles_demo & ;;
                 virgl)
                     (
                         if timeout 60 uml-gpu --check; then
                             echo 'VirGL ready. Run uml-gpu --chromium, uml-gpu --electron or uml-gpu PROGRAM.'
-                            desktop_app uml-gpu glxgears -geometry 320x320
+                            if [[ $ozone == wayland ]]; then
+                                desktop_app uml-wayland uml-gpu uml-egl-window
+                            else
+                                desktop_app uml-gpu glxgears -geometry 320x320
+                            fi
                         else
                             echo 'VirGL check failed. Use uml-gpu --check for diagnostics.' >&2
                         fi
@@ -135,6 +139,10 @@ if [[ -f $control/native-wayland ]]; then
     bridge=(uml-wayland)
     ozone=wayland
     if [[ -x /usr/local/bin/uml-waypipe && -x /usr/local/bin/uml-wayland ]]; then
+        if [[ -x /usr/local/bin/uml-egl-window && -x /usr/local/bin/uml-vk-window &&
+              -f /usr/local/lib/uml-gpu/libwayland-client.so.0 ]]; then
+            touch "$control/wayland-gpu-v7"
+        fi
         touch "$control/wayland-v6"
     fi
 fi

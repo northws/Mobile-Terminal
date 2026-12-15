@@ -287,7 +287,7 @@ class TerminalService : Service() {
         if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready) return
         val window = action != UmlAction.DOCKER && action != UmlAction.GLES
         val native = uml.nativeWayland && window
-        if (native && action !in listOf(UmlAction.MOUSEPAD, UmlAction.CHROMIUM, UmlAction.ELECTRON)) {
+        if (native && action == UmlAction.XEYES) {
             umlNotice = "该程序需要关机后切换到 X11 兼容模式。"
             return
         }
@@ -310,6 +310,11 @@ class TerminalService : Service() {
                 }
                 if (native) uml.startWayland()
                 if (action == UmlAction.VIRGL || gpuBrowser) {
+                    if (native && !uml.hasWaylandGpu()) {
+                        uml.offerWaylandGpu()
+                        umlNotice = "请按构建说明离线更新 Wayland 和 GPU 工具，关机后重试。"
+                        return@launch
+                    }
                     uml.startVirgl()
                     for (attempt in 1..200) {
                         if (uml.hasVirglTools()) break

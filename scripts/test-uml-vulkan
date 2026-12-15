@@ -6,7 +6,7 @@ mesa="$cache/virgl/mesa_$UML_MESA_VERSION.orig.tar.gz"
 compiler="${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}/shader-tools/linux-x86_64/glslc"
 if [[ ! -x $compiler ]]; then compiler=$(command -v glslc || true); fi
 lavapipe=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit 2>/dev/null || true)
-if [[ ! -f $mesa || ! -x $compiler || ! -f $lavapipe ]] || ! pkg-config --exists vulkan; then
+if [[ ! -f $mesa || ! -x $compiler || ! -f $lavapipe ]] || ! pkg-config --exists vulkan wayland-client; then
     echo 'Skipping guest Vulkan test. Requires cached Mesa source, glslc, libvulkan-dev and Lavapipe.'
     exit 0
 fi
@@ -22,7 +22,7 @@ for stage in vert frag; do
     "$compiler" --target-env=vulkan1.0 -O -mfmt=c "$source_dir/triangle.$stage" -o "$stage.inc"
 done
 cc=(cc -I. -g -Wall -Wextra -Werror)
-"${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -fPIC -shared "$source_dir/client.c" -pthread -o libvulkan_uml.so
+"${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -fPIC -shared "$source_dir/client.c" -I"$source_dir" -lwayland-client -pthread -o libvulkan_uml.so
 "${cc[@]}" "$source_dir/server.c" "$source_dir/test-server.c" -lvulkan -ldl -o server
 "${cc[@]}" "$source_dir/dispatch.c" -lvulkan -o dispatch
 "${cc[@]}" "$source_dir/triangle.c" -lvulkan -o triangle
@@ -40,6 +40,16 @@ for test in dispatch triangle; do
     VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 15 "./$test"
     wait "$worker"
 done
+# Opt in only when a native display is available. Never open a desktop window during headless builds.
+if [[ ${WARP_TEST_WAYLAND_WSI:-0} == 1 ]]; then
+    xdg=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+    wayland-scanner client-header "$xdg" xdg-shell.h
+    wayland-scanner private-code "$xdg" xdg-shell.c
+    "${cc[@]}" "$source_dir/window.c" xdg-shell.c -lwayland-client -lvulkan -o window
+    start
+    env -u DISPLAY VK_DRIVER_FILES="$work/uml.json" VK_ICD_FILENAMES="$work/uml.json" timeout 15 ./window 12
+    wait "$worker"
+fi
 for case in oversized bad_id truncated; do
     start
     python3 - "$case" <<'PY'

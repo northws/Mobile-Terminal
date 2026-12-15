@@ -19,6 +19,8 @@ cd "$work"
 mkdir src guest-tools
 tar xf "$cache/$archive" -C src --strip-components=1
 patch --batch --fuzz=0 -d src -p1 <"$root/upstream/waypipe-android.patch"
+patch --batch --fuzz=0 -d src -p1 <"$root/upstream/waypipe-uml-scanout.patch"
+cp "$root/scripts/uml-scanout.xml" src/protocols/
 for target in android linux; do
     if [[ $target == android ]]; then
         compiler="$bin/aarch64-linux-android$UML_NDK_API-clang"

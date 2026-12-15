@@ -1,3 +1,7 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#define VK_USE_PLATFORM_WAYLAND_KHR
 /* Private guest ICD. The Vulkan loader writes a dispatch pointer into each
  * dispatchable wrapper. Neither that pointer nor Android handles go on wire. */
 #include "wire.h"
@@ -173,14 +177,28 @@ static void wrap_vkUnmapMemory(VkDevice device, VkDeviceMemory memory) {
     drop_map(memory);
     end_call();
 }
+static VkResult enumerate(uint32_t *n, void *out, const void *items, uint32_t count, size_t size) {
+    if (!out) { *n = count; return VK_SUCCESS; }
+    if (*n > count) *n = count;
+    memcpy(out, items, *n * size);
+    return *n < count ? VK_INCOMPLETE : VK_SUCCESS;
+}
 static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *n, VkExtensionProperties *p) {
-    (void)p;
-    *n = 0;
-    return layer ? VK_ERROR_LAYER_NOT_PRESENT : VK_SUCCESS;
+    const VkExtensionProperties props[] = {
+        {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_SURFACE_SPEC_VERSION},
+        {VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_SPEC_VERSION},
+    };
+    return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, 2, sizeof(*p));
 }
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
-    (void)gpu;
-    return wrap_vkEnumerateInstanceExtensionProperties(layer, n, p);
+    const VkExtensionProperties prop = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION};
+    return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, &prop, 1, sizeof(*p));
+}
+// Each device has its own dispatch wrapper, never reused in this connection.
+struct wsi_device { VkPhysicalDevice gpu; uint32_t family; };
+static struct wsi_device devices[MAX_OBJECTS];
+static void wsi_register(VkDevice device, VkPhysicalDevice gpu, uint32_t family) {
+    devices[(VK_LOADER_DATA *)device - handles] = (struct wsi_device){gpu, family};
 }
 static VkResult wrap_vkEnumerateInstanceLayerProperties(uint32_t *n, VkLayerProperties *p) {
     (void)p;

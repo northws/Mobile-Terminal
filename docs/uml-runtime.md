@@ -48,18 +48,33 @@ docker run --rm hello-world
 
 ### 原生 Wayland
 
-Beta6 新装磁盘默认使用此模式。已有磁盘默认保留 X11。正常关机后在「设置 → 硬件加速」切换，重新启动 UML 后生效。TAWC 的 Smithay 合成器运行在 Android 进程内，负责输入、应用标签、窗口关闭和 Android Surface 绑定。原生模式下，应用关闭 TAWC 的 X11 激活监听及 Xwayland，umnetx 不接收 X11 路径。单独启动控制台或 Docker 不会启动 Waypipe。
+从 Beta6 起新装磁盘默认使用此模式。已有磁盘保留原选择，未声明支持 Wayland 的旧盘默认使用 X11。正常关机后在「设置 → 硬件加速」切换，重新启动 UML 后生效。TAWC 的 Smithay 合成器运行在 Android 进程内，负责输入、应用标签、窗口关闭和 Android Surface 绑定。原生模式下，应用关闭 TAWC 的 X11 激活监听及 Xwayland，umnetx 不接收 X11 路径。单独启动控制台或 Docker 不会启动 Waypipe。
 
 1. Android 在开机前清理过期标志并按显示设置创建 `native-wayland`。客体 PID 1 检查两个可执行文件，发布 `wayland-v6`，清除 `DISPLAY`。点击 Mousepad、Chromium 或 Electron 后，Android 检查能力标志，启动 `libwaypipe.so client`。它在私有目录监听 `cache/um/way.sock`，连接 `share/wayland-0`。Waypipe 是协议代理，实际窗口由 TAWC 合成。
-2. UML 以 `desktop` 用户启动独立的 D-Bus 会话和 `uml-wayland`。每次启动通过 `socat` 在 `/run/desktop` 下建立私有套接字，经客体 `10.0.2.2:4051` 转发到宿主。Android 不对外监听 TCP 4051。Waypipe server 为该应用分配 `WAYLAND_DISPLAY`，每个应用可建立多个连接。GTK 使用 `GDK_BACKEND=wayland`，Chromium 与 Electron 强制 `--ozone-platform=wayland --disable-gpu`，保留沙箱。原生模式采用独立 GPU 进程，避免 Chromium 与 Electron 并用时 Electron 遇到的关闭卡顿。
-3. 两个内核不能互传 Unix 文件描述符。Waypipe 在接收端重建独立文件，传递本地 `SCM_RIGHTS`，同步 `wl_shm` 的修改区域，转发释放、输入与窗口协议事件。当前关闭 DMA-BUF、视频和压缩。像素仍需跨内核传输，大面积动画可能较慢。VirGL 的 X11 窗口标识、AHardwareBuffer 直显、WebGL 硬件加速和 Vulkan 交换链均未接入这条路径。
+2. UML 以 `desktop` 用户启动独立的 D-Bus 会话和 `uml-wayland`。每次启动通过 `socat` 在 `/run/desktop` 下建立私有套接字，经客体 `10.0.2.2:4051` 转发到宿主。Android 不对外监听 TCP 4051。Waypipe server 为该应用分配 `WAYLAND_DISPLAY`，每个应用可建立多个连接。GTK 使用 `GDK_BACKEND=wayland`，普通 Chromium 与 Electron 入口使用 `--ozone-platform=wayland --disable-gpu`，保留沙箱。这些普通入口采用独立 GPU 进程，避免 Chromium 与 Electron 并用时 Electron 遇到的关闭卡顿。
+3. 两个内核不能互传 Unix 文件描述符。Waypipe 在接收端重建独立文件，传递本地 `SCM_RIGHTS`，同步 `wl_shm` 的修改区域，转发释放、输入与窗口协议事件。当前关闭 DMA-BUF、视频和压缩。普通软件窗口和 Vulkan WSI 仍需传输像素。VirGL 完整帧可通过下述 `uml_scanout_v1` 协议单独呈现。
 4. 每次开机先从程序坞打开一个原生图形程序，然后可在控制台执行 `uml-wayland mousepad` 等命令。它会切到 `desktop` 用户，程序须支持 Wayland。关闭窗口后对应中继退出，当前 UML 会话保留 Waypipe 监听器，正常关机后 Android 清理进程与套接字。代理与合成器处理客体传入的协议和数据，请只运行可信程序。
 
 调试包可在打开图形窗口时用 `adb logcat -s UmlWayland:I` 查看 TAWC 计数。多包共存时用当前包的 PID 过滤。检查 `xwayland_running=false`、`x11_surfaces=0`，同时核对窗口内容和交互。浏览器提交空表面或释放缓冲区后，单次 `surfaces_shm` 计数可能为零。
 
+### 原生 Wayland 的 VirGL 呈现
+
+Beta7 的启动脚本检查窗口示例和私有 Wayland 客户端，发布 `wayland-gpu-v7`。「VirGL 加速」先做离屏 Adreno 检测，再启动 480×320 的 EGL/GLES 窗口。检查上红下蓝、绿色标记横向移动。打开 GPU 入口后，可在控制台运行以下命令。
+
+```sh
+uml-wayland uml-gpu uml-egl-window 120
+uml-wayland env UML_GPU_PRESENT=guest uml-gpu uml-egl-window 120
+uml-gpu-bench
+```
+
+1. 客体 Mesa 通过 vtest 回显 `0x554d4c32` 协商完整帧直显。EGL 从 `wl_egl_window` 取得实际表面。Mesa 为一次提交生成 128 位随机标识，随 VirGL 资源号及尺寸交付宿主。Android 渲染子进程校验资源和格式，完成 GPU 写入后用 `glFinish` 同步，通过同 UID 的 Unix 套接字交付 `AHardwareBuffer`。
+2. TAWC 预先将 AHB 导入为 EGLImage 和外部 GLES 纹理，登记成功后应答。待领取表最多存放 8 张图，15 秒后过期。Waypipe 只需转发 `uml_scanout_v1.create_buffer` 和一次性标识。TAWC 将它兑换为 Smithay `ExternalBuffer` 支持的 `wl_buffer`。客户端通过常规的 `wl_surface.attach` 和 `commit` 决定显示在哪个窗口，无需 XID 或按大小猜测窗口。
+3. 客体为下一帧更换渲染目标，已交出的图像保持不变。窗口按 `wl_buffer.release` 回收缓冲区。后台标签没有 Android Surface 时，合成器仍在每次导入前清理 Smithay 的延迟纹理删除队列。直显省去整帧 CPU 读回，仍有每帧资源分配、同步和最终 GPU 合成，不保证 SurfaceFlinger 直接扫描输出。
+4. 关闭直显、协商失败、局部更新或导入失败时保留 `wl_shm` 路径。应用主动调用 `glReadPixels` 仍返回像素。`adb logcat -s UmlDisplay:I UmlWayland:I tawc-native:I` 可查看渲染器的 AHB 与回退计数、合成器的 `UML-WL AHB import` 和 X11 状态。两端计数的时点不同，须结合窗口内容判断。`uml-gpu-bench` 对两个模式各提交 120 帧，`vec0` 包含整个客体的其他网络流量。
+
 ### 旧盘启用原生 Wayland
 
-先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击 Mousepad。约 20 秒后，如未发现新启动脚本，应用会在私有控制目录放置 `wayland-guest.tar`，并提示升级。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。Beta1 至 Beta3 如缺少 `socat`，先按[旧磁盘安装](#旧磁盘安装)补齐工具。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时从对应 APK 的 `assets/generated/uml/wayland-guest.tar` 读取 SHA-256。
+先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或 Beta7 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
 在 UML 控制台执行以下命令。它为当前 PID 1 脚本保留硬链接，以新文件原子替换启动路径，下一次开机才使用新脚本。已有备份时会停止。
 
@@ -67,24 +82,29 @@ Beta6 新装磁盘默认使用此模式。已有磁盘默认保留 X11。正常�
 (
     set -eu
     id desktop
-    command -v socat
     dir=$(mktemp -d /tmp/wayland.XXXXXXXX)
     cd "$dir"
-    cp /mnt/mobile-terminal-control/wayland-guest.tar .
-    echo 'add4ad20b61249d445dcef37470d4937d639911a7ac819469c48f0157fc54479  wayland-guest.tar' | sha256sum -c -
+    cp /mnt/mobile-terminal-control/{wayland,virgl}-guest.tar .
+    echo '72df775f3c86f41146a7158fa4c24e906d9afd722a965958a5e7d36f6de6d62b  virgl-guest.tar' | sha256sum -c -
+    echo '5881dae8ffd6bcbe85a64f1c094ba821f86886d951ad2416d75088b21be12b2e  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
+    test ! -e /umarm-init.before-wayland-v7
+    mkdir gpu
+    tar xf virgl-guest.tar -C gpu
+    bash gpu/install.sh
+    command -v socat
     install -m 755 uml-waypipe uml-wayland /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland
+    ln /umarm-init /umarm-init.before-wayland-v7
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
 )
 ```
 
-确认成功后输入 `exit`，等待正常关机，再从程序坞打开 Mousepad。若要使用旧的显示路径，可直接在关机后选择「X11 兼容」。
+确认成功后输入 `exit`，等待正常关机，再从程序坞打开「VirGL 加速」。若要使用旧的显示路径，可直接在关机后选择「X11 兼容」。
 
 ### X11 兼容模式
 
@@ -94,7 +114,7 @@ Beta6 新装磁盘默认使用此模式。已有磁盘默认保留 X11。正常�
 
 ## VirGL 客体图形加速（实验性）
 
-在 X11 兼容模式的程序坞点击「VirGL 加速」，Android 为本次 UML 会话启动 Xwayland 和独立的 `libvirgl.so`。新装磁盘会运行检测，通过后以 `desktop` 身份打开 `glxgears`。在「设置 → 硬件加速」可以查看宿主驱动。关机后需要再次点击。只有明确使用 `uml-gpu` 的进程和它的子进程选择 VirGL，普通启动的图形应用保持原配置。
+原生模式的 EGL 命令见[原生 Wayland 的 VirGL 呈现](#原生-wayland-的-virgl-呈现)。在 X11 兼容模式的程序坞点击「VirGL 加速」，Android 为本次 UML 会话启动 Xwayland 和独立的 `libvirgl.so`。新装磁盘会运行检测，通过后以 `desktop` 身份打开 `glxgears`。在「设置 → 硬件加速」可以查看宿主驱动。关机后需要再次点击。只有明确使用 `uml-gpu` 的进程和它的子进程选择 VirGL，普通启动的图形应用保持原配置。
 
 ```sh
 uml-gpu --check
@@ -108,7 +128,7 @@ uml-gpu es2gears_x11
 
 ### Chromium 和 Electron
 
-Beta4 及以后新磁盘上的「Chromium GPU」和「Electron GPU」会按需启动 VirGL 并加载本地 `webgl.html`，无需先运行齿轮。普通入口保留软件合成。已启用 VirGL 时也可在终端运行以下命令。无参数时打开同一测试页，最后两条展示如何打开指定网址或已有应用。
+X11 模式从 Beta4 起、原生 Wayland 从 Beta7 起，「Chromium GPU」和「Electron GPU」会按需启动 VirGL 并加载本地 `webgl.html`，无需先运行齿轮。普通入口保留软件合成。已启用 VirGL 时也可在终端运行以下命令。无参数时打开同一测试页，最后两条展示如何打开指定网址或已有应用。
 
 ```sh
 uml-gpu --chromium
@@ -117,21 +137,23 @@ uml-gpu --chromium https://example.com/
 uml-gpu --electron /home/desktop/my-app
 ```
 
-浏览器通过 `desktop` 用户、X11 和 D-Bus 会话运行，保留渲染进程沙箱。Chromium 使用独立配置目录 `~desktop/.config/uml-gpu-chromium`，避免任务被已经运行的软件合成进程接手。`--use-gl=angle --use-angle=gles-egl` 让 ANGLE 选择专用的 EGL/GLES 实现。启动器禁用 Vulkan 和软件光栅后备，未修改系统 Mesa。`--in-process-gpu` 将 GPU 服务放入浏览器进程。仅在可信客体中使用实验路径。
+浏览器通过 `desktop` 用户及独立 D-Bus 会话运行，保留渲染进程沙箱。Wayland 下使用 `--ozone-platform=wayland`，清除 `DISPLAY`。私有 Mesa 仅在 `UML_ANGLE_WAYLAND=1` 下兼容 ANGLE 的 GBM 平台选择，避免选到仅支持 pbuffer 的设备。查询配置与创建窗口可使用不同连接，`wl_proxy_get_display` 取得实际窗口连接，独立事件队列处理缓冲区释放，Ozone 负责调度。Chromium 使用独立配置目录 `~desktop/.config/uml-gpu-chromium`，避免任务被已经运行的软件合成进程接手。`--use-gl=angle --use-angle=gles-egl` 让 ANGLE 选择专用的 EGL/GLES 实现。启动器禁用 Vulkan 和软件光栅后备，未修改系统 Mesa。`--in-process-gpu` 将 GPU 服务放入浏览器进程。仅在可信客体中使用实验路径。
+
+原生 Wayland 下，Electron 45 的进程内 GPU 模式偶尔在窗口已关闭和 `quit` 事件后仍等待 `wayland-fd`。仅内置的无状态 WebGL 示例会先隐藏窗口、完成关闭，在正常 `quit` 且退出码为零时调用 Node 的内部接口 `process.reallyExit`，跳过最后的原生线程回收。此兼容处理依赖当前 Electron 版本。自定义 Electron 应用和 Chromium 保留默认退出流程，仍可能遇到该问题。保存重要内容时建议使用普通入口。
 
 测试页分别创建 WebGL 1 和 2 上下文，要求渲染器包含 Adreno，并对两帧的右半幅像素作蓝、绿读回校验。确认页面显示 `WebGL OK` 后仍交替变色。Electron 还显示 `app.getGPUFeatureStatus()` 中的合成和光栅化状态。浏览器自报的其他能力没有逐项测试。应用自带的 ANGLE 版本和启动参数可能影响结果。
 
-### 跨内核调用路径
+### 跨内核调用路径与 X11 兼容呈现
 
 1. `uml-gpu` 用 `LIBGL_ALWAYS_SOFTWARE=1` 选择 Mesa 的 swrast 装载路径，再用 `GALLIUM_DRIVER=virpipe` 选择远程 Gallium 驱动。单看第一个变量不能确定实际渲染设备。Mesa 22.3.6 将 GPU 命令写入客体的 `/tmp/.virgl_test`。套接字由 `desktop` 持有，权限 0600。
-2. 客体 `socat` 将字节流送到 `10.0.2.2:4050`，umnetx 只在这个虚拟地址和端口上路由到应用私有 `gpu.sock`。Android 不监听 TCP 4050。只有用户启用后才有渲染器接收连接。UML 与 Android 无法互传 `SCM_RIGHTS` 文件描述符，因此基础协议使用 vtest 0。专用前端请求 `0x554d4c31`，只有宿主原样回显才启用本地呈现扩展。
+2. 客体 `socat` 将字节流送到 `10.0.2.2:4050`，umnetx 只在这个虚拟地址和端口上路由到应用私有 `gpu.sock`。Android 不监听 TCP 4050。只有用户启用后才有渲染器接收连接。UML 与 Android 无法互传 `SCM_RIGHTS` 文件描述符，因此基础协议使用 vtest 0。X11 前端请求 `0x554d4c31`，只有宿主原样回显才启用本地呈现扩展。
 3. 宿主 virglrenderer 通过 libepoxy 调用 Android 系统 EGL 和 GLES。它把客体的 Gallium 状态、资源和着色器翻译成宿主 GL 调用。每次客户端连接有独立的渲染子进程。结束会话会关闭监听器，子进程随父进程退出。
 4. 对符合条件的完整 BGRA/BGRX 帧，Mesa 将资源号、X11 drawable、宽、高发给宿主。宿主从当前连接的资源表查找并核对格式、尺寸和窗口深度。每边最多 4096 像素，总计最多 8388608 像素。对于单层、无多重采样、无 mipmap 的 BGRA/BGRX UNORM 显示纹理，VirGL 通过 EGLImage 直接绑定 RGBA8 `AHardwareBuffer`。客户端无需在两个内核间传递 GPU 描述符。
 5. Android 渲染子进程通过同 UID 私有 `cache/uml-display.sock` 将硬件缓冲区交给 TAWC。合成器校验尺寸、格式、活动窗口 XID 和唯一匹配的表面，在 GL 线程直接采样这块缓冲区。生产者与消费者分别 `glFinish`，收到合成确认后生产者才重用缓冲区。该路径没有整帧 CPU 像素回读或 XCB 上传，仍有同步等待和 GPU 合成。这里的零拷贝指 VirGL 颜色附件到合成器纹理的共享，不代表 SurfaceFlinger 直接扫描输出。
 6. 不能分配、导入或直接显示时，宿主回读到可复用的缓冲区并通过 XCB 分块送往私有 Xwayland。关闭「AHardwareBuffer 直显」可强制用此路径。设置页显示最近一次上报的单个渲染子进程计数。`AHB` 是已确认直显次数，`XCB` 是尝试宿主读回次数，首次及每 240 帧更新。计数不包括客体回退和应用显式读取。
 7. 未协商、局部更新、尺寸暂时不符或宿主拒绝请求时，Mesa 仍走客体回读和 XPutImage。窗口刚建立时的 `fallback ... status=5` 可能来自首次缩放。显式 `glReadPixels` 保持原行为。`UML_GPU_STATS=1 uml-gpu glxgears` 在状态或尺寸变化时打印诊断，`host ... status=0` 表示宿主呈现成功。用 `UML_GPU_PRESENT=guest uml-gpu glxgears` 强制走旧路径。
 
-在独占的测试会话中运行 `uml-gpu-bench`，不要手工关闭测试窗口。它对 GLX、GLES 分别按 guest、host 顺序运行 17 秒，输出两个方向的 `vec0` 字节增量。该计数器包含其他网络活动。齿轮报告的 FPS 表示程序提交吞吐量，不能推算屏幕刷新率或浏览器性能。
+在独占的 X11 兼容测试会话中运行 `uml-gpu-bench`，不要手工关闭测试窗口。它对 GLX、GLES 分别按 guest、host 顺序运行 17 秒，输出两个方向的 `vec0` 字节增量。该计数器包含其他网络活动。齿轮报告的 FPS 表示程序提交吞吐量，不能推算屏幕刷新率或浏览器性能。
 
 ### Vulkan 和 Turnip 的范围
 
@@ -142,11 +164,15 @@ uml-gpu --vulkan vulkaninfo --summary
 uml-gpu --vulkan uml-vk-dispatch
 uml-gpu --turnip vulkaninfo --summary
 uml-gpu --turnip uml-vk-dispatch
+# 以下窗口命令需要原生 Wayland
+uml-wayland uml-gpu --vulkan uml-vk-window 90
+uml-wayland uml-gpu --turnip uml-vk-window 90
 ```
 
 - 客体 Debian 的 `libvulkan.so.1` 按进程读取 `/usr/local/lib/uml-gpu/uml.json`。`libvulkan_uml.so` 用 Mesa 22.3.6 自带的 `vk.xml` 生成 Vulkan 1.0 调用封送代码。宿主解析长度受限的数据包，重建嵌套结构，用本连接的整数 ID 查找对象。每条连接独占一个 Android 子进程。程序退出时回收该进程和驱动对象。
 - `--vulkan` 调用系统 Vulkan。`--turnip` 在 Android 子进程中直接加载 APK 的 `libvulkan_freedreno.so`，通过 `vk_icdGetInstanceProcAddr` 调用 Mesa 26.3.2 Turnip。Turnip 直接访问 Android KGSL，加载或识别失败时不改用系统驱动。设备名添加 `Turnip` 前缀用于区分后端。UML 不需要 `/dev/kgsl*` 或 DRM 节点。当前字节流无法传递 Venus 所需的共享映射和文件描述符。
-- 这是实验性的 Vulkan 1.0 核心子集。客体只公布 1.0，不公布扩展，不支持 `pNext` 扩展链、WSI、交换链、外部内存或跨进程同步。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多分配 65,535 个对象 ID，Turnip 每连接一次只用一个实例。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，单个映射最多 16 MiB 减 4 KiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，多队列并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。Vulkan 映射仍传输数据，与 VirGL 的 AHB 直显分开。
+- 客体 ICD 本地提供 `VK_KHR_surface`、`VK_KHR_wayland_surface` 和 `VK_KHR_swapchain`。`wl_display` 与 `wl_surface` 留在客体。支持独占的 2 至 4 张 `B8G8R8A8_UNORM` 图像、FIFO、最大 2048×2047，使用创建逻辑设备时首个队列族的队列 0，该队列必须支持图形。`vkAcquireNextImageKHR` 等待 `wl_buffer.release` 再复用槽位，并提交信号量或 fence。`vkQueuePresentKHR` 等待渲染完成信号量，把宿主 `GENERAL` 布局的图像复制到一致性暂存缓冲区，等队列空闲后映射读回。客体用私有队列等待前帧回调，将像素作为 `wl_shm` 提交。窗口示例每四帧切换颜色。
+- 这是实验性的 Vulkan 1.0 子集，不支持通用 `pNext` 扩展链、外部内存或跨进程同步。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多分配 65,535 个对象 ID，Turnip 每连接一次只用一个实例。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，单个映射最多 16 MiB 减 4 KiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，多队列并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。Vulkan 映射仍传输数据，与 VirGL 的 AHB 直显分开。
 - `uml-vk-dispatch` 是只链接标准 Linux Vulkan 加载器的计算程序。它在客体创建缓冲区、描述符、管线和命令缓冲区，提交自己的 SPIR-V、等待 fence 并逐项校验 1,024 个随机输入的计算结果。`uml-gpu --vulkan-check` 仍是单独的宿主固定计算探针，验证 256 项。`bash scripts/test-device --uml --vulkan` 同时验证固定探针与系统驱动的客体提交，`--uml --turnip` 再检查 Turnip。离屏三角形的独立回归代码位于 `scripts/uml-vulkan/triangle.c`，`bash scripts/test-uml-vulkan` 在主机用 Lavapipe 运行。
 
 要复测独立 Linux 图形程序，在构建机有 UML 源码和包缓存时执行 `bash scripts/build-uml-vk-triangle`。用系统文件选择器导入 `build/uml-vk-triangle`，在 UML 控制台运行以下命令。校验用的显式像素回读仅用于确认渲染结果。
@@ -177,7 +203,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo 'd9b9d28c0cfadf78efc0b4ac4f686ee493a59dbcfc4eda6dbd6c3b42654ad921  virgl-guest.tar' | sha256sum -c -
+    echo '72df775f3c86f41146a7158fa4c24e906d9afd722a965958a5e7d36f6de6d62b  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

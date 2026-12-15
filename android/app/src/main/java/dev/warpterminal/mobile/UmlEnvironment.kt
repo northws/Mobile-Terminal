@@ -150,7 +150,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         check(!active)
         prepareRunner()
         val markers = UmlAction.entries.map { "req-${it.request}" } +
-            listOf("native-wayland", "wayland-ready", "wayland-v6",
+            listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7",
                 "draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
@@ -246,7 +246,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                 delay(100)
             }
             if (!capability.isFile) {
-                offerTools("wayland-guest.tar")
+                offerWaylandGpu()
                 throw IOException("未检测到 Wayland 支持。旧磁盘请按构建说明离线升级，或关机后选择 X11 兼容模式。")
             }
             val process = synchronized(this@UmlEnvironment) {
@@ -313,7 +313,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                 if (directDisplay) environment()["UML_DISPLAY_SOCKET"] =
                     File(context.cacheDir, "uml-display.sock").path
                 environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
-                environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
+                if (nativeWayland) environment()["UML_WAYLAND"] = "1"
+                else environment()["UMNETX_X11_PATH"] = File(context.applicationInfo.dataDir,
                     "share/xtmp/.X11-unix/X0").path
             }
             .redirectOutput(File("/dev/null")).start()
@@ -340,6 +341,13 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     fun booted() = guest?.isAlive == true
+    fun hasWaylandGpu() = File(control, "wayland-gpu-v7").isFile
+
+    suspend fun offerWaylandGpu() {
+        offerTools("wayland-guest.tar")
+        offerVirglTools()
+    }
+
     fun hasVirglTools() = File(control, "virgl-installed").isFile
 
     fun hasVulkanTools() = File(control, "virgl-icd-v5").isFile

@@ -1,0 +1,16 @@
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -906,9 +906,10 @@
+    hdr_buf[VTEST_CMD_LEN] = VCMD_PROTOCOL_VERSION_SIZE;
+    hdr_buf[VTEST_CMD_ID] = VCMD_PROTOCOL_VERSION;
+
+-   ctx->uml_present = version_buf[VCMD_PROTOCOL_VERSION_VERSION] == UML_PRESENT &&
+-                      getenv("UMNETX_X11_PATH");
+-   version_buf[VCMD_PROTOCOL_VERSION_VERSION] = ctx->uml_present ? UML_PRESENT : ctx->protocol_version;
++   uint32_t wanted = version_buf[VCMD_PROTOCOL_VERSION_VERSION];
++   ctx->uml_present = (wanted == UML_PRESENT && getenv("UMNETX_X11_PATH")) ||
++                      (wanted == 0x554d4c32u && getenv("UML_WAYLAND") && getenv("UML_DISPLAY_SOCKET"));
++   version_buf[VCMD_PROTOCOL_VERSION_VERSION] = ctx->uml_present ? wanted : ctx->protocol_version;
+
+    ret = vtest_block_write(ctx->out_fd, hdr_buf, sizeof(hdr_buf));
+    if (ret < 0) {

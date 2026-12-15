@@ -3,6 +3,15 @@
 # other network users, so run this on an otherwise idle UML guest.
 set -euo pipefail
 stats=/sys/class/net/vec0/statistics
+if [[ ${XDG_SESSION_TYPE:-} == wayland ]]; then
+    for mode in guest wayland; do
+        echo "uml-egl-window $mode (120 swaps)"
+        rx=$(<"$stats/rx_bytes"); tx=$(<"$stats/tx_bytes")
+        timeout 90 uml-wayland env UML_GPU_PRESENT="$mode" uml-gpu uml-egl-window 120
+        echo "rx=$(( $(<"$stats/rx_bytes") - rx )) tx=$(( $(<"$stats/tx_bytes") - tx ))"
+    done
+    exit 0
+fi
 for program in glxgears es2gears_x11; do
     for mode in guest host; do
         echo "$program $mode (17 s)"
