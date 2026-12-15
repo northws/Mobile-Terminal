@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -291,8 +292,8 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 shutdownUml = { start(Intent(TerminalService.SHUTDOWN_UML)) })
         } else when (val state = service.installation) {
             Installation.Absent -> if (service.backendChoice == null) {
-                EnvironmentPicker { choice, memory ->
-                    service.chooseBackend(choice, memory)
+                EnvironmentPicker(service.uml) { choice, resources ->
+                    service.chooseBackend(choice, resources)
                     start(Intent(TerminalService.INSTALL))
                 }
             } else InstallCard(
@@ -528,10 +529,9 @@ private fun TerminalSurface(tab: TerminalTab, modifier: Modifier, onView: (Termi
 }
 
 @Composable
-private fun EnvironmentPicker(choose: (LinuxBackendChoice, UmlMemory) -> Unit) {
-    var memory by rememberSaveable { mutableStateOf(UmlMemory.TWO) }
+private fun EnvironmentPicker(uml: UmlEnvironment, choose: (LinuxBackendChoice, UmlResources) -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(24.dp),
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -539,16 +539,14 @@ private fun EnvironmentPicker(choose: (LinuxBackendChoice, UmlMemory) -> Unit) {
         Text("tawcroot 与 UML 使用独立的 Debian 和主目录。之后可在 Linux 设置里切换。",
             style = MaterialTheme.typography.bodyMedium)
         Text("UML 使用 16 GiB 稀疏磁盘，内存默认 2 GiB。", style = MaterialTheme.typography.bodyMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            UmlMemory.entries.forEach { option ->
-                FilterChip(selected = memory == option, onClick = { memory = option }, label = { Text(option.label) })
-            }
-        }
         if (!umlSupported()) Text("UML 需要 ARM64 Android 11 以上，系统页大小为 4 或 16 KiB。")
-        LinuxBackendChoice.entries.forEach { backend ->
-            FilledTonalButton(onClick = { choose(backend, memory) },
-                enabled = backend != LinuxBackendChoice.UML || umlSupported(), modifier = Modifier.fillMaxWidth()) {
-                Text(backend.label)
+        UmlResourceFields(uml) { value ->
+            LinuxBackendChoice.entries.forEach { backend ->
+                FilledTonalButton(onClick = { choose(backend, value ?: uml.resources) },
+                    enabled = backend != LinuxBackendChoice.UML || (umlSupported() && value != null),
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(backend.label)
+                }
             }
         }
     }

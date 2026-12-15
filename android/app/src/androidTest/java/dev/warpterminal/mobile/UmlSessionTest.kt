@@ -43,13 +43,23 @@ class UmlSessionTest {
             instrumentation.sendStatus(2, Bundle().apply { putString("umlStage", label) })
         }
         val temp = Files.createTempDirectory(context.filesDir.toPath(), "vm").toFile()
+        val args = InstrumentationRegistry.getArguments()
+        val config = UmlResources(
+            args.getString("umlCpus")?.toInt() ?: 1,
+            args.getString("umlMemoryMiB")?.toInt() ?: 2048,
+        )
         val isolated = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                context.getSharedPreferences(temp.name, mode)
             override fun getFilesDir(): File = temp
             override fun getCacheDir(): File = temp
         }
         val runtime = UmlEnvironment(isolated)
         val reader = Executors.newSingleThreadExecutor()
         try {
+            require(runtime.limits.accepts(config))
+            runtime.setResourcesWhileStopped(config)
+            assertEquals(config, UmlEnvironment(isolated).resources)
             record("install")
             runtime.install { _, _ -> }
             assertTrue(runtime.installed())
@@ -57,6 +67,8 @@ class UmlSessionTest {
             File(downloads, "host").writeText("exchange")
             record("boot")
             runtime.beginSession()
+            runtime.setResourcesWhileStopped(UmlResources(1, 1024))
+            assertEquals(config, runtime.resources)
             val process = runtime.spawn()
             try {
                 if (gpu) {
@@ -73,6 +85,7 @@ class UmlSessionTest {
                     var dispatchChecked = !vulkan
                     var turnipDevice = false
                     var turnipChecked = !turnip
+                    var cpuChecked = false
                     var passed = false
                     var remounted = false
                     process.inputStream.bufferedReader().useLines { lines ->
@@ -88,11 +101,25 @@ class UmlSessionTest {
                                         (if (vulkan) " && uml-gpu --vulkan-check && timeout 60 uml-gpu --vulkan uml-vk-dispatch" else "") +
                                         (if (turnip) " && timeout 60 uml-gpu --turnip uml-vk-dispatch" else "")
                                 } else "${proxy}mobile-terminal-verify"
-                                val command = ("cp /host/Downloads/host /host/guest && $check " +
+                                val command = ("printf '\\nUML-RESOURCES %s %s\\n' \"\$(getconf _NPROCESSORS_ONLN)\" " +
+                                    "\"\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)\"; " +
+                                    "cp /host/Downloads/host /host/guest && $check " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
                                 sink.writeInt(command.size)
                                 sink.write(command)
                                 sink.flush()
+                            }
+                            if (line.startsWith("UML-RESOURCES ")) {
+                                val fields = line.split(' ')
+                                val online = fields.getOrNull(1)?.toIntOrNull()
+                                val totalKiB = fields.getOrNull(2)?.toLongOrNull()
+                                instrumentation.sendStatus(2, Bundle().apply {
+                                    putString("guestResources", "online=$online totalKiB=$totalKiB requested=$config")
+                                })
+                                // Linux reserves some of mem= for the kernel and allocator metadata.
+                                val requested = config.memoryMiB * 1024L
+                                cpuChecked = online == config.cpus && totalKiB != null &&
+                                    totalKiB in (requested * 2 / 3)..requested
                             }
                             if (line.startsWith("UML-CHECK ")) {
                                 val name = line.removePrefix("UML-CHECK ")
@@ -135,7 +162,7 @@ class UmlSessionTest {
                             }
                             if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
-                                passed = line == "UML-TEST-OK" && outputChecked && computeChecked &&
+                                passed = line == "UML-TEST-OK" && cpuChecked && outputChecked && computeChecked &&
                                     icdDevice && dispatchChecked && turnipChecked &&
                                     (!vulkan || capabilityChecks == if (turnip) 2 else 1)
                                 if (passed) record("shutdown")
@@ -165,6 +192,7 @@ class UmlSessionTest {
             }
         } finally {
             reader.shutdownNow()
+            context.deleteSharedPreferences(temp.name)
             temp.deleteRecursively()
         }
     }

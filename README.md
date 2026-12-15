@@ -7,10 +7,10 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 此分支基于 v0.2.15，调试包 `dev.warpterminal.mobile.beta` 可与正式版并存。首次启动选择环境，之后在「设置 → Linux 环境」切换。两份 Debian 独立保存，正式版的数据也保留在正式版应用内。
 
 - **tawcroot** 支持 ARM64 Android 10 以上，沿用 Debian 13、多标签、Warp 命令块和原有图形路径。
-- **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认使用 2 GiB 内存、16 GiB 稀疏磁盘。支持 1、2、4 GiB 内存预设，关机后可调。已有磁盘不会因更新 APK 被替换。
+- **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认 1 核、2048 MiB 内存、16 GiB 稀疏磁盘。首次安装或正常关机后，在「设置 → Linux 环境」按整数填写 CPU 核心数和内存（MiB），点击「保存核心数和内存」后启动。可选 1 至设备逻辑核心数，内核上限 64。内存可选 256 MiB 至 Android 报告的物理内存总量。请给 Android 留足内存。详见[多核验证](docs/uml-runtime.md#多核和客体内存)。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta8 新装 UML 默认使用原生 Wayland。** 客体通过 Waypipe 连接 Android 内的 TAWC 合成器，关闭 Xwayland 和 X11 转发。普通 Mousepad、Chromium 和 Electron 入口保留软件绘制。已有磁盘请先备份并[离线更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)。正常关机后可在「设置 → 硬件加速」切换原生 Wayland 和 X11 兼容模式，后者保留 xeyes 和 GLX。
+**0.3.0-beta9 新装 UML 默认使用原生 Wayland。** 客体通过 Waypipe 连接 Android 内的 TAWC 合成器，关闭 Xwayland 和 X11 转发。普通 Mousepad、Chromium 和 Electron 入口保留软件绘制。已有磁盘请先备份并[离线更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)。正常关机后可在「设置 → 硬件加速」切换原生 Wayland 和 X11 兼容模式，后者保留 xeyes 和 GLX。
 
 **原生 Wayland GPU。** 在程序坞点「VirGL 加速」检查 Adreno 并打开 EGL 示例，或点「Chromium GPU」「Electron GPU」直接验证 ANGLE 的 WebGL 1/2。仅使用可信客体和应用。VirGL 向 Android 硬件缓冲区绘制，TAWC 通过对应窗口提交的 `wl_buffer` 直接采样。符合条件的完整帧无需 CPU 回读，导入失败时仍可经 `wl_shm` 传输。关闭示例后可在当前 UML 控制台执行下列命令。
 

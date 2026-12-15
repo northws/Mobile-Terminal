@@ -1,10 +1,30 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta9 · ARM64 UML 多核和整数内存，2026-12-16
+
+真机为荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 页。PC 模式通过无线 ADB 更新隔离包 `dev.warpterminal.mobile.beta.vkqa`，版本号 26，使用独立的测试盘。标准包用于构建比对。没有发布 Release。
+
+- 在 WSL2 用锁定的 `linux-um-arm64` 源码、现有用户 PC 补丁和 NDK r29 重建 4 KiB、16 KiB 两套内核和 stub。均启用 `CONFIG_SMP=y`，`CONFIG_NR_CPUS=64`，保留 Docker 配置和禁用 io_uring 的设置。检查 ELF LOAD 对齐。复用 Beta8 已校验的 Debian 盘、图形组件和工具。`scripts/doctor`、`scripts/test-host`、两个变体 Gradle clean 构建、20 项 JVM 测试、v2 签名及 9 个 UML 可执行文件检查通过。两包 68 项原生库及 UML 资产摘要一致。
+- 标准 APK 903,414,252 字节，SHA-256 为 `c7c7d616a27bcdf8b421d606db140a79fe67aee037f8a1729216b0cf2deb7d9b`。隔离 APK 903,414,268 字节，SHA-256 为 `8cbf7e33204b3ce25fc0366dd0a34697bc441e855a6c9e4688ecb5c813cfa46d`，与设备上的 `base.apk` 相同。
+- 在「Linux 环境」实际读出旧盘 `TWO` 为 2048 MiB，范围显示 1–8 核、256–11438 MiB。输入 9 核、11439 MiB 会提示错误，未覆盖原配置。改成 8 核、3073 MiB，点击保存。启动后字段均禁用，关机并重启应用后仍读到保存值。运行中切换常亮开关，窗口 `KEEP_SCREEN_ON` 标志随之消失、恢复。关机后常亮请求释放，系统超时设置保持 1,800,000 毫秒。
+
+| 请求的核心数 | 请求内存（MiB） | 客体在线 CPU | `MemTotal`（KiB） | 验证结果 |
+| ---: | ---: | ---: | ---: | --- |
+| 1 | 2048 | 1 | 2,050,548 | 临时盘 `UmlSessionTest` 68.145 秒通过 |
+| 3 | 2371 | 3 | 2,372,908 | 临时盘 `UmlSessionTest` 68.546 秒通过 |
+| 8 | 3073 | 8 | 3,079,864 | 旧盘实际启动，`/sys/devices/system/cpu/online` 为 `0-7` |
+
+- 两次仪器测试分别使用独立偏好和临时镜像，核对安装、启动、文件交换、运行时拒绝调整参数、Adreno GLES 三角形、Android Vulkan、两条客体 SPIR-V 路径、只读重挂载及退出码，均为 `umlStage=verified`、`OK (1 test)`。
+- [并行验证程序](../scripts/test-uml-smp.c) 在构建机的 16 核和 UML 的 8 个在线 CPU 逐核校验通过。真机每核一个进程，三轮各 8 个计算结果一致，每轮经过约 350 毫秒，CPU 时间总和 2680、2710、2720 毫秒，重叠倍数 7.65、7.73、7.76。重启后保留 Chromium 再跑三轮，全部通过，重叠倍数 6.02 至 6.47。这些值只描述多进程执行重叠。单个进程内部的线程并行仍受上游 stub 限制。
+- 8 核盘上 Docker 未自启，按需启动后 `docker run --rm --pull=never hello-world` 输出 `Hello from Docker!`，用的是前次按摘要拉取的镜像。控制台第一次自动输入 `exit` 后停在未提交的命令行，补按回车后正常关机。再次启动后 Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧校验都通过，ANGLE 识别 `virgl (Adreno (TM) 840)`。关闭内置 Electron 示例后只剩 Chromium 的 3 条 Waypipe 连接和监听器。系统 Vulkan 和 Turnip 分别完成 SHM 及直显各 90 帧，三槽均报告 `slot=30 syncfd=1 sent=1`，`xwayland_running=false`。未测试其他机型、16 KiB 实机、Android 模拟器、仅有 ptrace 的宿主和全套 tawcroot 会话。
+
 ## 0.3.0-beta8 · 前台常亮，2026-12-16
 
 同一台 YLP-W00，Android 17，PC 模式。上一构建单独保留 Chromium 后，前 86 次同负载采样的主进程 RSS 在 269,720 至 270,404 KiB，文件描述符 264 至 265 个。平板熄屏后，01:22 至 01:49 之间直显计数有约 26 分钟停顿，恢复到 `AHB=36960 fallback=0 fence=1`。无线调试断线前最后采样在 9,290 秒。02:31 再连接时，主进程和 UML 仍为原 PID，窗口尺寸变化后 `AHB=37680 fallback=0`。Chromium 仍能显示 WebGL 结果并打开 `chrome://gpu`，合成、光栅化和 WebGL 均报告硬件加速。关窗后仍有 Chromium 子进程，正常关机后该 UID 下只剩 Android 主进程。这轮跨越三小时，包含休眠和采样空档。
 
 增加可选的窗口常亮开关后重新 clean 构建，标准 APK 902,929,300 字节，SHA-256 为 `0259d5805505a572c8ba896f6e3f07f8da107af97af72acb8dc8231b98a0cfd2`。隔离 APK 902,929,316 字节，SHA-256 为 `2684b474c7eb9d09c1c54d913a22da508b1f5897151f3211e4ec4c3591e61c5c`，与设备上的 `base.apk` 一致。签名、镜像和原生库检查通过。`UmlSessionTest` 在新的临时盘上用 70.714 秒完成安装、启动、文件交换、Adreno GLES、系统 Vulkan、客体 SPIR-V、Turnip 及关机检查，`umlStage=verified`，`OK (1 test)`。
+
+打开「UML 前台保持屏幕常亮」后，先进入 Chromium GPU，再切到控制台。持续 2010.22 秒不输入，系统超时仍为 30 分钟。68 次采样的 `awake` 和 `keep_screen_on` 都为 1。主进程 RSS 在 280,440 至 280,712 KiB，文件描述符 257 至 262 个，后台 Chromium 达到 `AHB=11280 fallback=0 fence=1`。切回 Chromium、检查 `chrome://gpu`、关闭窗口并正常关机后 `KEEP_SCREEN_ON` 清除。
 
 ## 0.3.0-beta8 · Vulkan 直显和缓冲区复用，2026-12-15
 

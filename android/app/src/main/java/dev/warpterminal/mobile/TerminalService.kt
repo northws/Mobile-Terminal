@@ -215,11 +215,11 @@ class TerminalService : Service() {
         }
     }
 
-    internal fun chooseBackend(choice: LinuxBackendChoice, memory: UmlMemory = UmlMemory.TWO) {
+    internal fun chooseBackend(choice: LinuxBackendChoice, resources: UmlResources) {
         if (backendChoice != null) return
         if (choice == LinuxBackendChoice.UML) {
             if (!umlSupported()) return
-            uml.setMemoryWhileStopped(memory)
+            uml.setResourcesWhileStopped(resources)
         }
         backendChoice = choice
         preferences.edit().putString("backend", choice.name).apply()

@@ -39,6 +39,12 @@ runner=("$adb" shell am instrument -w -r)
 args=()
 if [[ ${1:-} == --uml ]]; then
     args=(-e uml true -e class dev.warpterminal.mobile.UmlSessionTest)
+    cpus=${WARP_TEST_UML_CPUS:-1}
+    memory=${WARP_TEST_UML_MEMORY_MIB:-2048}
+    [[ $cpus =~ ^[1-9][0-9]*$ && $memory =~ ^[1-9][0-9]*$ ]] || {
+        echo 'Expected integer UML CPU count and memory in MiB.' >&2; exit 2;
+    }
+    args+=(-e umlCpus "$cpus" -e umlMemoryMiB "$memory")
     if [[ ${2:-} == --gpu ]]; then
         args+=(-e gpu true)
     elif [[ ${2:-} == --turnip ]]; then

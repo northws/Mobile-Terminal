@@ -183,15 +183,13 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                                         is Installation.Failed -> state.message
                                     })
                                     if (service.backendChoice == LinuxBackendChoice.UML) {
-                                        Text("客体内存 · ${service.uml.memory.label}。关机后更改并重新启动生效。")
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            UmlMemory.entries.forEach { memory ->
-                                                FilterChip(
-                                                    selected = service.uml.memory == memory,
-                                                    onClick = { service.uml.setMemoryWhileStopped(memory) },
-                                                    enabled = !service.uml.running(),
-                                                    label = { Text(memory.label) },
-                                                )
+                                        UmlResourceFields(service.uml) { value ->
+                                            if (!service.uml.running()) {
+                                                val changed = value != service.uml.resources
+                                                FilledTonalButton(
+                                                    enabled = changed && value != null,
+                                                    onClick = { value?.let(service.uml::setResourcesWhileStopped) },
+                                                ) { Text(if (changed) "保存核心数和内存" else "已保存，下次启动生效") }
                                             }
                                         }
                                         Row(

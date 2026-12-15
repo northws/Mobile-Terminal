@@ -1,5 +1,6 @@
 package dev.warpterminal.mobile
 
+import android.app.ActivityManager
 import android.content.Context
 import android.system.Os
 import java.io.File
@@ -17,10 +18,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import android.os.Build
-
-internal enum class UmlMemory(val mebibytes: Int, val label: String) {
-    ONE(1024, "1 GiB"), TWO(2048, "2 GiB"), FOUR(4096, "4 GiB"),
-}
 
 internal enum class UmlAction(val request: String) {
     DOCKER("start-docker"), MOUSEPAD("mousepad"), XEYES("xeyes"), CHROMIUM("chromium"),
@@ -100,15 +97,25 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         preferences.edit().putBoolean("directDisplay", enabled).apply()
     }
 
-    var memory by mutableStateOf(UmlMemory.entries.firstOrNull {
-        it.name == preferences.getString("memory", UmlMemory.TWO.name)
-    } ?: UmlMemory.TWO)
+    val limits = run {
+        val memory = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+        val cores = Os.sysconf(OsConstants._SC_NPROCESSORS_CONF).toInt()
+        UmlLimits(if (cores > 0) cores else Runtime.getRuntime().availableProcessors(),
+            (memory.totalMem / (1024 * 1024)).toInt())
+    }
+    var resources by mutableStateOf(limits.restore(
+        preferences.getInt("cpus", 1),
+        preferences.getInt("memoryMiB", 0).takeIf { it > 0 },
+        preferences.getString("memory", null),
+    ))
         private set
 
-    fun setMemoryWhileStopped(value: UmlMemory) {
-        if (running()) return
-        memory = value
-        preferences.edit().putString("memory", value.name).apply()
+    fun setResourcesWhileStopped(value: UmlResources) {
+        if (running() || !limits.accepts(value)) return
+        resources = value
+        preferences.edit().putInt("cpus", value.cpus).putInt("memoryMiB", value.memoryMiB)
+            .remove("memory").apply()
     }
 
     override fun installed(): Boolean = disk.isFile && disk.length() == DISK_BYTES
@@ -200,9 +207,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             networkProcess = null
             throw IOException("umnetx 未能建立 BESS 监听 socket。请重新启动。")
         }
-        val kernelArguments = listOf(
-            kernel.path,
-            "mem=${memory.mebibytes}M",
+        val kernelArguments = listOf(kernel.path) + resources.kernelArgs + listOf(
             "seccomp=auto",
             "stub_exe=${stub.path}",
             "ubd0=${disk.path}",

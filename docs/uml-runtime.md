@@ -4,9 +4,26 @@
 
 [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64/tree/32e5e10b81d8882bdaf77b71e4106a941840c750/tools/um-arm64) 把 Linux 的 UML 架构移植到 AArch64。以 `ARCH=um SUBARCH=arm64 LLVM=1` 构建，得到 Android 应用 UID 可以执行的 Bionic ELF。Android 继续调度宿主进程，UML 用宿主文件和 `mmap` 提供客体内存，用 SKAS 和 `stub_exe` 管理客体用户地址空间。ARM64 用户程序直接执行指令，系统调用经 seccomp 或 ptrace 交给 UML 内核处理。`seccomp=auto` 在启动时探测可用路径。ARM64 用户 PC 补丁让客体对应用报告的 `SIGSYS.si_call_addr` 与信号帧一致，详见[上游补丁说明](../upstream/README.md)。客体有自己的调度、系统调用实现、PID 1、VFS、网络栈、命名空间和 cgroup。Android 无需 root、KVM 或加载内核模块。
 
-Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so`、`libumlconsole.so`、`libwaypipe.so` 和 `libvirgl.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件均为独立可执行程序。内核、stub、umnetx 和控制台静态链接，Waypipe 和 VirGL 程序使用 Android 系统动态链接器。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均使用单核配置。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
+Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so`、`libumlconsole.so`、`libwaypipe.so` 和 `libvirgl.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件均为独立可执行程序。内核、stub、umnetx 和控制台静态链接，Waypipe 和 VirGL 程序使用 Android 系统动态链接器。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均启用 SMP，并从启动参数读取 CPU 数量。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
 
 `ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。镜像不运行 udev，PID 1 在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。控制台默认是客体 root。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
+
+## 多核和客体内存
+
+Beta9 的两个 UML 内核都使用 `CONFIG_SMP=y`、`CONFIG_NR_CPUS=64`。首次选择环境时填写 CPU 核心数和内存，默认值为 1 和 2048。首次安装后，正常关闭客体，在「设置 → Linux 环境」保存修改，下次启动生效。内核由 APK 提供，多核无需替换已有 Debian 磁盘。旧版 `ONE`、`TWO`、`FOUR` 内存设置按 1024、2048、4096 MiB 读取。新值保存时一起写入 `cpus` 和 `memoryMiB`。空值、小数、负数、越界和溢出会禁用保存。
+
+- `ncpus=N` 的范围为 1 到 Android `_SC_NPROCESSORS_CONF` 报告的逻辑 CPU 数，最高 64。UML 用宿主线程模拟每个虚拟 CPU。宿主的调度、温控和应用 CPU 配额仍然生效。上游使用 `seccomp=auto`，如果只能使用 ptrace，启动日志会提示回退到单核。可用 `getconf _NPROCESSORS_ONLN` 和 `cat /sys/devices/system/cpu/online` 核实实际结果。内核及多个进程可并行运行。同一地址空间的用户线程仍共享上游的单线程 stub，程序的加速比取决于工作负载。
+- `mem=NM` 以整数 MiB 传入。设置范围从 256 MiB 到 Android `ActivityManager.MemoryInfo.totalMem` 向下取整的 MiB 数。低内存仅适合轻量控制台任务，图形应用和 Docker 建议从 2048 MiB 起。靠近上限可能导致 Android 回收应用。`grep '^MemTotal:' /proc/meminfo` 显示扣除内核保留区后的客体容量。
+- 「UML 前台保持屏幕常亮」可在运行时切换。开关默认关闭，保存后跨启动有效。主窗口和独立会话窗口共用同一偏好，只给正在运行 UML 且位于前台的 Activity 添加 `FLAG_KEEP_SCREEN_ON`。关机、切到后台和关闭开关时释放。不会替换 Android 息屏时限或阻止手动锁屏。
+
+设备测试可用 `WARP_TEST_UML_CPUS=3 WARP_TEST_UML_MEMORY_MIB=2371 bash scripts/test-device --uml --turnip`。该测试使用独立磁盘和临时偏好，要求客体在线 CPU 数等于请求值并核对内存。仅支持 ptrace 的设备请使用单核。若要检查各个虚拟 CPU 的实际执行情况，在构建机运行以下命令。
+
+```sh
+mkdir -p build
+aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-smp-test
+```
+
+通过系统文件选择器导入，在三核 UML 内运行 `install -m755 /host/Downloads/uml-smp-test /tmp/uml-smp-test` 和 `/tmp/uml-smp-test 3`。按实际请求替换最后一个参数。程序在每核绑定一个独立进程，同时开始整数运算，校验每个进程的执行 CPU 和结果。`overlap` 表示各进程 CPU 时间之和除以实际经过时间，受客体计时精度影响，不能据此推算具体应用的加速比。
 
 ## 持久化、会话与文件
 
