@@ -18,6 +18,21 @@
 - [并行验证程序](../scripts/test-uml-smp.c) 在构建机的 16 核和 UML 的 8 个在线 CPU 逐核校验通过。真机每核一个进程，三轮各 8 个计算结果一致，每轮经过约 350 毫秒，CPU 时间总和 2680、2710、2720 毫秒，重叠倍数 7.65、7.73、7.76。重启后保留 Chromium 再跑三轮，全部通过，重叠倍数 6.02 至 6.47。这些值只描述多进程执行重叠。单个进程内部的线程并行仍受上游 stub 限制。
 - 8 核盘上 Docker 未自启，按需启动后 `docker run --rm --pull=never hello-world` 输出 `Hello from Docker!`，用的是前次按摘要拉取的镜像。控制台第一次自动输入 `exit` 后停在未提交的命令行，补按回车后正常关机。再次启动后 Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧校验都通过，ANGLE 识别 `virgl (Adreno (TM) 840)`。关闭内置 Electron 示例后只剩 Chromium 的 3 条 Waypipe 连接和监听器。系统 Vulkan 和 Turnip 分别完成 SHM 及直显各 90 帧，三槽均报告 `slot=30 syncfd=1 sent=1`，`xwayland_running=false`。未测试其他机型、16 KiB 实机、Android 模拟器、仅有 ptrace 的宿主和全套 tawcroot 会话。
 
+### 8 核后台 Chromium 连续运行三小时
+
+客体使用 8 核、3073 MiB，内核日志确认 `Userspace mode: SECCOMP`。开启「UML 前台保持屏幕常亮」后，控制台在前台，Chromium GPU 的 2964×2061 原生 Wayland 窗口在后台持续绘制。平板当地时间 03:30:34 至 06:31:05，采样程序运行 10,830.79 秒，共 240 次，最长间隔 45.83 秒。每次 `awake` 和 `keep_screen_on` 都为 1，Android 主进程和 UML 的 PID 均未变。电量从 69% 降至 44%，末次电池温度 32 ℃。
+
+| 观测项 | 开始 | 结束 | 运行期间 |
+| --- | ---: | ---: | --- |
+| Android 主进程 RSS（KiB） | 270,092 | 270,840 | 增加 748 KiB，约 0.73 MiB |
+| 主进程 RssAnon（KiB） | 78,004 | 78,700 | 线程数固定为 42，文件描述符 257 至 262 个 |
+| VirGL 进程 RSS 合计（KiB） | 110,572 | 112,876 | 2 个 VirGL 进程和 4 个 Waypipe 进程 |
+| UML 内核进程 RSS（KiB） | 864,040 | 885,800 | 独立采样 91 次，峰值 934,184 KiB 后回落 |
+
+直显计数在开始前已达 480。采样区间内最后一次上报为 `AHB=36720 fallback=0 fence=1`，缓冲池累计分配 5 次、复用 36,715 次。06:31:50 切回窗口前累计达到 36,960 帧，仍无回退。切回后 WebGL 1/2 双帧像素校验通过，ANGLE 识别 Adreno 840。`chrome://gpu` 显示 Canvas、合成、光栅化和 WebGL 硬件加速，浏览器 Vulkan 禁用，视频编解码使用软件。
+
+从窗口菜单关闭 Chromium 后，客体 Chromium 进程从 9 个降到 6 个。间隔 79 秒的两次关窗后检查均有 6 个进程，仍保留 3 条 Waypipe 连接。客体 `MemAvailable` 从关窗前的 2,817,408 KiB 上升到 2,880,772 KiB。控制台执行 `exit` 正常关机后，测试 UID 下只剩 Android 主进程，窗口清除了 `KEEP_SCREEN_ON`，常亮偏好保留，系统息屏超时仍为 30 分钟。关窗后的进程残留仍需排查。
+
 ## 0.3.0-beta8 · 前台常亮，2026-12-16
 
 同一台 YLP-W00，Android 17，PC 模式。上一构建单独保留 Chromium 后，前 86 次同负载采样的主进程 RSS 在 269,720 至 270,404 KiB，文件描述符 264 至 265 个。平板熄屏后，01:22 至 01:49 之间直显计数有约 26 分钟停顿，恢复到 `AHB=36960 fallback=0 fence=1`。无线调试断线前最后采样在 9,290 秒。02:31 再连接时，主进程和 UML 仍为原 PID，窗口尺寸变化后 `AHB=37680 fallback=0`。Chromium 仍能显示 WebGL 结果并打开 `chrome://gpu`，合成、光栅化和 WebGL 均报告硬件加速。关窗后仍有 Chromium 子进程，正常关机后该 UID 下只剩 Android 主进程。这轮跨越三小时，包含休眠和采样空档。
