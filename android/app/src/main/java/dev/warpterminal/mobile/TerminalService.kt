@@ -140,7 +140,10 @@ class TerminalService : Service() {
             SHUTDOWN_UML -> shutdownUml()
             START_DOCKER -> requestUml(UmlAction.DOCKER)
             UML_APP -> UmlAction.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) &&
-                it != UmlAction.SHUTDOWN }?.let(::requestUml)
+                it != UmlAction.SHUTDOWN }?.let { action ->
+                val key = intent.getStringExtra(UML_DESKTOP_KEY)
+                if (action != UmlAction.DESKTOP || (key != null && umlDesktopKey.matches(key))) requestUml(action, key)
+            }
             INSTALL_SUDO -> installSudo()
             ADD_TAB -> addTab()
             ADD_TERMINAL_APP -> {
@@ -283,7 +286,7 @@ class TerminalService : Service() {
         if (installation == Installation.Ready) openDock()
     }
 
-    private fun requestUml(action: UmlAction) {
+    private fun requestUml(action: UmlAction, desktopKey: String? = null) {
         if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready) return
         val window = action != UmlAction.DOCKER && action != UmlAction.GLES
         val native = uml.nativeWayland && window
@@ -335,7 +338,7 @@ class TerminalService : Service() {
                     }
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
-                uml.request(action)
+                uml.request(action, desktopKey)
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
                 if (action == UmlAction.GLES) {
                     for (attempt in 1..240) {
@@ -631,6 +634,7 @@ class TerminalService : Service() {
     companion object {
         internal const val INSTALL = "install"
         internal const val SHUTDOWN_UML = "shutdown_uml"
+        internal const val UML_DESKTOP_KEY = "uml_desktop_key"
         internal const val UML_APP = "uml_app"
         internal const val START_DOCKER = "start_docker"
         internal const val INSTALL_SUDO = "install_sudo"

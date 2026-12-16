@@ -391,7 +391,7 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<Ow
     let Some(host) = state.x11_surface_host(xwin) else {
         return false;
     };
-    if state.desktop_visible_host_id().as_ref() != Some(&host) {
+    if !state.hosts.get(&host).is_some_and(|h| h.egl_surface.is_some()) {
         return false;
     }
     let Some(render) = state.render.get() else {
@@ -417,7 +417,7 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<Ow
         opaque: depth == 24,
         drawn: drawn.clone(),
     });
-    let rendered = crate::event_loop::render_visible_host(state);
+    let rendered = crate::event_loop::render_host(state, host);
     // Do not sample the buffer again after replying. The producer is free to
     // draw the next frame as soon as it receives the byte on the socket.
     unsafe { glFinish() };

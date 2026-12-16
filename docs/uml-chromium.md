@@ -1,6 +1,6 @@
 # UML 下的 Chromium GPU
 
-Beta13 离线镜像使用 Debian 的 Chromium 156。程序坞「Chromium GPU」走 ANGLE GLES、VirGL 和原生 Wayland。单独的 Chromium ARM64 源码构建用于验证 Dawn Vulkan、ANGLE Vulkan 窗口和网页 H.264 硬解。完整可执行文件仍在构建，APK 未包含它。
+Beta14 离线镜像使用 Debian 的 Chromium 156。程序坞「Chromium GPU」走 ANGLE GLES、VirGL 和原生 Wayland。单独的 Chromium ARM64 源码构建用于验证 Dawn Vulkan、ANGLE Vulkan 窗口和网页 H.264 硬解。完整可执行文件仍在构建，APK 未包含它。
 
 先在「设置 → 硬件加速」选择原生 Wayland。需要 Vulkan 时，在关机状态同时启用「客体 Vulkan ICD」。启动「VirGL 加速」，关闭示例窗口，保留控制台。旧盘请先[更新客体工具和启动脚本](uml-runtime.md#旧盘启用原生-wayland)。这些实验入口使用进程内 GPU，保留渲染进程沙箱，限可信客体。
 
@@ -65,7 +65,7 @@ video=$(mktemp -d)
 install -m 644 /host/Downloads/{clip.h264,sample.json,test-uml-media-pts.cjs} "$video/"
 chmod 755 "$video"
 uml-wayland uml-gpu --chromium-video 352 288 24 "$video/clip.h264"
-runuser -u desktop -- /usr/local/lib/uml-webgpu/node "$video/test-uml-media-pts.cjs" "$video/sample.json"
+/usr/local/lib/uml-webgpu/node "$video/test-uml-media-pts.cjs" "$video/sample.json"
 ```
 
 `--chromium-video` 只接收指定的本地逐行 Annex B H.264 裸流，尺寸须与码流相符。它以 `desktop` 身份运行 `uml-media decode`，通过客体内部回环地址的随机路径向单个 Chromium 窗口提供一次数据流，使用 `VideoFrame` 和 Canvas 显示。此路径没有音频和跳转，仍有 I420 拷贝。要求看到硬件解码器名称和「播放完毕 · 24 帧」。第二条测试 UMV1 模式 4，验证每个输出帧的 PTS、EOS 排空、帧数和整个 I420 流的 SHA-256。普通网页的 `<video>` 需要下述可选浏览器单独验证。

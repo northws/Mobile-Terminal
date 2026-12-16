@@ -36,7 +36,8 @@ import org.json.JSONArray
 internal const val CHROMIUM_DESKTOP = "/usr/share/applications/chromium.desktop"
 
 internal data class LinuxApp(val id: String, val name: String, val desktopFile: String?,
-    val electron: ElectronLaunch? = null, val launchIdentity: String? = null) {
+    val electron: ElectronLaunch? = null, val launchIdentity: String? = null,
+    val umlPng: String? = null, val umlBuiltin: Builtin? = null) {
     val isDebianChromium get() = desktopFile == CHROMIUM_DESKTOP
     val confirmLaunch get() = isDebianChromium || electron != null
     val displayName get() = if (electron != null && name.equals("OpenCode", true)) "OpenCode Desktop" else name

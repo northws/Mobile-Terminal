@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+if (( EUID != 0 )); then exec sudo -- /usr/local/bin/mobile-terminal-verify; fi
 stage() { printf 'UML-CHECK %s\n' "$1"; }
 stage kernel
 uname -a

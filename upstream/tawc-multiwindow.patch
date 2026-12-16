@@ -1,0 +1,228 @@
+--- a/compositor/src/compositor.rs
++++ b/compositor/src/compositor.rs
+@@ -317,6 +317,7 @@
+     pub frame_count: u64,
+     /// Set when buffer contents change; cleared after rendering.
+     /// Skips GPU work when the screen hasn't changed.
++    pub dirty_hosts: HashSet<ActivityId>,
+     pub needs_render: bool,
+     pub frame_clock: crate::vsync::FrameClock,
+     /// Refresh rate in the output's single mode, in mHz, as the Activity
+@@ -486,6 +487,7 @@
+             advertised_output_host: None,
+             start_time: std::time::Instant::now(),
+             frame_count: 0,
++            dirty_hosts: HashSet::new(),
+             needs_render: true,
+             frame_clock: Default::default(),
+             output_refresh_mhz: DEFAULT_OUTPUT_REFRESH_MHZ,
+@@ -1126,6 +1128,11 @@
+         // only wakes the frame clock for new buffers, damage, viewport
+         // changes, same-buffer reattaches, or bare frame-callback commits.
+         self.needs_render = true;
++        if let Some(id) = self.desktop.host_for_surface(surface) {
++            self.dirty_hosts.insert(id);
++        } else {
++            self.dirty_hosts.extend(self.hosts.keys().cloned());
++        }
+         self.frame_callbacks_pending = true;
+
+         crate::cursor::after_commit(self, surface);
+--- a/compositor/src/desktop.rs
++++ b/compositor/src/desktop.rs
+@@ -204,11 +204,6 @@
+         self.windows.values()
+     }
+
+-    pub fn visible_space(&self, hosts: &HashMap<ActivityId, OutputHost>) -> Option<&Space<Window>> {
+-        let host_id = self.visible_host_id(hosts)?;
+-        self.host_spaces.get(&host_id)
+-    }
+-
+     pub fn host_space(&self, host_id: &ActivityId) -> Option<&Space<Window>> {
+         self.host_spaces.get(host_id)
+     }
+@@ -263,10 +258,9 @@
+     pub fn sync_hosts(&mut self, hosts: &HashMap<ActivityId, OutputHost>, output: &Output) {
+         let mut assigned_hosts = HashSet::new();
+         assigned_hosts.extend(self.surface_to_host.values().cloned());
+-        let visible_host = self.visible_host_id(hosts);
+         for host_id in hosts.keys().chain(assigned_hosts.iter()) {
+             let space = self.host_spaces.entry(host_id.clone()).or_default();
+-            if visible_host.as_ref() == Some(host_id) {
++            if hosts.get(host_id).is_some_and(|h| h.egl_surface.is_some()) {
+                 space.map_output(output, (0, 0));
+             } else {
+                 space.unmap_output(output);
+--- a/compositor/src/event_loop.rs
++++ b/compositor/src/event_loop.rs
+@@ -1289,9 +1289,8 @@
+         error!("flush_clients error in frame tick: {}", e);
+     }
+
+-    // Only the foreground bound host renders. Background hosts neither
+-    // render nor get frame callbacks; hidden commits can mark the
+-    // compositor dirty without triggering hidden texture imports.
++    // A freeform Activity can be visible without keyboard focus. Keep
++    // static hosts out of the swap loop when another client animates.
+     if data.needs_render && render_visible_host(data) {
+         data.needs_render = false;
+         // Presentation feedback and wl_buffer.release from the render.
+@@ -1310,9 +1309,7 @@
+ }
+
+ fn visible_host_renderable(data: &TawcState) -> bool {
+-    data.desktop_visible_host_id()
+-        .and_then(|id| data.hosts.get(&id))
+-        .is_some_and(|host| host.egl_surface.is_some())
++    data.hosts.values().any(|host| host.egl_surface.is_some())
+ }
+
+ /// How long nothing may be connected before the compositor stops. Not
+@@ -1353,9 +1350,20 @@
+ }
+
+ pub(crate) fn render_visible_host(data: &mut TawcState) -> bool {
+-    let Some(id) = data.desktop_visible_host_id() else {
+-        return false;
+-    };
++    let dirty = std::mem::take(&mut data.dirty_hosts);
++    let mut ids: Vec<_> = data.hosts.iter()
++        .filter(|(id, host)| host.egl_surface.is_some() && (dirty.is_empty() || dirty.contains(*id)))
++        .map(|(id, _)| id.clone()).collect();
++    ids.sort_by_key(|id| data.desktop.foreground_host() != Some(id));
++    for id in ids {
++        if !render_host(data, id.clone()) {
++            data.dirty_hosts.insert(id);
++        }
++    }
++    data.dirty_hosts.is_empty()
++}
++
++pub(crate) fn render_host(data: &mut TawcState, id: ActivityId) -> bool {
+     let Some(host) = data.hosts.get(&id) else {
+         return false;
+     };
+@@ -1387,7 +1395,7 @@
+             0 => monotonic_now(),
+             ns => Duration::from_nanos(ns as u64),
+         };
+-        render::report_presentation_feedback(data, time);
++        render::report_presentation_feedback(data, &id, time);
+         if data.launch_first_frame.contains(&id) && data.launch_host_has_content(&id) {
+             data.launch_first_frame.remove(&id);
+             crate::launch_shown_from_native(&id);
+@@ -1481,7 +1489,7 @@
+             data.sync_advertised_output_to_host_if_visible(&activity_id);
+             data.sync_desktop_hosts();
+             // Reconfigure existing toplevels with the new logical size.
+-            reconfigure_all_toplevels(data);
++            reconfigure_toplevels(data, Some(&activity_id));
+             data.needs_render = true;
+             info!(
+                 "Host registered: {} ({}x{}) — bound={}, total hosts={}",
+@@ -1489,6 +1497,7 @@
+                 data.hosts.get(&activity_id).map(|h| h.egl_surface.is_some()).unwrap_or(false),
+                 data.hosts.len(),
+             );
++            data.dirty_hosts.insert(activity_id.clone());
+             if render_visible_host(data) {
+                 data.needs_render = false;
+             }
+@@ -1496,6 +1505,9 @@
+         SurfaceEvent::SurfaceChanged { activity_id, width, height } => {
+             let scale = data.output_scale;
+             if let Some(host) = data.hosts.get_mut(&activity_id) {
++                if host.physical_size.w == width && host.physical_size.h == height {
++                    return;
++                }
+                 host.update_size(width, height, scale);
+             } else {
+                 info!("SurfaceChanged for unknown host {}", activity_id);
+@@ -1503,16 +1515,16 @@
+             }
+             data.sync_advertised_output_to_host_if_visible(&activity_id);
+             data.sync_desktop_hosts();
+-            reconfigure_all_toplevels(data);
++            reconfigure_toplevels(data, Some(&activity_id));
++            data.dirty_hosts.insert(activity_id);
+             data.needs_render = true;
+-            if render_visible_host(data) {
+-                data.needs_render = false;
+-            }
+         }
+         SurfaceEvent::SurfaceDestroyed { activity_id } => {
+             clear_pointer_focus_for_host(data, &activity_id);
+             if let Some(host) = data.hosts.get_mut(&activity_id) {
+                 host.drop_surface();
++                data.dirty_hosts.remove(&activity_id);
++                data.sync_desktop_hosts();
+                 info!("Host {} surface dropped (record retained)", activity_id);
+             }
+         }
+@@ -1636,7 +1648,7 @@
+     for surface in live_surfaces(state) {
+         state.send_surface_scale(&surface);
+     }
+-    reconfigure_all_toplevels(state);
++    reconfigure_toplevels(state, None);
+     state.needs_render = true;
+     info!(
+         "Output scale changed: {:.2} logical={}x{}",
+@@ -1689,15 +1701,13 @@
+             s.states.unset(XdgState::Suspended);
+         } else {
+             s.states.unset(XdgState::Activated);
+-            // xdg-shell v6 introduced `Suspended`. Smithay only emits
+-            // it to clients on protocol version >= 6; for older
+-            // clients the unset Activated is the signal.
+-            s.states.set(XdgState::Suspended);
++            // Android focus determines input. Surface lifetime determines visibility.
++            s.states.unset(XdgState::Suspended);
+         }
+     });
+ }
+
+-fn reconfigure_all_toplevels(state: &mut TawcState) {
++fn reconfigure_toplevels(state: &mut TawcState, resized: Option<&ActivityId>) {
+     // Each toplevel uses its own host's real SurfaceView size. If the
+     // Activity has not registered yet, leave the configure pending rather
+     // than sending a service-side display-size guess or configure(0,0).
+@@ -1716,6 +1726,7 @@
+         else {
+             continue;
+         };
++        if resized.is_some_and(|id| id != host_id) { continue; }
+         if state.configure_toplevel_for_host(toplevel, host_id).is_some() {
+             toplevel.send_pending_configure();
+         }
+--- a/compositor/src/render.rs
++++ b/compositor/src/render.rs
+@@ -774,11 +774,10 @@
+ pub fn send_frame_callbacks(state: &TawcState, time: Duration) {
+     let output = &state.output;
+
+-    let Some(visible_space) = state.desktop.visible_space(&state.hosts) else {
+-        return;
+-    };
+-
+-    for window in visible_space.elements() {
++    for window in state.hosts.iter()
++        .filter(|(_, host)| host.egl_surface.is_some())
++        .filter_map(|(id, _)| state.desktop.host_space(id))
++        .flat_map(|space| space.elements()) {
+         window.send_frame(
+             output,
+             time,
+@@ -793,9 +792,9 @@
+ /// Answer `wp_presentation` feedback for the frame just swapped on the
+ /// visible host. `time` is the vsync the frame was rendered on, an
+ /// approximation of when it reaches the panel.
+-pub fn report_presentation_feedback(state: &TawcState, time: Duration) {
++pub fn report_presentation_feedback(state: &TawcState, id: &crate::host::ActivityId, time: Duration) {
+     let output = &state.output;
+-    let Some(visible_space) = state.desktop.visible_space(&state.hosts) else {
++    let Some(visible_space) = state.desktop.host_space(id) else {
+         return;
+     };
+     let mut feedback = OutputPresentationFeedback::new(output);

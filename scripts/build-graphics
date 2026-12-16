@@ -9,8 +9,14 @@ patches="$(cd "$(dirname "$0")/../upstream" && pwd)"
 project="$(dirname "$patches")"
 
 cd "$tawc"
+# The multi-window patch replaces part of the earlier present hook. Undo
+# just that last layer before checking the incremental patch series.
+if git apply --reverse --check "$patches/tawc-multiwindow.patch" 2>/dev/null; then
+    git apply --reverse "$patches/tawc-multiwindow.patch"
+fi
 for patch_file in "$patches/tawc-libtool.patch" "$patches/tawc-tabs.patch" "$patches/tawc-libhybris.patch" \
-    "$patches/tawc-window-origin.patch" "$patches/tawc-uml-present.patch" "$patches/tawc-uml-scanout.patch"; do
+    "$patches/tawc-window-origin.patch" "$patches/tawc-uml-present.patch" "$patches/tawc-uml-scanout.patch" \
+    "$patches/tawc-multiwindow.patch"; do
     if ! git apply --reverse --check "$patch_file" 2>/dev/null; then
         git apply "$patch_file"
     fi

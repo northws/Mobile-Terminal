@@ -49,6 +49,7 @@ if ! packages_ok 2>/dev/null; then
         -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::Languages=none -o Acquire::Retries=3)
     apt-get "${opts[@]}" update
     apt-get "${opts[@]}" --download-only --no-install-recommends -y install mousepad x11-apps curl \
+        sudo python3-gi gir1.2-gdkpixbuf-2.0 librsvg2-common \
         fonts-wqy-zenhei dbus-x11 xauth x11-utils libnss3 libasound2 libgbm1 libxss1 libxtst6 libdrm2 \
         libxkbcommon0 libatk-bridge2.0-0 libgtk-3-0 chromium chromium-sandbox libgl1-mesa-dri libegl1
     packages_ok || { echo 'APT packages changed. Review and refresh upstream/uml-debs.sha256.' >&2; exit 1; }
@@ -73,10 +74,19 @@ find "$stage" -type f -name '*.deb' -delete
 rmdir "$stage" "$guest/tmp/mobile-terminal-debs" "$guest/tmp/empty-sources"
 unlink "$guest/tmp/empty.list"
 unlink "$guest/usr/sbin/policy-rc.d"
-chroot "$guest" useradd -m -s /bin/bash desktop
+chroot "$guest" useradd -u 1000 -m -s /bin/bash desktop
 unzip -q "$pkg/electron.zip" -d "$guest/opt/electron"
 chmod 4755 "$guest/opt/electron/chrome-sandbox"
 install -m 644 "$root/scripts/uml-electron.js" "$guest/opt/electron/demo.js"
+# The exchange mount projects Android-owned files onto this guest UID/GID.
+[[ $(chroot "$guest" id -u desktop) == 1000 && $(chroot "$guest" id -g desktop) == 1000 ]]
+chroot "$guest" usermod -aG docker desktop
+printf '%s\n' 'desktop ALL=(ALL:ALL) NOPASSWD: ALL' >"$guest/etc/sudoers.d/mobile-terminal"
+chmod 0440 "$guest/etc/sudoers.d/mobile-terminal"
+chroot "$guest" /usr/sbin/visudo -c
+grep -qw mobile-terminal-uml "$guest/etc/hosts" || printf '127.0.1.1 mobile-terminal-uml\n' >>"$guest/etc/hosts"
+install -m 755 "$root/scripts/uml-desktop" "$guest/usr/local/bin/uml-desktop"
+chroot "$guest" /usr/bin/python3 -I -c 'import gi; gi.require_version("GdkPixbuf", "2.0"); from gi.repository import Gio, GdkPixbuf'
 tar -xf "$assets/wayland-guest.tar" -C "$guest/usr/local/bin" ./uml-waypipe ./uml-wayland ./uml-docker-hello
 gpu_stage=$(mktemp -d "$guest/tmp/virgl.XXXXXXXX")
 tar -xf "$assets/virgl-guest.tar" -C "$gpu_stage"
@@ -94,9 +104,10 @@ for page in /usr/local/lib/uml-webgpu/{webgpu-verify.js,uml-chromium-video.cjs,v
 done
 install -m 755 "$root/scripts/uml-guest-init.sh" "$guest/umarm-init"
 install -m 755 "$root/scripts/uml-docker-start.sh" "$guest/usr/local/sbin/mobile-terminal-docker"
+ln -sfn ../sbin/mobile-terminal-docker "$guest/usr/local/bin/mobile-terminal-docker"
 install -m 755 "$root/scripts/uml-verify.sh" "$guest/usr/local/bin/mobile-terminal-verify"
-for bin in /usr/bin/{bash,docker,xeyes,mousepad,chromium,setsid,dbus-run-session} /usr/sbin/{dockerd,ip,runuser} \
-           /opt/electron/electron /usr/local/bin/uml-webgpu /usr/local/bin/uml-wayland /usr/local/bin/uml-docker-hello /umarm-init /usr/local/sbin/mobile-terminal-docker; do
+for bin in /usr/bin/{bash,sudo,setpriv,docker,xeyes,mousepad,chromium,setsid,dbus-run-session} /usr/sbin/{dockerd,ip,runuser} \
+           /opt/electron/electron /usr/local/bin/uml-webgpu /usr/local/bin/uml-wayland /usr/local/bin/uml-docker-hello /usr/local/bin/mobile-terminal-docker /usr/local/bin/uml-desktop /umarm-init /usr/local/sbin/mobile-terminal-docker; do
     chroot "$guest" test -x "$bin" || { echo "Missing $bin"; exit 1; }
 done
 for program in /usr/bin/{mousepad,xeyes} /usr/lib/chromium/chromium /opt/electron/electron; do

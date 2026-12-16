@@ -64,6 +64,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -226,14 +227,25 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     var confirmApp by remember { mutableStateOf<LinuxApp?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(service.selected, dock, settings) { keyboard?.hide() }
-    var apps by remember { mutableStateOf<List<LinuxApp>?>(null) }
+    var apps by remember(service.backendChoice) { mutableStateOf<List<LinuxApp>?>(null) }
     var scanError by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    val scanning = ready && tawcBackend && (dock || settings)
+    val scanning = ready && (dock || (tawcBackend && settings))
     LaunchedEffect(scanning, ready, service.backendChoice, graphics.installRevision, refresh) {
-        if (!scanning) {
-            if (ready && !tawcBackend) apps = emptyList()
-            return@LaunchedEffect
+        if (!scanning) return@LaunchedEffect
+        if (!tawcBackend) {
+            val desktop = service.uml.desktop()
+            while (true) {
+                try {
+                    desktop.changes()?.let { apps = it }
+                    scanError = false
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    scanError = true
+                }
+                delay(1500)
+            }
         }
         graphics.detectGraphics(includeChromium = true)
         scanError = false
@@ -336,8 +348,14 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                             else listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad, Builtin.Xeyes,
                                 Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles,
                                 Builtin.ChromiumGpu, Builtin.ElectronGpu),
-                        open = { app ->
+                        open = open@{ app ->
                             keyboard?.hide()
+                            if (!tawcBackend) {
+                                start(Intent(TerminalService.UML_APP)
+                                    .putExtra(TerminalService.APP_ID, UmlAction.DESKTOP.name)
+                                    .putExtra(TerminalService.UML_DESKTOP_KEY, app.id))
+                                return@open
+                            }
                             val existing = graphics.existingElectron(app)
                             when {
                                 existing != null -> activateTab(existing)

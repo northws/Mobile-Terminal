@@ -1,5 +1,21 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta14 · 普通用户、程序坞和独立窗口，2026-12-16
+
+**构建和范围**
+
+- Windows + WSL2。重编 4 KiB 和 16 KiB UML 内核、TAWC 合成器。从锁定的 Debian 12 ARM64 源盘和软件包缓存重建 16 GiB 稀疏模板，`visudo -c`、依赖、`dpkg --audit`、只读 e2fsck 和 APK 内 9 个 UML 可执行文件校验通过。压缩磁盘 SHA-256 为 `5305086b5270cfc37aae87e35fecf0b8e03c47855a60fa5577b473a9f12cd8e6`。
+- `:app:testDebugUnitTest`、调试应用和设备测试包构建通过。标准包 `dev.warpterminal.mobile.beta` SHA-256 为 `16ab2ab0b37ed36b27476043db6e5b1932a1f1e8ab1be1d9e97d8c5d413f7aaa`，隔离包 `.beta.wgpu` 为 `139e052fc62337676cc9a2532aeb7a10a2b9ff704fb47b4284c2b965d0d1554e`。两包签名验证成功，68 个原生库和 UML 资源逐一相同。
+- 主机通过控制台、Wayland 分片与 scanout、Xvfb/XCB、Docker 镜像校验、媒体帧、Chromium 安装器、同步 fd、AHB 池和 Lavapipe Vulkan 1.1/1.4 测试。QEMU ARM64 在模板中以 `desktop` 运行 `python3 -I test-uml-desktop.py /usr/local/bin/uml-desktop`，验证应用扫描、隐藏、带空格参数、连续编辑、绝对路径 SVG 替换、延迟写入主题图标和删除。原版 beta13 只读盘加临时 overlay 演练离线升级，15 个包、sudoers、用户组、启动脚本比对和应用清单通过。未在用户原盘执行升级。
+
+**荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，4 KiB，Adreno 840**
+
+- 隔离包 `UmlSessionTest` 使用全新临时盘和 `-e uml true -e umlCpus 4 -e umlMemoryMiB 3072 -e dockerHello true`，耗时 99.359 秒。客体报告 4 核、3,079,316 KiB，UID 1000、`sudo -n id -u`、控制目录不可读、双向文件交换通过。实际拉取固定摘要的 ARM64 hello-world，验证输出，根盘只读重挂载，正常关机。允许镜像站，未单独确认本轮拉取使用哪一站。初测曾因普通用户 PATH 找不到 Docker 管理脚本而失败，最终模板在 `/usr/local/bin` 加入链接后通过。
+- 标准包首次选择 UML、6 核、4096 MiB。保持程序坞打开，延时执行 `sudo dpkg -i` 安装本地测试包，出现 `UML Desktop Probe` 和包内 hicolor SVG。点击打开原生 Wayland Mousepad，关窗弹出保存确认。`dpkg -P` 后程序坞自动移除入口。初测另覆盖用户级 `.desktop` 和绝对路径图标。
+- 多窗口和浏览器测量使用同版初测隔离包 `297e5cfa9428ec45aec5cd52cbcbaf3f7742dfaa5a6cf4543db24e88ae076d31`。最终包另改了客体图标监听及 Docker 路径。电脑模式用 `dumpsys SurfaceFlinger --latency` 读取独立窗口 SurfaceView 实际呈现时间。VirGL 示例聚焦 27.62 FPS，主窗口遮挡部分区域、独立窗口失焦后依次为 27.54、28.52、25.31 FPS。最大化到 3200×2136 后为 27.52、26.38 FPS。各组 P50 为 33.33 ms，P95 为 50 ms。AHB 直显 12,480 次，回退 0，分配 3、复用 12,477。示例本身为 480×320、每帧休眠 30 ms，数据仅反映持续呈现，未测最大化动画的逐帧耗时。
+- 最大化主窗口中，随包 Chromium 的 WebGL 1/2 均读回蓝绿两帧，ANGLE 报告 virgl、Adreno 840、GLES 3.2。Bing 搜索结果加载 3.366 秒，三轮滚动 P95 为 50、17、50 ms，最长 183、50、117 ms。缩放改为 2 时 AHB 尺寸未变，单独启用零拷贝光栅或改为两条光栅线程也没有稳定收益，均未更改默认值。仍有长帧。
+- 本轮没有复测模拟器、16 KiB Android 宿主或完整 tawcroot。APK 仍含 Debian Chromium，本节结果不包含可选重编版的 WebGPU 和网页 MediaCodec。
+
 ## 0.3.0-beta13 · Chromium GPU、Vulkan 描述符索引和视频时间戳，2026-12-16
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00，Adreno 840），Android 17 / API 37，4 KiB 页，PC 模式，无线 ADB。真机仅安装 `dev.warpterminal.mobile.beta.vkqa`，versionCode 30。标准包与隔离包通过签名及资产校验，68 项 UML 资产和原生库逐项相同，设备上的 APK 摘要与隔离包一致。未使用 Android 模拟器。两种页大小的内核都重编了，未在 16 KiB Android 宿主上验证，未复测长期后台运行。

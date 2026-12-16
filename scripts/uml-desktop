@@ -1,0 +1,175 @@
+#!/usr/bin/python3 -I
+"""UML desktop catalogue. All three commands run as the logged-in user."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+import gi
+
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import GdkPixbuf, Gio, GLib
+
+DATA = [Path(GLib.get_user_data_dir()), *map(Path, GLib.get_system_data_dirs())]
+SIZES = ('128x128', '96x96', 'scalable', '64x64', '256x256', '48x48', '512x512', '32x32', '24x24', '16x16')
+
+
+def icon_paths(icon):
+    if isinstance(icon, Gio.FileIcon):
+        path = icon.get_file().get_path()
+        if path:
+            yield Path(path)
+    elif isinstance(icon, Gio.ThemedIcon):
+        for name in icon.get_names():
+            if not name or '/' in name or len(name) > 255:
+                continue
+            files = [name] if name.endswith(('.png', '.svg', '.xpm')) else [name + ext for ext in ('.png', '.svg', '.xpm')]
+            for base in [Path.home() / '.icons', *(d / 'icons' for d in DATA)]:
+                for theme in ('hicolor', 'Adwaita'):
+                    for size in SIZES:
+                        directory = base / theme / size / 'apps'
+                        if directory.is_dir():
+                            for filename in files:
+                                yield directory / filename
+            for directory in DATA:
+                for filename in files:
+                    yield directory / 'pixmaps' / filename
+
+
+def png(icon):
+    for path in icon_paths(icon):
+        try:
+            if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+                continue
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 128, 128, True)
+            ok, data = pixbuf.save_to_bufferv('png', [], [])
+            if ok and len(data) <= 80 * 1024:
+                return base64.b64encode(data).decode('ascii')
+        except (GLib.Error, OSError):
+            continue
+    return ''
+
+
+def entries():
+    for app in Gio.AppInfo.get_all():
+        if not isinstance(app, Gio.DesktopAppInfo) or not app.should_show() or app.get_boolean('Terminal'):
+            continue
+        desktop_id = app.get_id()
+        if not desktop_id or not app.get_commandline():
+            continue
+        yield hashlib.sha256(desktop_id.encode()).hexdigest(), app
+
+
+def scan():
+    rows = []
+    budget = 6 * 1024 * 1024
+    for key, app in sorted(entries(), key=lambda pair: pair[1].get_display_name().casefold()):
+        name = ' '.join(app.get_display_name().split())[:120]
+        if not name:
+            continue
+        icon = png(app.get_icon()) if budget > 0 else ''
+        if len(icon) > budget:
+            icon = ''
+        budget -= len(icon)
+        builtin = {'chromium.desktop': 'Chromium', 'org.xfce.mousepad.desktop': 'Mousepad'}.get(app.get_id(), '')
+        rows.append(dict(key=key, name=name, icon=icon, builtin=builtin))
+        if len(rows) == 512:
+            break
+    print(json.dumps(rows, ensure_ascii=False, separators=(',', ':')))
+
+
+def watch():
+    # GIO handles additions, edits, user overrides and deletions. Coalesce
+    # package-manager bursts and also notice newly created XDG directories.
+    monitor = Gio.AppInfoMonitor.get()
+    pending = None
+    watches = {}
+
+    def publish():
+        nonlocal pending
+        pending = None
+        # get_all() re-arms AppInfoMonitor after each notification. Watch
+        # icons as well, since an installer can write them after the entry.
+        paths = set()
+        for _, app in entries():
+            icon = app.get_icon()
+            if isinstance(icon, Gio.FileIcon):
+                paths.update(icon_paths(icon))
+            if len(paths) >= 512:
+                break
+        for base in [Path.home() / '.icons', *(d / 'icons' for d in DATA)]:
+            for theme in ('hicolor', 'Adwaita'):
+                for size in SIZES:
+                    directory = base / theme / size / 'apps'
+                    if directory.is_dir():
+                        paths.add(directory)
+        paths.update(d / 'pixmaps' for d in DATA if (d / 'pixmaps').is_dir())
+        for path in watches.keys() - paths:
+            watches.pop(path).cancel()
+        for path in paths - watches.keys():
+            try:
+                watcher = Gio.File.new_for_path(str(path)).monitor(Gio.FileMonitorFlags.NONE, None)
+                watcher.connect('changed', changed)
+                watches[path] = watcher
+            except GLib.Error:
+                pass
+        print('changed', flush=True)
+        return False
+
+    def changed(*_):
+        nonlocal pending
+        if pending is None:
+            pending = GLib.timeout_add(1200, publish)
+
+    stamps = {}
+
+    def poll():
+        for base in DATA:
+            for path in (base / 'applications', base / 'icons/hicolor', base / 'pixmaps'):
+                try:
+                    stamp = path.stat().st_mtime_ns
+                except OSError:
+                    stamp = None
+                if path in stamps and stamps[path] != stamp:
+                    changed()
+                stamps[path] = stamp
+        return True
+
+    monitor.connect('changed', changed)
+    poll()
+    publish()
+    GLib.timeout_add_seconds(3, poll)
+    GLib.MainLoop().run()
+
+
+def launch(key):
+    # GIO expands field codes and honours Path. Keep the waypipe server
+    # and private session bus alive until the launched process exits.
+    for identity, app in entries():
+        if identity != key:
+            continue
+        children = []
+        flags = GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.DO_NOT_REAP_CHILD
+        app.launch_uris_as_manager([], None, flags, None, None,
+                                   lambda _app, pid, *_: children.append(pid), None)
+        if not children:
+            raise SystemExit('The application did not start a local process')
+        for pid in children:
+            _, status = os.waitpid(pid, 0)
+        raise SystemExit(os.waitstatus_to_exitcode(status))
+    raise SystemExit('Desktop entry no longer available')
+
+
+if __name__ == '__main__':
+    if os.geteuid() == 0:
+        raise SystemExit('Use the desktop account')
+    if sys.argv[1:] == ['scan']:
+        scan()
+    elif sys.argv[1:] == ['watch']:
+        watch()
+    elif len(sys.argv) == 3 and sys.argv[1] == 'launch':
+        launch(sys.argv[2])
+    else:
+        raise SystemExit('Usage: uml-desktop scan | watch | launch KEY')

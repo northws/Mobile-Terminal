@@ -22,7 +22,7 @@ import android.os.Build
 internal enum class UmlAction(val request: String) {
     DOCKER("start-docker"), MOUSEPAD("mousepad"), XEYES("xeyes"), CHROMIUM("chromium"),
     ELECTRON("electron"), GLES("gles"), VIRGL("virgl"),
-    CHROMIUMGPU("chromium-gpu"), ELECTRONGPU("electron-gpu"), SHUTDOWN("shutdown"),
+    CHROMIUMGPU("chromium-gpu"), ELECTRONGPU("electron-gpu"), DESKTOP("app"), SHUTDOWN("shutdown"),
 }
 
 internal fun umlSupported() = Build.VERSION.SDK_INT >= 30 && "arm64-v8a" in Build.SUPPORTED_ABIS &&
@@ -167,7 +167,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     fun beginSession() {
         check(!active)
         prepareRunner()
-        val markers = UmlAction.entries.map { "req-${it.request}" } +
+        val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
+            UmlAction.entries.map { "req-${it.request}" } +
             listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13",
                 "draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
@@ -246,9 +247,15 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     // Empty, fixed-name markers coalesce duplicate requests. No shell input crosses this boundary.
-    fun request(action: UmlAction) {
+    fun desktop() = UmlDesktop(File(control, "apps.json"))
+
+    fun request(action: UmlAction, desktopKey: String? = null) {
         check(active) { "UML 客体尚未启动" }
-        File(control, "req-${action.request}").createNewFile()
+        val marker = if (action == UmlAction.DESKTOP) {
+            require(desktopKey != null && umlDesktopKey.matches(desktopKey))
+            "req-app-$desktopKey"
+        } else "req-${action.request}"
+        File(control, marker).createNewFile()
     }
 
     // Only an explicit Wayland launch exposes the compositor to this guest.

@@ -36,6 +36,7 @@ control=/mnt/mobile-terminal-control
 if mount -t hostfs -o exchange none /host; then
     mkdir -p /host/Downloads
     [ -e /root/Downloads ] || ln -s /host/Downloads /root/Downloads
+    runuser -u desktop -- ln -sT /host/Downloads /home/desktop/Downloads 2>/dev/null || true
 else
     echo 'File exchange unavailable.' >&2
 fi
@@ -98,6 +99,17 @@ gles_demo() {
     echo 'GLES request timed out.'
 }
 
+publish_apps() {
+    # Only the init process sees the control mount. Parse desktop files and
+    # render icons without privileges, and publish only complete snapshots.
+    cd /home/desktop || return 1
+    runuser -u desktop -- /usr/local/bin/uml-desktop watch | while read -r change; do
+        if timeout 45 runuser -u desktop -- /usr/local/bin/uml-desktop scan >"$control/apps.next"; then
+            mv -f "$control/apps.next" "$control/apps.json"
+        fi
+    done
+}
+
 watch_requests() {
     while :; do
         for action in shutdown start-docker mousepad xeyes chromium electron chromium-gpu electron-gpu gles virgl; do
@@ -125,6 +137,11 @@ watch_requests() {
                         fi
                     ) & ;;
             esac
+        done
+        for marker in "$control"/req-app-*; do
+            key=${marker##*/req-app-}
+            [[ $key =~ ^[0-9a-f]{64}$ && -f $marker ]] && rm "$marker" || continue
+            desktop_app "${bridge[@]}" /usr/local/bin/uml-desktop launch "$key" &
         done
         sleep 1
     done
@@ -162,6 +179,18 @@ flags=(--ozone-platform="$ozone" --disable-gpu --ipc-connection-timeout=300)
 # In-process Viz can block the Wayland event thread on close with two Ozone windows.
 if [[ $ozone == x11 ]]; then flags+=(--in-process-gpu); fi
 touch "$control/virgl-icd-v5" "$control/virgl-dock-v4" "$control/virgl-installed"
+# Older disks using just the Wayland tool update keep their original login.
+login=(/bin/bash --login -i)
+login_home=/root
+if [[ -x /usr/bin/sudo && -f /etc/sudoers.d/mobile-terminal ]]; then
+    login_home=/home/desktop
+    login=(setpriv --reuid=desktop --regid=desktop --init-groups env HOME="$login_home"
+        USER=desktop LOGNAME=desktop XDG_RUNTIME_DIR=/run/desktop "${login[@]}")
+    echo 'Logged in as desktop. Use sudo for administration inside UML.'
+fi
+if [[ -x /usr/local/bin/uml-desktop ]] && mountpoint -q "$control"; then
+    publish_apps </dev/null &
+fi
 echo 'Mobile Terminal UML Debian. Use exit to power off, mobile-terminal-verify to test networking and Docker.'
 while :; do
     # A shutdown request interrupts wait. If the disk stays busy, resume the
@@ -169,7 +198,7 @@ while :; do
     shutdown_requested=0
     trap 'shutdown_requested=1' USR1 TERM
     if [[ -z ${login_pid:-} ]] || ! kill -0 "$login_pid" 2>/dev/null; then
-        setsid --ctty --wait /bin/bash --login -i </dev/console >/dev/console 2>&1 &
+        (cd "$login_home" && exec setsid --ctty --wait "${login[@]}") </dev/console >/dev/console 2>&1 &
         login_pid=$!
     fi
     if mountpoint -q "$control"; then

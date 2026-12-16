@@ -1,6 +1,7 @@
 #!/bin/bash
 # Accommodate slow starts under UML without racing dockerd's internal containerd timeout.
 set -eu
+if (( EUID != 0 )); then exec sudo -- /usr/local/sbin/mobile-terminal-docker; fi
 exec 9>/run/mobile-terminal-docker.lock
 flock -n 9 || { echo 'Docker is starting.'; exit 0; }
 ready() { curl -fs --max-time 3 --unix-socket /run/docker.sock http://localhost/_ping | grep -qx OK; }

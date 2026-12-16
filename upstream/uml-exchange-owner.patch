@@ -1,0 +1,37 @@
+diff --git a/fs/hostfs/hostfs_kern.c b/fs/hostfs/hostfs_kern.c
+index abe86d72d..4ab8a7fba 100644
+--- a/fs/hostfs/hostfs_kern.c
++++ b/fs/hostfs/hostfs_kern.c
+@@ -24,6 +24,7 @@
+ #include <kern.h>
+
+ struct hostfs_fs_info {
++	bool exchange;
+ 	char *host_root_path;
+ };
+
+@@ -499,9 +500,13 @@ static const struct address_space_operations hostfs_aops = {
+
+ static int hostfs_inode_update(struct inode *ino, const struct hostfs_stat *st)
+ {
++	const struct hostfs_fs_info *fsi = ino->i_sb->s_fs_info;
++
++	/* Android owns the private files. Project only the exchange mount
++	 * onto the guest desktop account, never the control mount. */
+ 	set_nlink(ino, st->nlink);
+-	i_uid_write(ino, st->uid);
+-	i_gid_write(ino, st->gid);
++	i_uid_write(ino, fsi->exchange ? 1000 : st->uid);
++	i_gid_write(ino, fsi->exchange ? 1000 : st->gid);
+ 	inode_set_atime_to_ts(ino, (struct timespec64){
+ 			st->atime.tv_sec,
+ 			st->atime.tv_nsec,
+@@ -931,6 +936,8 @@ static int hostfs_fill_super(struct super_block *sb, struct fs_context *fc)
+ 	struct inode *root_inode;
+ 	int err;
+
++	fsi->exchange = !strncmp(fsi->host_root_path, root_ino, strlen(root_ino)) &&
++		!strcmp(fsi->host_root_path + strlen(root_ino), "/exchange");
+ 	sb->s_blocksize = 1024;
+ 	sb->s_blocksize_bits = 10;
+ 	sb->s_magic = HOSTFS_SUPER_MAGIC;

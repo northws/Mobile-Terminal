@@ -109,10 +109,12 @@ class UmlSessionTest {
                                 } else if (dockerHello) {
                                     record("pull")
                                     "uml-docker-hello --allow-mirror"
-                                } else "${proxy}mobile-terminal-verify"
+                                } else "sudo -n ${proxy}mobile-terminal-verify"
                                 val command = ("printf '\\nUML-RESOURCES %s %s\\n' \"\$(getconf _NPROCESSORS_ONLN)\" " +
                                     "\"\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)\"; " +
-                                    "cp /host/Downloads/host /host/guest && $check " +
+                                    "test \$(id -u) = 1000 && test \$(sudo -n id -u) = 0 && " +
+                                    "test ! -r /mnt/mobile-terminal-control && test \$HOME = /home/desktop && " +
+                                    "cp ~/Downloads/host /host/guest && $check " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
                                 sink.writeInt(command.size)
                                 sink.write(command)

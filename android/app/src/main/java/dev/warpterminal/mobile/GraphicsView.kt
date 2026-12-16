@@ -14,6 +14,13 @@ import me.phie.tawc.compositor.TawcInputConnection
 
 internal class GraphicsView(context: Context, val windowId: String) : SurfaceView(context), SurfaceHolder.Callback {
     private var ready = false
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private val resize = Runnable {
+        if (ready && NativeBridge.isAttached(this)) {
+            NativeBridge.nativeOnActivitySurfaceChanged(windowId, surfaceWidth, surfaceHeight)
+        }
+    }
     private var input: TawcInputConnection? = null
     private var inputType = EditorInfo.TYPE_CLASS_TEXT
     private var inputOptions = 0
@@ -45,8 +52,13 @@ internal class GraphicsView(context: Context, val windowId: String) : SurfaceVie
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (ready && surfaceWidth == width && surfaceHeight == height) return
+        surfaceWidth = width
+        surfaceHeight = height
         if (ready) {
-            if (NativeBridge.isAttached(this)) NativeBridge.nativeOnActivitySurfaceChanged(windowId, width, height)
+            // Freeform maximize can report several intermediate sizes per frame.
+            removeCallbacks(resize)
+            postOnAnimation(resize)
         } else {
             ready = true
             NativeBridge.attach(this)
@@ -63,6 +75,7 @@ internal class GraphicsView(context: Context, val windowId: String) : SurfaceVie
     }
 
     private fun releaseSurface() {
+        removeCallbacks(resize)
         gestures.cancel()
         if (ready && NativeBridge.isAttached(this)) {
             hideKeyboard()

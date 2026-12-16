@@ -110,7 +110,9 @@ internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
     var query by rememberSaveable { mutableStateOf("") }
     val filter = query.trim()
     val entries = builtins.filter { it.title.contains(filter, ignoreCase = true) }
-    val matching = remember(apps, filter) { apps.orEmpty().filter { it.displayName.contains(filter, ignoreCase = true) } }
+    val matching = remember(apps, filter) { apps.orEmpty().filter {
+        it.umlBuiltin == null && it.displayName.contains(filter, ignoreCase = true)
+    } }
     Column(modifier.padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         GlassPanel(Modifier.padding(vertical = 8.dp).widthIn(max = 430.dp).fillMaxWidth(), CircleShape) {
             TextField(query, { query = it }, placeholder = { Text("搜索应用") }, singleLine = true,
@@ -125,26 +127,39 @@ internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
         else if (apps == null) LinearProgressIndicator(Modifier.fillMaxWidth(.45f))
         if (apps != null && matching.isEmpty() && entries.isEmpty()) Text("未找到匹配的应用", Modifier.padding(16.dp))
         LinuxAppGrid(matching, graphics.appIcons, Modifier.widthIn(max = 1120.dp).fillMaxWidth().weight(1f),
-            open, entries, terminalAvailable, builtin)
+            open, entries, terminalAvailable, builtin, apps.orEmpty().filter { it.umlBuiltin != null })
     }
 }
 
 @Composable
 internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: Modifier,
     open: (LinuxApp) -> Unit, builtins: List<Builtin> = emptyList(), terminalAvailable: Boolean = true,
-    builtin: (Builtin) -> Unit = {}) {
+    builtin: (Builtin) -> Unit = {}, builtinApps: List<LinuxApp> = emptyList()) {
     val pixels = with(LocalDensity.current) { 56.dp.roundToPx().coerceAtMost(256) }
-    val cache = remember(icons, pixels) { LruCache<String, Bitmap>(64) }
+    val cache = remember(icons, pixels) { LruCache<LinuxApp, Bitmap>(64) }
     val visibleApps = remember(apps) { apps.distinctLaunchers() }
     LazyVerticalGrid(columns = GridCells.Adaptive(96.dp), modifier = modifier, contentPadding = PaddingValues(vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(builtins, key = { it }) { entry ->
-            AppTile(entry.title, terminalAvailable, { builtin(entry) }) { BuiltinIcon(entry) }
+            val source = when (entry) {
+                Builtin.ChromiumGpu -> Builtin.Chromium
+                else -> entry
+            }
+            val png = builtinApps.firstOrNull { it.umlBuiltin == source }?.umlPng
+            val bitmap by produceState<Bitmap?>(null, png) {
+                value = png?.let { withContext(Dispatchers.Default) { decodeUmlIcon(it) } }
+            }
+            AppTile(entry.title, terminalAvailable, { builtin(entry) }) {
+                val icon = bitmap
+                if (icon == null) BuiltinIcon(entry)
+                else Image(icon.asImageBitmap(), contentDescription = null, modifier = Modifier.size(56.dp))
+            }
         }
         items(visibleApps, key = LinuxApp::id) { app ->
-            val bitmap by produceState<Bitmap?>(cache.get(app.id), cache, app) {
-                value = cache.get(app.id) ?: withContext(Dispatchers.IO) {
-                    icons.load(app, null, pixels)?.also { cache.put(app.id, it) }
+            val bitmap by produceState<Bitmap?>(cache.get(app), cache, app) {
+                value = cache.get(app) ?: withContext(Dispatchers.IO) {
+                    val icon = if (app.umlPng != null) decodeUmlIcon(app.umlPng) else icons.load(app, null, pixels)
+                    icon?.also { cache.put(app, it) }
                 }
             }
             AppTile(app.displayName, open = { open(app) }) {

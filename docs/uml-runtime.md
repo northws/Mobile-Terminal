@@ -6,7 +6,7 @@
 
 Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so`、`libumlconsole.so`、`libwaypipe.so` 和 `libvirgl.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件均为独立可执行程序。内核、stub、umnetx 和控制台静态链接，Waypipe 和 VirGL 程序使用 Android 系统动态链接器。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均启用 SMP，并从启动参数读取 CPU 数量。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
 
-`ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。镜像不运行 udev，PID 1 在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。控制台默认是客体 root。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
+`ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。镜像不运行 udev，PID 1 在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。从 beta14 起，PID 1 保留客体 root 权限，用 `setpriv` 和 `--init-groups` 以 `desktop`（UID/GID 1000）启动控制台。主目录为 `/home/desktop`，运行目录为 `/run/desktop`。离线镜像预装 `sudo`，授予 `desktop` 免密管理权限和 `docker` 组成员资格。同一账号下的进程也能获得客体 root 权限，请只安装可信软件。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
 
 ## 多核和客体内存
 
@@ -33,11 +33,38 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 - APK 含 Debian 12 ARM64、Docker、containerd、Chromium、Mousepad、xeyes、中文字体和独立 Electron 示例。安装器边读 gzip 边验 SHA-256，跳过全零块，确认解压长度为 16 GiB 后同步并原子重命名。被取消、校验失败和重试只处理 `.next`。已有正常磁盘优先使用，长度异常时拒绝覆盖。新 APK 内的软件模板只影响新安装，现有磁盘由用户在 Debian 内升级。
 - 一块可写磁盘对应一个 UML 进程和一个可重连的原始控制台。`con0=fd:0,fd:1` 连接宿主 PTY。控制台输入由 Kotlin 和 `uml-console.c` 使用 4 字节大端长度封包，1 到 8192 表示原始字节，0 后接两个 16 位大端整数表示列数和行数。输出直达 Termux VT。tawcroot 继续独占每标签的 Bash、PTY 和 Warp 命令块协议。
-- `hostfs=` 指向 `files/uml/shared`。`exchange` 只挂载到 `/host`，`/root/Downloads` 链接到 `/host/Downloads`。Android 使用系统选择器和既有的目录描述符校验。客体根磁盘、运行缓存和 tawcroot 主目录都不在这个挂载目录中。
+- `hostfs=` 指向 `files/uml/shared`。`exchange` 只挂载到 `/host`，新盘的 `~/Downloads` 链接到 `/host/Downloads`，不会覆盖已有目录。内核只将 `exchange` 挂载的属主映射到客体 UID/GID 1000，保留 Android 私有目录权限和 `control` 原有属主。Android 使用系统选择器和既有的目录描述符校验。客体根磁盘、运行缓存和 tawcroot 主目录都不在这个挂载目录中。
 - `control` 单独挂载到 `/mnt/mobile-terminal-control`。Android 创建固定名称的空请求文件，PID 1 的后台循环按白名单启动服务或应用。主目录和交换目录的文件不会被当成指令，同名重复请求可合并。没有开放控制端口。关机请求先向 dockerd、containerd 和剩余客体进程发送 TERM，再执行 `sync`。根盘只读重挂载成功才会关机。若仍有文件被占用，客体每秒重试一次，最多重试 30 次，然后恢复控制台和控制目录。释放占用后可再次请求关机。关闭控制台仅隐藏，服务持续显示前台通知，Android 13 以上需允许通知。
 - 选择其他环境时，先保存并关闭图形窗口、结束活动终端程序。确认后应用关闭空闲的 tawcroot 会话或请求 UML 关机，等原环境退出后才写入新默认值。切换时两份 Debian 和主目录均保留。
 
 已有盘升级时请先正常关机并备份。APK 更新会更新宿主的 umnetx，客体内的 `/umarm-init` 和 `mobile-terminal-verify` 随初始磁盘安装。不要在客体运行中直接替换 PID 1 正在读取的脚本。旧 inode 可能会保持打开，导致 ext4 无法只读重挂载。
+
+## 程序坞和独立窗口
+
+首次启动客体后，`uml-desktop` 以 `desktop` 身份通过 GIO 枚举 XDG 应用目录，包括 `/usr/share/applications`、`/usr/local/share/applications` 和 `~/.local/share/applications`。隐藏、仅终端运行或缺少启动命令的条目不会显示。支持绝对图标路径、hicolor、Adwaita 和 pixmaps 下的 PNG、SVG、XPM。扫描过程不执行启动命令。更新事件合并约 1.2 秒，应用目录另有 3 秒轮询。Android 在程序坞中每 1.5 秒检查一次原子替换的 `apps.json`。最多显示 512 条，每个图标转为不超过 128×128 的 PNG，图标编码总量限制为 6 MiB。Chromium 和 Mousepad 复用内置入口。
+
+点击条目仅传递 `.desktop` ID 的 SHA-256。客体重新校验可见性，由 GIO 解析参数并启动应用。普通用户无法直接访问控制目录。需要特定 X11 扩展的程序仍可能需要切换兼容模式。调试时可用 `uml-desktop scan` 查看当前列表。
+
+独立窗口各自绑定 Android Surface。TAWC 对仍绑定的窗口发送帧回调，按窗口记录损伤、绘制和呈现反馈。焦点控制输入。Android 销毁 Surface 后停止呈现，重建后再绑定。最大化时 Android 每帧最多提交一次新尺寸，合成器只重新配置对应窗口，保留原始分辨率。
+
+## 升级 beta13 桌面
+
+更新 APK 不会改写已有 ext4。以下离线包适用于原版 beta13 Debian 12 ARM64 盘，提供新版控制台、程序坞和 Docker 脚本。若先前自行修改过 PID 1、Docker 脚本、用户或 sudo 权限，请手动合并。升级会授予 `desktop` 免密 sudo 和 Docker 管理权限。旧文件保留在 `/root`，可用 `sudo` 访问。
+
+先正常关机并备份磁盘，再安装 beta14 APK。构建机完成镜像构建后，运行 `bash scripts/build-uml-desktop-update`，在 `$WARP_BUILD_DIR/uml`（默认 `build/uml`）取得 `desktop-guest.tar` 和校验值。用系统文件选择器导入 tar，启动旧盘并以客体 root 执行以下命令。以下 SHA-256 对应该次测试产物，自行构建时改用自己的校验值。
+
+```sh
+(
+    set -eu
+    cd "$(mktemp -d /tmp/desktop.XXXXXXXX)"
+    cp /host/Downloads/desktop-guest.tar .
+    echo '4110bd1e641d5453b86b17cac295281c8fa63e2532a40959222c3e6cbbd86e0c  desktop-guest.tar' | sha256sum -c -
+    tar xf desktop-guest.tar
+    bash uml-update-desktop.sh --enable-passwordless-sudo
+)
+```
+
+脚本核对原版脚本和包摘要，离线安装依赖，保留 `/umarm-init.before-desktop` 并原子替换启动路径。确认成功后输入 `exit`，待正常关机再启动。用 `id`、`sudo -n id` 和 `ls -ld ~/Downloads` 检查新登录环境。
 
 ## 网络与 Docker
 
@@ -113,7 +140,7 @@ uml-gpu-bench
     cd "$dir"
     cp /mnt/mobile-terminal-control/{wayland,virgl}-guest.tar .
     echo '6f3e924588b5890bad45305847c363e7f6d998cd185ee5fcc9148c3e4991eec1  virgl-guest.tar' | sha256sum -c -
-    echo '01c2cf9857194095d696104b8af092e2e9af00559f777195c562591dc2140511  wayland-guest.tar' | sha256sum -c -
+    echo '162c6daf220e9b3ae6c2ec26aa15cc2532fc0073106b0b4a8626053d9b160bec  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init

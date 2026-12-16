@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Standalone, opt-in update for an unmodified beta13 disk. No Android assets change.
+source "$(dirname "$0")/common"
+out="$artifacts/uml"
+archive="$out/desktop-guest.tar"
+stage=$(mktemp -d "$out/desktop.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/debs"
+for package in sudo python3 python3-minimal python3.11 python3.11-minimal libpython3.11-minimal \
+        libpython3.11-stdlib libpython3-stdlib media-types gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 \
+        libgirepository-1.0-1 python3-gi librsvg2-2 librsvg2-common; do
+    read -r digest name < <(awk -v p="$package" 'index($2,p "_")==1 {print}' "$root/upstream/uml-debs.sha256")
+    install -m644 "$out/pkg/archives/$name" "$stage/debs/$name"
+    echo "$digest  debs/$name" >>"$stage/packages.sha256"
+done
+(cd "$stage" && sha256sum --quiet -c packages.sha256)
+install -m755 "$root/scripts/"{uml-desktop,uml-guest-init.sh,uml-verify.sh,uml-docker-start.sh,uml-update-desktop.sh} "$stage/"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --mode='u+rwX,go+rX,go-w' -cf "$archive.next" -C "$stage" .
+mv "$archive.next" "$archive"
+(cd "$out" && sha256sum desktop-guest.tar | tee desktop-guest.tar.sha256)
