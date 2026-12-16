@@ -121,7 +121,13 @@ watch_requests() {
                 mousepad) desktop_app "${bridge[@]}" mousepad & ;;
                 chromium) desktop_app "${bridge[@]}" chromium "${flags[@]}" --no-first-run about:blank & ;;
                 electron) desktop_app "${bridge[@]}" /opt/electron/electron "${flags[@]}" /opt/electron/demo.js & ;;
-                chromium-gpu|electron-gpu) desktop_app "${bridge[@]}" uml-gpu "--${action%-gpu}" & ;;
+                chromium-gpu)
+                    if [[ $ozone == wayland && -x /opt/chromium-uml/chrome ]]; then
+                        desktop_app uml-wayland uml-gpu --chromium-uml &
+                    else
+                        desktop_app "${bridge[@]}" uml-gpu --chromium &
+                    fi ;;
+                electron-gpu) desktop_app "${bridge[@]}" uml-gpu --electron & ;;
                 gles) gles_demo & ;;
                 virgl)
                     (

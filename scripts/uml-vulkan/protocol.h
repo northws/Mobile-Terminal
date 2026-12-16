@@ -17,6 +17,10 @@ struct query_request {
 enum { QUERY_PROPERTIES, QUERY_BUFFER, QUERY_IMAGE, QUERY_FEATURES, QUERY_MAINTENANCE_3, QUERY_FEATURES_11, QUERY_PROPERTIES_11, QUERY_EXTENSIONS };
 enum { MAP = 1000, UNMAP, UPLOAD, DOWNLOAD, SCAN_ALLOC, SCAN_ACQUIRE, SCAN_PRESENT, SCAN_FREE, SCAN_ALLOC_BGRA };
 #define MAX_WAITS 64u
+/* Keep guest surface capabilities and host scanout validation in sync. */
+#define UML_WSI_USAGE (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | \
+                       VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | \
+                       VK_IMAGE_USAGE_TRANSFER_DST_BIT)
 struct scan_request {
     uint64_t device, queue, image, signal, fence, timeout;
     uint32_t family, width, height, usage, waits;

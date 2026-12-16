@@ -122,6 +122,8 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
         var nextFrame = 0L
         var submitted = 0
         val packet = ByteArray(MAX_PACKET)
+        // Output can arrive before MediaCodec accepts the next compressed packet.
+        val scratch = if (!encode && video == null) ByteArray(w * 2) else null
         val info = MediaCodec.BufferInfo()
         var index = 0L
         while (!stopped) {
@@ -141,7 +143,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                     val slot = codec.dequeueInputBuffer(5_000)
                     if (slot >= 0) {
                         if (!end && encode) {
-                            checkNotNull(codec.getInputImage(slot)).use { transfer(it, frame, w, h, true) }
+                            checkNotNull(codec.getInputImage(slot)).use { transfer(it, frame, w, h, null) }
                         } else if (!end) checkNotNull(codec.getInputBuffer(slot)).put(data, 0, size)
                         codec.queueInputBuffer(slot, 0, size, pts,
                             if (end) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
@@ -176,7 +178,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                             output.writeInt(info.size)
                             output.write(packet, 0, info.size)
                         } else {
-                            checkNotNull(codec.getOutputImage(slot)).use { transfer(it, frame, w, h, false) }
+                            checkNotNull(codec.getOutputImage(slot)).use { transfer(it, frame, w, h, scratch) }
                             output.writeInt(frame.size)
                             if (timed) output.writeLong(info.presentationTimeUs)
                             output.write(frame)
@@ -209,7 +211,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
     }
 
     // I420 on the wire. Android may use padded rows or interleaved chroma planes.
-    private fun transfer(image: Image, frame: ByteArray, w: Int, h: Int, toCodec: Boolean) {
+    private fun transfer(image: Image, frame: ByteArray, w: Int, h: Int, decodeScratch: ByteArray?) {
         val crop = image.cropRect
         require(image.format == ImageFormat.YUV_420_888 && crop.width() == w && crop.height() == h)
         var offset = 0
@@ -219,14 +221,20 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
             val stride = plane.pixelStride
             val width = w / scale
             val start = buffer.position() + crop.left / scale * stride + crop.top / scale * plane.rowStride
+            if (decodeScratch != null) {
+                copyUmlPlane(buffer, start, plane.rowStride, stride, width, h / scale,
+                    frame, offset, decodeScratch)
+                offset += width * (h / scale)
+                return@forEachIndexed
+            }
             for (row in 0 until h / scale) {
                 val base = start + row * plane.rowStride
                 if (stride == 1) {
                     buffer.position(base)
-                    if (toCodec) buffer.put(frame, offset, width) else buffer.get(frame, offset, width)
+                    buffer.put(frame, offset, width)
                 } else for (x in 0 until width) {
                     val pos = base + x * stride
-                    if (toCodec) buffer.put(pos, frame[offset + x]) else frame[offset + x] = buffer.get(pos)
+                    buffer.put(pos, frame[offset + x])
                 }
                 offset += width
             }

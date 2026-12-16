@@ -8,7 +8,6 @@
 #include <sys/mman.h>
 #include <time.h>
 #define WSI_SLOTS 4
-#define WSI_USAGE (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
 struct wsi_slot {
     VkImage image;
     VkDeviceMemory memory;
@@ -73,7 +72,7 @@ static VkResult wrap_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice 
         .supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         .currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         .supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-        .supportedUsageFlags = WSI_USAGE,
+        .supportedUsageFlags = UML_WSI_USAGE,
     };
     return VK_SUCCESS;
 }
@@ -205,7 +204,7 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
     if (info->flags || info->minImageCount < 2 || info->minImageCount > WSI_SLOTS ||
         !info->imageExtent.width || info->imageExtent.width > 4096 ||
         !info->imageExtent.height || info->imageExtent.height > 4096 || info->imageArrayLayers != 1 ||
-        info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || info->imageUsage & ~WSI_USAGE ||
+        info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || info->imageUsage & ~UML_WSI_USAGE ||
         (info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM && info->imageFormat != VK_FORMAT_R8G8B8A8_UNORM) ||
         info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
         info->presentMode != VK_PRESENT_MODE_FIFO_KHR || info->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||

@@ -61,3 +61,35 @@
      representation_and_access = AssociateMailboxUsingSkiaFallback(
          mailbox, flags, device, usage, internal_usage, std::move(view_formats));
    } else {
+--- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
+@@ -4,7 +4,9 @@
+
+ #include "gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.h"
+
++#include <cstdlib>
+ #include <list>
++#include <string_view>
+ #include <utility>
+
+ #include "base/feature.h"
+@@ -156,6 +158,19 @@
+     }
+   }
+
++#if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DAWN)
++  // UML's Vulkan adapter stages WebGPU swap-chain textures through Skia GL.
++  // The GL texture is only used on the compositor side, never imported into Dawn.
++  if (usage.Has(SHARED_IMAGE_USAGE_WEBGPU_SWAP_CHAIN_TEXTURE) &&
++      !usage.Has(SHARED_IMAGE_USAGE_WEBGPU_STORAGE_TEXTURE) &&
++      gr_context_type == GrContextType::kGL &&
++      gl::GetGLImplementation() == gl::kGLImplementationEGLANGLE) {
++    const char* staging = std::getenv("UML_DAWN_STAGING");
++    if (staging && std::string_view(staging) == "1") {
++      return CanCreateTexture(format, size, pixel_data, GL_TEXTURE_2D);
++    }
++  }
++#endif
+   // Only supports WebGPU usages on ANGLE/GL on a Skia/GL context
+   if (usage.HasAny(kWebGPUUsages)) {
+ #if BUILDFLAG(USE_DAWN) && BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)

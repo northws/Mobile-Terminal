@@ -1,0 +1,209 @@
+--- a/fs/hostfs/hostfs_user_exp.c
++++ b/fs/hostfs/hostfs_user_exp.c
+@@ -4,16 +4,14 @@
+ EXPORT_SYMBOL_GPL(stat_file);
+ EXPORT_SYMBOL_GPL(access_file);
+ EXPORT_SYMBOL_GPL(open_file);
+-EXPORT_SYMBOL_GPL(open_dir);
+-EXPORT_SYMBOL_GPL(seek_dir);
+-EXPORT_SYMBOL_GPL(read_dir);
++EXPORT_SYMBOL_GPL(hostfs_open_dir);
++EXPORT_SYMBOL_GPL(hostfs_getdents);
+ EXPORT_SYMBOL_GPL(read_file);
+ EXPORT_SYMBOL_GPL(write_file);
+ EXPORT_SYMBOL_GPL(lseek_file);
+ EXPORT_SYMBOL_GPL(fsync_file);
+ EXPORT_SYMBOL_GPL(replace_file);
+ EXPORT_SYMBOL_GPL(close_file);
+-EXPORT_SYMBOL_GPL(close_dir);
+ EXPORT_SYMBOL_GPL(file_create);
+ EXPORT_SYMBOL_GPL(set_attr);
+ EXPORT_SYMBOL_GPL(make_symlink);
+--- a/fs/hostfs/hostfs.h
++++ b/fs/hostfs/hostfs.h
+@@ -40,14 +40,10 @@
+ extern int stat_file(const char *path, struct hostfs_stat *p, int fd);
+ extern int access_file(char *path, int r, int w, int x);
+ extern int open_file(char *path, int r, int w, int append);
+-extern void *open_dir(char *path, int *err_out);
+-extern void seek_dir(void *stream, unsigned long long pos);
+-extern char *read_dir(void *stream, unsigned long long *pos_out,
+-		      unsigned long long *ino_out, int *len_out,
+-		      unsigned int *type_out);
++extern int hostfs_open_dir(const char *path, long long pos);
++extern int hostfs_getdents(int fd, void *buf, unsigned int size);
+ extern void close_file(void *stream);
+ extern int replace_file(int oldfd, int fd);
+-extern void close_dir(void *stream);
+ extern int read_file(int fd, unsigned long long *offset, char *buf, int len);
+ extern int write_file(int fd, unsigned long long *offset, const char *buf,
+ 		      int len);
+--- a/fs/hostfs/hostfs_user.c
++++ b/fs/hostfs/hostfs_user.c
+@@ -6,7 +6,6 @@
+ #include <stdio.h>
+ #include <stddef.h>
+ #include <unistd.h>
+-#include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <string.h>
+@@ -98,38 +97,32 @@
+ 	else return fd;
+ }
+
+-void *open_dir(char *path, int *err_out)
+-{
+-	DIR *dir;
+-
+-	dir = opendir(path);
+-	*err_out = errno;
+-
+-	return dir;
+-}
+-
+-void seek_dir(void *stream, unsigned long long pos)
+-{
+-	DIR *dir = stream;
+-
+-	seekdir(dir, pos);
+-}
+-
+-char *read_dir(void *stream, unsigned long long *pos_out,
+-	       unsigned long long *ino_out, int *len_out,
+-	       unsigned int *type_out)
+-{
+-	DIR *dir = stream;
+-	struct dirent *ent;
+-
+-	ent = readdir(dir);
+-	if (ent == NULL)
+-		return NULL;
+-	*len_out = strlen(ent->d_name);
+-	*ino_out = ent->d_ino;
+-	*type_out = ent->d_type;
+-	*pos_out = ent->d_off;
+-	return ent->d_name;
++/* Bionic's DIR allocates through UML's malloc wrapper. Avoid scheduling
++ * inside opendir/closedir while a host return address is signed on ARM64.
++ */
++int hostfs_open_dir(const char *path, long long pos)
++{
++	int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++
++	if (fd < 0)
++		return -errno;
++	if (pos && lseek64(fd, pos, SEEK_SET) < 0) {
++		int err = -errno;
++
++		close(fd);
++		return err;
++	}
++	return fd;
++}
++
++int hostfs_getdents(int fd, void *buf, unsigned int size)
++{
++	int n;
++
++	do {
++		n = syscall(SYS_getdents64, fd, buf, size);
++	} while (n < 0 && errno == EINTR);
++	return n < 0 ? -errno : n;
+ }
+
+ int read_file(int fd, unsigned long long *offset, char *buf, int len)
+@@ -185,11 +178,6 @@
+ void close_file(void *stream)
+ {
+ 	close(*((int *) stream));
+-}
+-
+-void close_dir(void *stream)
+-{
+-	closedir(stream);
+ }
+
+ int file_create(char *name, int mode)
+--- a/fs/hostfs/hostfs_kern.c
++++ b/fs/hostfs/hostfs_kern.c
+@@ -7,6 +7,7 @@
+  */
+
+ #include <linux/fs.h>
++#include <linux/dirent.h>
+ #include <linux/magic.h>
+ #include <linux/module.h>
+ #include <linux/mm.h>
+@@ -270,28 +271,49 @@
+
+ static int hostfs_readdir(struct file *file, struct dir_context *ctx)
+ {
+-	void *dir;
+-	char *name;
+-	unsigned long long next, ino;
+-	int error, len;
+-	unsigned int type;
+-
+-	name = dentry_name(file->f_path.dentry);
+-	if (name == NULL)
+-		return -ENOMEM;
+-	dir = open_dir(name, &error);
+-	__putname(name);
+-	if (dir == NULL)
+-		return -error;
+-	next = ctx->pos;
+-	seek_dir(dir, next);
+-	while ((name = read_dir(dir, &next, &ino, &len, &type)) != NULL) {
+-		if (!dir_emit(ctx, name, len, ino, type))
+-			break;
+-		ctx->pos = next;
+-	}
+-	close_dir(dir);
+-	return 0;
++	const size_t header = offsetof(struct linux_dirent64, d_name);
++	char *buf = dentry_name(file->f_path.dentry);
++	int fd, n, error = 0;
++
++	if (!buf)
++		return -ENOMEM;
++	fd = hostfs_open_dir(buf, ctx->pos);
++	if (fd < 0) {
++		__putname(buf);
++		return fd;
++	}
++	/* Reuse the PATH_MAX buffer after open. Commit only accepted cookies:
++	 * a short guest getdents must resume at the first unconsumed entry.
++	 */
++	while ((n = hostfs_getdents(fd, buf, PATH_MAX)) > 0) {
++		int off = 0;
++
++		while (off < n) {
++			struct linux_dirent64 *d = (void *)(buf + off);
++			size_t len, room;
++
++			if (n - off <= header || d->d_reclen <= header ||
++			    d->d_reclen > n - off || d->d_reclen % sizeof(u64)) {
++				error = -EIO;
++				goto out;
++			}
++			room = d->d_reclen - header;
++			len = strnlen(d->d_name, room);
++			if (!len || len == room) {
++				error = -EIO;
++				goto out;
++			}
++			if (!dir_emit(ctx, d->d_name, len, d->d_ino, d->d_type))
++				goto out;
++			ctx->pos = d->d_off;
++			off += d->d_reclen;
++		}
++	}
++	error = n;
++out:
++	close_file(&fd);
++	__putname(buf);
++	return error;
+ }
+
+ static int hostfs_open(struct inode *ino, struct file *file)

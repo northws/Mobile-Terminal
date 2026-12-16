@@ -5,6 +5,7 @@ scripts/** text eol=lf
 # Unified diff context adds one space before the kernel's tab indentation.
 upstream/uml-vector-napi.patch whitespace=-space-before-tab
 upstream/uml-exchange-owner.patch whitespace=-space-before-tab
+upstream/uml-hostfs-getdents.patch whitespace=-space-before-tab
 graphics/*.html text eol=lf
 graphics/*.js text eol=lf
 graphics/warp-x11-egl text eol=lf

@@ -26,7 +26,17 @@ const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
     ...(angleVulkan ? ['--use-angle=vulkan'] : []),
     '--disable-default-apps', '--no-default-browser-check', 'about:blank'],
-    {stdio:['ignore', 'ignore', 'inherit', 'pipe', 'pipe']});
+    {stdio:['ignore', 'ignore', angleVulkan ? 'pipe' : 'inherit', 'pipe', 'pipe']});
+// WebGL readPixels can succeed offscreen even when the native window failed.
+if (angleVulkan) {
+    const lines = require('node:readline').createInterface({input:child.stderr});
+    lines.on('line', line => {
+        console.error(line);
+        if (/eglCreateWindowSurface failed|EGL_BAD_SURFACE|Internal Vulkan error/.test(line)) {
+            process.exitCode = 1;
+        }
+    });
+}
 const finished = once(child, 'close');
 const pending = new Map();
 let serial = 0;
@@ -72,6 +82,10 @@ async function scroll() {
     let previous = start;
     let minY = window.scrollY, maxY = minY;
     const frames = [];
+    const tasks = [];
+    const observer = PerformanceObserver.supportedEntryTypes.includes('longtask')
+        ? new PerformanceObserver(list => tasks.push(...list.getEntries())) : null;
+    observer?.observe({type:'longtask'});
     do {
         const now = await new Promise(requestAnimationFrame);
         const elapsed = now - start;
@@ -82,11 +96,16 @@ async function scroll() {
         const radius = Math.min(460, (document.documentElement.scrollHeight - innerHeight) / 2);
         window.scrollTo(0, Math.round((1 - Math.cos(elapsed / 970)) * radius));
     } while (previous - start < 6200);
+    if (observer) {
+        tasks.push(...observer.takeRecords());
+        observer.disconnect();
+    }
     frames.sort((a, b) => a - b);
     const ms = pct => frames.length ? Math.round(frames[Math.floor(frames.length * pct)]) : null;
     return {frames:frames.length, p50:ms(.5), p95:ms(.95), max:ms(.99999),
         over100:frames.filter(t => t > 100).length, height:document.documentElement.scrollHeight,
-        travel:Math.round(maxY - minY)};
+        travel:Math.round(maxY - minY), longTasks:observer ? tasks.length : null,
+        longestTask:observer ? Math.round(Math.max(0, ...tasks.map(t => t.duration))) : null};
 }
 async function run() {
     let page;
@@ -178,6 +197,14 @@ async function run() {
     }
     const site = mode.replace(/^uml-/, '');
     const url = site === 'results' ? 'https://cn.bing.com/search?q=Chromium' : `https://${site}.bing.com/`;
+    // Keep only renderer timings. Never emit script URLs or document contents.
+    await rpc('Performance.enable', {}, session);
+    async function durations() {
+        const {metrics} = await rpc('Performance.getMetrics', {}, session);
+        return Object.fromEntries(metrics.filter(m =>
+            ['ScriptDuration', 'TaskDuration', 'LayoutDuration', 'RecalcStyleDuration'].includes(m.name)
+        ).map(m => [m.name, m.value]));
+    }
     const start = Date.now();
     await rpc('Page.navigate', {url}, session);
     let status;
@@ -195,7 +222,12 @@ async function run() {
     console.log('load', Date.now() - start, JSON.stringify(status));
     await sleep(site === 'results' ? 6000 : 2200);
     for (let i = 0; i < 3; ++i) {
+        const before = await durations();
         const sample = await evaluate(`(${scroll})()`);
+        const after = await durations();
+        for (const [name, value] of Object.entries(after)) {
+            if (name in before) sample[name + 'Ms'] = Math.round((value - before[name]) * 1000);
+        }
         console.log('scroll', i + 1, JSON.stringify(sample));
         if (!sample.travel || !sample.frames) throw Error('No measurable scroll on this Bing page');
     }

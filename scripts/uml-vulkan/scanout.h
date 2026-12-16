@@ -320,8 +320,7 @@ static void scanout(uint32_t op) {
     struct scan_reply reply = {.status = VK_ERROR_FEATURE_NOT_PRESENT};
     if (op == SCAN_ALLOC || op == SCAN_ALLOC_BGRA) {
         if (!r.width || r.width > 4096 || !r.height || r.height > 4096 || r.family >= 32 ||
-            (r.usage & ~(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) fail();
+            (r.usage & ~UML_WSI_USAGE)) fail();
         if (r.width * r.height > 8388608u) {
             reply.status = VK_ERROR_FORMAT_NOT_SUPPORTED;
             output(&reply, sizeof(reply));

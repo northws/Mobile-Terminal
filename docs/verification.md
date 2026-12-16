@@ -1,5 +1,28 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta15 · Chromium ARM64、原生 Wayland 和六核 UML，2026-12-17
+
+**构建与主机测试**
+
+- 在 32 vCPU、120 GB 内存的 x86_64 构建机上交叉编译 Chromium 156.0.8078.149、ANGLE、Dawn 和媒体支持。ARM64 归档 401,479,680 字节，SHA-256 为 `2fa5891e4ab4f3b332d9bb9a9e91b7bf10f64d765cd3821416726cc81b3fe6b7`。QEMU ARM64 检查依赖、沙箱和版本。16 GiB 新盘保留 Debian 版，加入重编版和新 ICD，离线检查文件系统通过。压缩镜像 SHA-256 为 `ed35cb7a0f8325da49cc3720b9b4e64c04abd7afa5677aff8a7b1de193c177e7`。
+- Windows 和 WSL2 重编 4 KiB 和 16 KiB UML 内核。标准包 SHA-256 为 `b73dc2cf09629465d45b80e20c4755fb9314232e861c5f10a69d9f1839274792`，隔离包 `.beta.wgpu` 为 `03a7266c6fa6f0e974361789b032bdb0c2b298e8f66febf8d4acbdbdc287152f`。APK 签名、9 个 UML 可执行文件和镜像校验通过，两包 68 个原生库及 UML 资源逐项相同。
+- 22 项 Android 本地单元测试全部通过，包括解码平面裁剪、行距、交错色度和末行短缓冲区。主机通过控制台、Wayland 分片与 scanout、Xvfb/XCB、Docker、UMV1、Chromium 安装器、同步 fd、AHB 池和 Lavapipe Vulkan 1.1/1.4 测试。WSLg 原生 Wayland FIFO 窗口和三角形各显示 12 帧。`node --check scripts/benchmark-uml-chromium.cjs` 通过。
+
+**荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，4 KiB，Adreno 840**
+
+- 最终隔离包的 `UmlSessionTest` 用全新临时盘，参数 `-e uml true -e umlCpus 6 -e umlMemoryMiB 3072 -e dockerHello true`。99.757 秒通过。客体报告 6 核、3,079,036 KiB。验证 UID 1000、免密 sudo、控制目录权限、文件双向交换、512 个中文长文件名与 25,000 次目录读取。实际拉取固定摘要的 ARM64 hello-world 并验证容器输出，根盘只读重挂载后正常关机。允许使用镜像站，未确认最终下载站点。
+- 在六核客体单独循环 `os.listdir('/host')`，修复前约 2,500 至 5,000 次之间出现 UML 内核信号 4，PC 位于 Bionic `closedir` 返回处。先前也在 `opendir` 返回处观察到同类故障。改用目录 fd 和 `getdents64` 后，同一盘连续读取 250,000 次通过。此项在 beta15 中间构建完成，最终包保留相同内核。尚未证明所有 SMP 故障均已排除。
+- 最终隔离包原生 Wayland 图形测试用 6 核、4096 MiB，客体 `libvulkan_uml.so` SHA-256 为 `2ba6ec1641f5bdd69afa4e6ac084d296d1f5bfc9bf5fae1c5629e6e8f736570c`。系统和 Turnip 的 1.4 入口各校验 1,024 项 SPIR-V 输出，覆盖时间线、同步 2、可变数量描述符和 YCbCr 采样器。系统驱动用队列 1 呈现，Turnip 用队列 0。两套驱动各测 RGBA8、BGRA8，交换链用法 `0x97`、1152×720、三缓冲 FIFO，四组各 36 帧通过。未跑 CTS，仅覆盖项目实现的子集。
+- 浏览器 `uml-webgpu` 在系统 Vulkan 和 Turnip 下均返回 `fallback: false`，各校验 1,024 个 WGSL 结果、3,790 个三角形非边缘像素。WebGL 2 对照为 VirGL GLES 3.2。Dawn 和 GL 合成器之间仍有 Skia 拷贝。默认 ANGLE GLES 的 WebGL 1/2 蓝绿双帧和硬件合成、光栅化均通过。Electron 45.7.0 在本版中间构建另测程序坞入口、原生 Wayland、WebGL 1/2 和正常退出，未覆盖所有第三方 Electron 应用。
+- 重编版 `uml-webgl` 单独开启 `UML_ANGLE_VK_WAYLAND=1`，两套驱动都启用硬件合成和光栅化，WebGL 1/2 均报告相应的 Vulkan 1.4 Adreno 840，蓝绿双帧像素正确。延长窗口观察时间至 25.5 秒，两次均正常退出。Android 记录 3657×1224、系统 `vk AHB` 和 Turnip `vk dma`，均带 `syncfd=1 sent=1 bgra=1`，同时 `surfaces_shm=0 xwayland_running=false x11_surfaces=0`。显式 `ReadPixels` 有 GPU stall，Turnip 较慢，早期测试还在退出时见过 SharedImage mailbox 警告。程序坞默认保留 GLES。
+- 标准包用 `adb install -r` 从 beta14 升到 beta15（versionCode 32）。现有 16 GiB `debian.ext4` 的 inode、大小和修改时间在安装前后一致。未覆盖用户盘内的启动脚本、浏览器和驱动。本轮未在 Android 模拟器、16 KiB Android 宿主或其他 GPU 上复测。
+
+**H.264 和 Bing 性能**
+
+- `uml-media --check` 校验 12 帧。含 B 帧的 UMV1 模式 4 经 `c2.qti.avc.decoder` 校验 24 个 PTS 和全流 I420，SHA-256 为 `6860281a7cfc0da1a5211f6570d9bd3b1d219d4ee9abd3d74c9db0fb326f2707`。Chromium 原生 1280×720、24 fps、4 秒 MP4 暂停、跳到 2 秒、回开头、播放到 EOS，通过 CDP 验证 `MediaCodecVideoDecoder` 和 `platform true`。352×288 的样本仍选用 FFmpeg 软件解码。
+- Android 侧改为批量读取连续平面和交错色度行，临时空间独立于待提交的压缩包。改动前两轮丢帧 59/148、60/149，最终版 54/150、60/148，完整用例耗时 21.020、19.638 秒。随后整组回归为 62/148。浏览器计数包含跳转，端到端时间包含启停。I420 仍须回传客体，未证实流畅度有稳定提升。
+- 重编版 Chromium，电脑模式，1219×321 CSS 像素、DPR 3、CPU 1–3，新配置目录。Bing 搜索结果加载 3,336 ms，TTFB 207 ms，三轮滚动 P95 为 50、33、50 ms。首页加载 2,049 ms，TTFB 280 ms，P95 为 1,000、233、67 ms。首页首轮实际移动 869 CSS 像素，18 个长任务，最长 792 ms，CDP 任务累计 5,856 ms，其中脚本 2,292 ms、布局 321 ms。后两轮均移动 920 CSS 像素。前期对照中，部分光栅化、V8 编译选项和关闭平滑滚动均未稳定改善首轮，保留原默认值。回调间隔不代表屏幕呈现帧率。
+
 ## 0.3.0-beta14 · 普通用户、程序坞和独立窗口，2026-12-16
 
 **构建和范围**

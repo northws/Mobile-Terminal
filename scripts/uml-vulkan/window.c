@@ -7,7 +7,10 @@
 #define CHECK(call) do { VkResult r_ = (call); if (r_) { fprintf(stderr, "%s: %d\n", #call, r_); exit(1); } } while (0)
 #ifdef UML_WSI_TRIANGLE
 #include "triangle.h"
-#define TARGET_USAGE VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+/* ANGLE also requests input attachment usage for framebuffer fetch. */
+#define TARGET_USAGE (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | \
+                      VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | \
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT)
 #else
 #define TARGET_USAGE VK_IMAGE_USAGE_TRANSFER_DST_BIT
 #endif
@@ -37,11 +40,7 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
     REQUIRE(support && vkGetPhysicalDeviceWaylandPresentationSupportKHR(gpu, 0, display));
     VkSurfaceCapabilitiesKHR caps;
     CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, window, &caps));
-#ifdef UML_WSI_TRIANGLE
-    REQUIRE(caps.minImageCount <= 3 && (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
-#else
-    REQUIRE(caps.minImageCount <= 3 && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT));
-#endif
+    REQUIRE(caps.minImageCount <= 3 && (caps.supportedUsageFlags & TARGET_USAGE) == TARGET_USAGE);
     VkSurfaceFormatKHR formats[8];
     n = 8;
     CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, window, &n, formats));
