@@ -77,6 +77,10 @@ if [[ ! -e .uml-configured ]]; then
     touch .uml-configured
 fi
 if [[ ! -e .uml-generated ]]; then
+    # debian/rules sets this inside make, too late for its immediate
+    # $(shell dpkg-buildflags ...) expansion on Bookworm. Avoid overriding
+    # GN's symbol_level=0 with a trailing -g on tens of thousands of objects.
+    export DEB_CXXFLAGS_MAINT_STRIP=-g
     cat >rules-uml <<'MAKE'
 include debian/rules
 export CPPFLAGS+=--target=aarch64-linux-gnu
@@ -91,7 +95,9 @@ MAKE
     touch .uml-generated
 fi
 # Compile the VA smoke test with the same target definitions as V8.
-read -ra v8flags < <(sed -n '1s/^defines = //p' out/Release/obj/v8/v8_base_without_compiler.ninja)
+v8defines=$(sed -n '1s/^defines = //p' out/Release/obj/v8/v8_base_without_compiler.ninja)
+[[ -n $v8defines ]] || { echo 'Missing V8 target definitions.' >&2; exit 1; }
+read -ra v8flags <<<"$v8defines"
 clang++-22 --target=aarch64-linux-gnu -std=c++23 -I. -Iv8/include "${v8flags[@]}" \
     -O2 -static "$root/scripts/uml-chromium-va.cc" -o uml-chromium-va
 build() { ninja -C out/Release -j"$jobs" "$@"; }

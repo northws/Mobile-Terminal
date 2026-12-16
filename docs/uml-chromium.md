@@ -19,6 +19,18 @@ done
 
 末尾 `www` 打开 `https://www.bing.com/`，`cn` 或省略则打开 `https://cn.bing.com/`，允许站内重定向。加载计时从 CDP 导航开始，到检测到 Bing 搜索框且 `readyState=complete`，轮询间隔 400 ms。随后等待 2.2 秒，连续做三轮约 6.2 秒的往复滚动。记录 `requestAnimationFrame` 回调间隔的中位数、P95、最大值和超过 100 ms 的次数。回调间隔并不等于面板显示帧率。比较时要核对页面高度、网络首字节时间、窗口大小和缓存状态。`off` 只取消 Chromium 的 CPU 亲和性调整，仍使用同包的网络和 GPU 实现。
 
+`travel` 记录每轮实际观察到的最大与最小 `scrollY` 之差，单位为 CSS 像素。首页内容只有一屏时，脚本保留加载数据，并以非零状态结束。可另用 `results` 访问 `https://cn.bing.com/search?q=Chromium`，等 6 秒后滚动。搜索结果和首页分开比较。`uml-www`、`uml-cn` 和 `uml-results` 运行相同测试，使用 `/opt/chromium-uml` 中的重编版。
+
+## WebGL 和 ANGLE
+
+`webgl` 和 `uml-webgl` 分别用随包版和重编版测试 WebGL 1 和 2。两个上下文均须报告 Adreno，读回预期的蓝、绿两帧，在动画开始后仍保持有效，并且浏览器须开启 GPU 合成和光栅化。第三条额外要求 ANGLE 的两个渲染器字符串都包含 Vulkan。可以将 `vulkan` 改为 `turnip` 另测。
+
+```sh
+uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" webgl
+uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-webgl
+uml-wayland env UML_VK_DRIVER=vulkan UML_ANGLE_VK_WAYLAND=1 /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-webgl
+```
+
 ## 浏览器 WebGPU
 
 ```sh
@@ -58,7 +70,7 @@ runuser -u desktop -- /usr/local/lib/uml-webgpu/node "$video/test-uml-media-pts.
 
 `--chromium-video` 只接收指定的本地逐行 Annex B H.264 裸流，尺寸须与码流相符。它以 `desktop` 身份运行 `uml-media decode`，通过客体内部回环地址的随机路径向单个 Chromium 窗口提供一次数据流，使用 `VideoFrame` 和 Canvas 显示。此路径没有音频和跳转，仍有 I420 拷贝。要求看到硬件解码器名称和「播放完毕 · 24 帧」。第二条测试 UMV1 模式 4，验证每个输出帧的 PTS、EOS 排空、帧数和整个 I420 流的 SHA-256。普通网页的 `<video>` 需要下述可选浏览器单独验证。
 
-若要单独检查网页解码，另准备 `desktop` 可读的 H.264 MP4，例如 `/tmp/clip.mp4`。脚本使用 Chromium 的原生视频文档，暂停、跳转到开头并播放至结束。它通过 DevTools 的 Media 事件检查解码器名字和平台状态。只有输出实际视频帧且报告 `MediaCodecVideoDecoder` 和 `platform true` 才返回成功。随包浏览器作为软件对照，应返回非零。下列第二条需要先安装重编版。
+若要单独检查网页解码，另准备 `desktop` 可读的 H.264 MP4，例如 `/tmp/clip.mp4`。脚本使用 Chromium 的原生视频文档，暂停后跳到中点，等待跳转完成，再回到开头播放至结束。它记录总帧数、丢帧数，通过 DevTools 的 Media 事件检查解码器名字和平台状态。只有总帧数大于丢帧数且报告 `MediaCodecVideoDecoder` 和 `platform true` 才返回成功。随包浏览器作为软件对照，应返回非零。下列第二条需要先安装重编版。
 
 ```sh
 uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" video /tmp/clip.mp4

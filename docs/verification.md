@@ -10,6 +10,14 @@
 | 真机隔离 APK | 1131665320 | `f03e018bdf0fe2ebc38ca4170fe5c3f9dbdc9d7e4e491c40cd5a7a7c6c32c8c4` |
 | 16 GiB 离线磁盘压缩包 | 1007721662 | `39c56165bab127660d510f34055d94e59bea8800c58572651c55ecb925555f2b` |
 
+### Chromium 重编前的补充对照
+
+同一台平板、同一隔离 APK，8 核、6144 MiB，原生 Wayland，917×484 CSS 像素，DPR 3。运行更新后的 `benchmark-uml-chromium.cjs`，每次新建用户目录。测试结束后正常关闭 UML。以下结果均来自随包的 Debian Chromium 156。
+
+- `webgl` 的 WebGL 1 和 2 均报告 `ANGLE (Mesa/X.org, virgl (Adreno (TM) 840), OpenGL ES 3.2)`。两次像素读回分别为 `[0,0,255,255]`、`[0,255,0,255]`，GPU 合成与光栅化均启用。
+- `video` 的 H.264 MP4 为 352×288，暂停后跳到 0.5 秒，再回到开头播放至结束。累计 44 帧，丢 9 帧，报告 `FFmpegVideoDecoder`、`platform false`，硬解检查按预期失败。
+- `www` 和 `cn` 分别用 1850、1573 ms 加载。两页高度均为 484，实际滚动距离为零，脚本拒绝将空闲回调计入滚动结果。另测 `results` 固定搜索结果页，加载 2978 ms，首字节 243 ms，高度 1936。三轮各滚动 920 个 CSS 像素，回调间隔 P95 分别为 33、33、17 ms。不同页面不能直接对比。
+
 ### Bing 加载和滚动
 
 最终 APK，8 核、3073 MiB，Chromium 156，原生 Wayland，989×600 CSS 像素，均报告 `compositing enabled` 和 `raster enabled_force`。用 [测试脚本](../scripts/benchmark-uml-chromium.cjs) 建立独立临时配置，打开 `www.bing.com` 和 `cn.bing.com`，检查站点、加载完成与搜索框，随后自动滚动三轮。每站按默认、关闭亲和性、恢复默认的顺序运行，六次均返回 0。下表时间单位为毫秒，P95 来自页面 `requestAnimationFrame` 间隔。最后一列是第三轮超过 100 ms 的回调间隔数。

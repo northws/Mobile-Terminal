@@ -8,9 +8,12 @@ const {once} = require('node:events');
 const mode = process.argv[2] || 'cn';
 const commands = new Map([
     ['www', '--chromium'], ['cn', '--chromium'], ['webgpu', '--chromium-webgpu'],
+    ['uml-www', '--chromium-uml'], ['uml-cn', '--chromium-uml'],
+    ['results', '--chromium'], ['uml-results', '--chromium-uml'],
+    ['webgl', '--chromium'], ['uml-webgl', '--chromium-uml'],
     ['uml-webgpu', '--chromium-uml'], ['uml-video', '--chromium-uml'], ['video', '--chromium'],
 ]);
-if (!commands.has(mode)) throw Error('Expected www, cn, webgpu, uml-webgpu, video or uml-video');
+if (!commands.has(mode)) throw Error(`Expected one of ${[...commands.keys()].join(', ')}`);
 let clip;
 if (mode.endsWith('video')) {
     const file = process.argv[3];
@@ -18,8 +21,10 @@ if (mode.endsWith('video')) {
     clip = require('node:url').pathToFileURL(file).href;
 }
 const media = new Map();
+const angleVulkan = process.env.UML_ANGLE_VK_WAYLAND === '1' && mode === 'uml-webgl';
 const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
+    ...(angleVulkan ? ['--use-angle=vulkan'] : []),
     '--disable-default-apps', '--no-default-browser-check', 'about:blank'],
     {stdio:['ignore', 'ignore', 'inherit', 'pipe', 'pipe']});
 const finished = once(child, 'close');
@@ -65,19 +70,23 @@ function rpc(method, params = {}, sessionId) {
 async function scroll() {
     const start = performance.now();
     let previous = start;
+    let minY = window.scrollY, maxY = minY;
     const frames = [];
     do {
         const now = await new Promise(requestAnimationFrame);
         const elapsed = now - start;
         if (previous !== start) frames.push(now - previous);
         previous = now;
+        minY = Math.min(minY, window.scrollY);
+        maxY = Math.max(maxY, window.scrollY);
         const radius = Math.min(460, (document.documentElement.scrollHeight - innerHeight) / 2);
         window.scrollTo(0, Math.round((1 - Math.cos(elapsed / 970)) * radius));
     } while (previous - start < 6200);
     frames.sort((a, b) => a - b);
     const ms = pct => frames.length ? Math.round(frames[Math.floor(frames.length * pct)]) : null;
     return {frames:frames.length, p50:ms(.5), p95:ms(.95), max:ms(.99999),
-        over100:frames.filter(t => t > 100).length, height:document.documentElement.scrollHeight};
+        over100:frames.filter(t => t > 100).length, height:document.documentElement.scrollHeight,
+        travel:Math.round(maxY - minY)};
 }
 async function run() {
     let page;
@@ -95,6 +104,27 @@ async function run() {
     console.log('compositing', gpu.gpu_compositing, 'raster', gpu.rasterization);
     if (gpu.gpu_compositing !== 'enabled' || !gpu.rasterization.startsWith('enabled')) throw Error('GPU disabled');
     await sleep(1000);
+    if (mode.endsWith('webgl')) {
+        await rpc('Page.navigate', {url:'file:///usr/local/lib/uml-gpu/webgl.html'}, session);
+        for (let i = 0; i < 60; ++i) {
+            await sleep(400);
+            const result = await evaluate('window.webglResult');
+            if (!result) continue;
+            console.log('WebGL', JSON.stringify(result));
+            for (const api of ['webgl', 'webgl2']) {
+                const test = result[api];
+                if (!test?.ok || !/adreno/i.test(test.detail) || /swiftshader|llvmpipe|software/i.test(test.detail) ||
+                    JSON.stringify(test.pixels) !== '[[0,0,255,255],[0,255,0,255]]') throw Error(`${api} failed`);
+                if (angleVulkan && !/vulkan/i.test(test.detail)) {
+                    throw Error(`${api} did not use ANGLE Vulkan`);
+                }
+            }
+            await sleep(1200);
+            if (!await evaluate(`document.title.startsWith('Mobile Terminal WebGL OK ')`)) throw Error('WebGL context lost');
+            return;
+        }
+        throw Error('WebGL test timed out');
+    }
     if (mode.endsWith('webgpu')) {
         await rpc('Page.navigate', {url:'file:///usr/local/lib/uml-gpu/webgpu.html'}, session);
         for (let i = 0; i < 60; ++i) {
@@ -120,10 +150,19 @@ async function run() {
             const video = document.querySelector('video');
             video.muted = true;
             video.pause();
-            video.currentTime = 0;
+            if (!Number.isFinite(video.duration) || video.duration <= 0) throw Error('Missing duration');
+            const seek = t => new Promise((resolve, reject) => {
+                video.onseeked = () => resolve(video.currentTime);
+                video.onerror = () => reject(Error('Seek failed'));
+                video.currentTime = t;
+            });
+            const middle = await seek(video.duration / 2);
+            if (!middle || !video.paused) throw Error('Paused seek failed');
+            await seek(0);
             const done = new Promise((resolve, reject) => {
                 video.onended = () => resolve({width:video.videoWidth, height:video.videoHeight,
-                    frames:video.getVideoPlaybackQuality().totalVideoFrames});
+                    middle, frames:video.getVideoPlaybackQuality().totalVideoFrames,
+                    dropped:video.getVideoPlaybackQuality().droppedVideoFrames});
                 video.onerror = () => reject(Error('Decode failed'));
             });
             await video.play();
@@ -133,28 +172,32 @@ async function run() {
         const decoder = media.get('kVideoDecoderName');
         const platform = media.get('kIsPlatformVideoDecoder');
         console.log('video', JSON.stringify(result), 'decoder', decoder, 'platform', platform);
-        if (!result.frames || !result.width || !result.height) throw Error('No decoded video');
+        if (!(result.frames > result.dropped) || !result.width || !result.height) throw Error('No decoded video');
         if (decoder !== 'MediaCodecVideoDecoder' || String(platform) !== 'true') throw Error('MediaCodec not verified');
         return;
     }
+    const site = mode.replace(/^uml-/, '');
+    const url = site === 'results' ? 'https://cn.bing.com/search?q=Chromium' : `https://${site}.bing.com/`;
     const start = Date.now();
-    await rpc('Page.navigate', {url:`https://${mode}.bing.com/`}, session);
+    await rpc('Page.navigate', {url}, session);
     let status;
     for (let i = 0; i < 90; ++i) {
         await sleep(400);
         try {
             status = await evaluate(`({bing: /(^|\\.)bing\\.com$/.test(location.hostname),
                 ready:document.readyState === 'complete' && !!document.querySelector('input[type=search],#sb_form_q,textarea[name=q]'),
-                width:innerWidth,height:innerHeight,ttfb:Math.round(performance.getEntriesByType('navigation')[0]?.responseStart||0)})`);
+                width:innerWidth,height:innerHeight,dpr:devicePixelRatio,threads:navigator.hardwareConcurrency,
+                ttfb:Math.round(performance.getEntriesByType('navigation')[0]?.responseStart||0)})`);
             if (status.ready) break;
         } catch { /* The old execution context closes on navigation. */ }
     }
     if (!status?.bing || !status.ready) throw Error('Bing search page did not load');
     console.log('load', Date.now() - start, JSON.stringify(status));
-    await sleep(2200);
+    await sleep(site === 'results' ? 6000 : 2200);
     for (let i = 0; i < 3; ++i) {
         const sample = await evaluate(`(${scroll})()`);
         console.log('scroll', i + 1, JSON.stringify(sample));
+        if (!sample.travel || !sample.frames) throw Error('No measurable scroll on this Bing page');
     }
 }
 run().catch(e => { console.error(e.message); process.exitCode = 1; }).finally(async () => {

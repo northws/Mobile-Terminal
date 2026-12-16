@@ -87,6 +87,9 @@ class UmlVideoDecoder final : public VideoDecoder {
         auto frame = VideoFrame::CreateFrame(PIXEL_FORMAT_I420, size, gfx::Rect(size),
             config_.natural_size(), base::Microseconds(static_cast<int64_t>(be64toh(pts))));
         if (!frame) return std::nullopt;
+        // MojoVideoDecoderService requires this for platform frames. UMV1
+        // accepts only hardware MediaCodec implementations on the host.
+        frame->metadata().power_efficient = true;
         frame->set_color_space(config_.color_space_info().ToGfxColorSpace());
         for (size_t plane = 0; plane < 3; ++plane) {
           auto bytes = frame->writable_span(plane);
