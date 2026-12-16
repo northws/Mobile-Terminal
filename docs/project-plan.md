@@ -12,8 +12,8 @@
 8. `--uml --turnip` 分别验收系统 Vulkan 固定计算、客体 ICD 系统驱动和 Turnip 的 SPIR-V 提交。核对 Qualcomm 厂商、后端名称和计算结果，分别检查离屏三角形中心与背景像素。窗口交换链、并发同步和通用应用兼容性单独验收。
 9. 新装 UML 用原生 Wayland 打开 Mousepad、Chromium 和 Electron。验证输入、关闭确认、页面交互、双窗口重绑及关机回收。核对 TAWC `xwayland_running=false`、`x11_surfaces=0` 和本包没有 X11 套接字、Xwayland 进程。检查旧盘默认兼容、手动升级以及两种模式间的切换。单独记录 `wl_shm` 同步和 GPU 呈现的结果。
 10. 原生 Wayland 用同尺寸 EGL 动画分别提交 120 帧，对照 `guest` 和 `wayland` 的 `vec0` 流量。交叉检查 VirGL AHB、TAWC 导入计数、色块方向和运动。用 Chromium 与 Electron 同时运行 WebGL 1/2，检查 ANGLE 渲染器、双帧像素、合成与光栅化，反复切换和关闭窗口，监测后台内存和句柄。
-11. 通过标准 Vulkan 加载器创建 `wl_surface` 对应的交换链，用系统 Vulkan 和 Turnip 分别验证三图像 FIFO、acquire fence、二进制信号量和连续 90 帧呈现。对比同驱动 `guest` 和 `wayland` 流量。核对三个槽的同步文件、直显次数、颜色、SHM 计数与回退。用标准加载器验证实例 1.1、属性链、专用分配和第二个队列（若可用）。
-12. 对照 `pool alloc`、`reuse`、`fence` 和 TAWC 导入。切回控制台超过 30 秒后重绑窗口，确认直显恢复。长时间保留后台 Chromium，定期记录应用和渲染子进程的 RSS、匿名内存、线程和 fd 数，单列进程重启及异常退出。用第三方 Electron 应用重复操作与关闭，检查保存流程、退出码、Waypipe 和客体进程回收。
+11. 通过标准 Vulkan 加载器创建 `wl_surface` 对应的交换链，用系统 Vulkan 和 Turnip 分别验证三图像 FIFO、acquire fence、二进制信号量和连续 90 帧呈现。对比同驱动 `guest` 和 `wayland` 流量。核对三个槽的同步文件、直显次数、颜色、SHM 计数与回退。用标准加载器验证实例 1.1、属性链、专用分配和第二个队列（若可用）。检查 Maintenance 3 描述符布局支持、16 位存储和可变指针特性链的往返。
+12. 对照 `pool alloc`、`reuse`、`fence` 和 TAWC 导入。切回控制台超过 30 秒后重绑窗口，确认直显恢复。长时间保留后台 Chromium，定期记录应用和渲染子进程的 RSS、匿名内存、线程和 fd 数，单列进程重启及异常退出。用第三方 Electron 应用重复操作与关闭，检查保存流程、退出码、Waypipe 和客体进程回收。在 Chromium GPU 后台绘制时至少运行五轮，再反复打开和关闭 Chromium，验证最后只剩 Waypipe 监听器。
 13. 在已启动的 UML 设置中切换前台常亮。操作系统超时值保持原值，控制台与图形窗口切换后继续常亮。检查关机、关闭选项、切换前台后释放窗口标志。区分休眠、采样中断和持续出帧。
 
 ## 图形标签扩展

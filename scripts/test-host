@@ -16,6 +16,7 @@ if [[ "${1:-}" != --backend-only ]]; then
     else
         echo 'Skipping Wayland transport test. Build UML and install qemu-user-static and libc6-arm64-cross.'
     fi
+    bash "$root/scripts/test-uml-docker-hello"
     bash "$root/scripts/test-uml-vulkan"
     bash "$root/scripts/test-uml-sync"
     if command -v node >/dev/null; then

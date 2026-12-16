@@ -36,7 +36,7 @@ with ZipFile(apk) as package:
     package.getinfo(assets + 'waypipe-COPYING')
     with package.open(assets + 'wayland-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size and item.mode & 0o111}
-        if names != {'uml-waypipe', 'uml-wayland', 'umarm-init'}:
+        if names != {'uml-waypipe', 'uml-wayland', 'uml-docker-hello', 'umarm-init'}:
             raise SystemExit('Incomplete UML Wayland upgrade archive')
     with package.open(assets + 'virgl-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size}

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Boot only the alternate kernel, stub and Bash on a stopped debug disk.
+# The guest block device AND ext4 mount are read-only. Do not replay its journal.
+set -euo pipefail
+adb=${WARP_ADB:-adb}
+package=${1:-dev.warpterminal.mobile.beta}
+[[ $package =~ ^dev\.warpterminal\.mobile\.beta(\.[a-zA-Z0-9_]+)?$ ]] || exit 2
+lib=$("$adb" shell -n "pm path $package" | tr -d '\r' | sed -n 's|^package:\(/data/app/[^ ]*\)/base.apk$|\1/lib/arm64|p')
+[[ $lib =~ ^/data/app/[[:alnum:]~/._=+-]+/lib/arm64$ ]] || { echo 'Missing installed ARM64 debug package.' >&2; exit 1; }
+host=$("$adb" shell -n getconf PAGE_SIZE | tr -d '\r')
+uid=$("$adb" shell -n "run-as $package id -u" | tr -d '\r')
+[[ $uid =~ ^[0-9]+$ ]] || exit 1
+processes=$("$adb" shell -n 'ps -A -o UID,NAME' | tr -d '\r')
+if awk -v uid="$uid" '$1==uid && $2~/^libuml/ {busy=1} END {exit !busy}' <<<"$processes"; then
+    echo 'Shut down the UML guest first.' >&2
+    exit 1
+fi
+printf 'Android page size %s bytes\n' "$host"
+# The console takes length-prefixed terminal input. A short delay lets the
+# guest take ownership of /dev/console before the first frame is submitted.
+result=$({
+    sleep 4
+    python3 - <<'PY'
+import struct, sys
+payload = b'''export PATH=/usr/sbin:/usr/bin:/sbin:/bin; mount -t proc proc /proc; mount -t sysfs sysfs /sys; echo; echo page=$(getconf PAGESIZE) cpus=$(getconf _NPROCESSORS_ONLN); grep " / " /proc/mounts; getconf GNU_LIBC_VERSION; /sbin/poweroff -f -d\r'''
+sys.stdout.buffer.write(struct.pack('!I', len(payload)) + payload)
+PY
+} | "$adb" shell -T "run-as $package sh -ec '
+    disk=\$PWD/files/uml/debian.ext4
+    test -r \"\$disk\"
+    cd cache
+    dir=\$(mktemp -d uml-test16.XXXXXX)
+    cd \"\$dir\"
+    export HOME=\$PWD TMPDIR=\$PWD
+    status=0
+    timeout 60 $lib/libumlconsole.so $lib/libuml16k.so umid=probe ncpus=3 mem=1024M seccomp=auto \
+        stub_exe=$lib/libstub16k.so ubd0r=\$disk root=/dev/ubda rootflags=noload ro \
+        init=/bin/bash panic=-1 con=null con0=fd:0,fd:1 2>&1 || status=\$?
+    rmdir .uml/probe 2>/dev/null || true
+    rmdir .uml 2>/dev/null || true
+    cd ..
+    rmdir \"\$dir\" 2>/dev/null || true
+    exit \$status'" | tr -d '\r')
+grep -E '(^page=[0-9]+ cpus=|^/dev/root / |^glibc |Power down|Kernel panic)' <<<"$result"
+grep -qx 'page=16384 cpus=3' <<<"$result"
+grep -Eq '^/dev/root / ext4 ro[, ]' <<<"$result"
+grep -q 'Power down' <<<"$result"

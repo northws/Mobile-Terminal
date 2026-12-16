@@ -1,0 +1,25 @@
+#!/bin/bash
+# One ARM64 smoke test. Keep the daemon configuration and local tags intact.
+set -euo pipefail
+if (( $# > 1 )) || { (( $# )) && [[ $1 != --allow-mirror ]]; }; then
+    echo 'Usage: uml-docker-hello [--allow-mirror]' >&2
+    exit 2
+fi
+manifest=sha256:5099b89d7666cc2186cad769ddc262ddc7c335b33f5fe79f9ffe50a01282b23e
+expected=sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688
+mobile-terminal-docker
+registries=(docker.io)
+if (( $# )); then registries+=(docker.m.daocloud.io); fi
+for registry in "${registries[@]}"; do
+    image="$registry/library/hello-world@$manifest"
+    echo "Pulling $image"
+    if ! timeout 45 docker pull --platform linux/arm64 "$image"; then continue; fi
+    actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image")
+    [[ $actual == "$expected linux/arm64" ]] || { echo 'Unexpected hello-world image ID or platform' >&2; exit 1; }
+    echo "Verified $actual"
+    echo 'UML-CHECK run'
+    docker run --rm --pull=never "$expected" | grep -F 'Hello from Docker!'
+    exit 0
+done
+echo 'Cannot pull the pinned hello-world image.' >&2
+exit 1

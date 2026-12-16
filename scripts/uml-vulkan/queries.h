@@ -34,13 +34,22 @@ static VkResult wrap_vkEnumeratePhysicalDeviceGroups(VkInstance instance, uint32
     }
     return result;
 }
-static VkDeviceCreateInfo device_features(const VkDeviceCreateInfo *info) {
-    VkDeviceCreateInfo ci = *info;
-    const VkBaseInStructure *p = ci.pNext;
-    for (int i = 0; p && i < 32; ++i, p = p->pNext)
-        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
-            ci.pEnabledFeatures = &((const VkPhysicalDeviceFeatures2 *)p)->features;
-    return ci;
+static uint32_t device_features(VkDeviceCreateInfo *ci) {
+    const VkBaseInStructure *p = ci->pNext;
+    uint32_t bits = 0;
+    for (int i = 0; p && i < 32; ++i, p = p->pNext) {
+        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+            ci->pEnabledFeatures = &((const VkPhysicalDeviceFeatures2 *)p)->features;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES) {
+            const VkPhysicalDevice16BitStorageFeatures *s = (const void *)p;
+            bits |= (!!s->storageBuffer16BitAccess) | ((!!s->uniformAndStorageBuffer16BitAccess) << 1) |
+                    ((!!s->storagePushConstant16) << 2) | ((!!s->storageInputOutput16) << 3);
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES) {
+            const VkPhysicalDeviceVariablePointersFeatures *v = (const void *)p;
+            bits |= ((!!v->variablePointersStorageBuffer) << 4) | ((!!v->variablePointers) << 5);
+        }
+    }
+    return bits;
 }
 static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info, VkDeviceMemory *out) {
     const VkMemoryDedicatedAllocateInfo *ded = info->pNext;
@@ -80,6 +89,15 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
     output(&props->properties, sizeof(props->properties));
     fill_chain(props->pNext, pull(sizeof(VkPhysicalDeviceIDProperties)), sizeof(VkPhysicalDeviceIDProperties));
     fill_chain(props->pNext, pull(sizeof(VkPhysicalDeviceSubgroupProperties)), sizeof(VkPhysicalDeviceSubgroupProperties));
+    VkBaseOutStructure *p = props->pNext;
+    for (int i = 0; p && i < 32; ++i, p = p->pNext) {
+        if (p->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES) continue;
+        q.type = QUERY_MAINTENANCE_3;
+        input(&q, sizeof(q));
+        call_host(QUERY_11);
+        fill_chain(p, pull(sizeof(VkPhysicalDeviceMaintenance3Properties)), sizeof(VkPhysicalDeviceMaintenance3Properties));
+        break;
+    }
     end_call();
 }
 static void requirements(VkDevice d, uintptr_t object, uint32_t type, VkMemoryRequirements2 *req) {
@@ -100,7 +118,17 @@ static void wrap_vkGetImageMemoryRequirements2(VkDevice d, const VkImageMemoryRe
     requirements(d, (uintptr_t)info->image, QUERY_IMAGE, req);
 }
 static void wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDeviceFeatures2 *features) {
-    wrap_vkGetPhysicalDeviceFeatures(gpu, &features->features);
+    if (!features->pNext) { wrap_vkGetPhysicalDeviceFeatures(gpu, &features->features); return; }
+    BEGIN_CALL();
+    struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_FEATURES};
+    input(&q, sizeof(q));
+    call_host(QUERY_11);
+    output(&features->features, sizeof(features->features));
+    struct shader_features chain;
+    output(&chain, sizeof(chain));
+    fill_chain(features->pNext, &chain.storage, sizeof(chain.storage));
+    fill_chain(features->pNext, &chain.pointers, sizeof(chain.pointers));
+    end_call();
 }
 static void wrap_vkGetPhysicalDeviceMemoryProperties2(VkPhysicalDevice gpu, VkPhysicalDeviceMemoryProperties2 *props) {
     wrap_vkGetPhysicalDeviceMemoryProperties(gpu, &props->memoryProperties);
@@ -169,6 +197,7 @@ static PFN_vkVoidFunction lookup_11(const char *name) {
     PROMOTED(vkBindBufferMemory2);
     PROMOTED(vkBindImageMemory2);
     PROMOTED(vkTrimCommandPool);
+    PROMOTED(vkGetDescriptorSetLayoutSupport);
 #undef PROMOTED
     return NULL;
 }

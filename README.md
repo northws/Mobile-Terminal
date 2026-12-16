@@ -10,7 +10,7 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认 1 核、2048 MiB 内存、16 GiB 稀疏磁盘。首次安装或正常关机后，在「设置 → Linux 环境」按整数填写 CPU 核心数和内存（MiB），点击「保存核心数和内存」后启动。可选 1 至设备逻辑核心数，内核上限 64。内存可选 256 MiB 至 Android 报告的物理内存总量。请给 Android 留足内存。详见[多核验证](docs/uml-runtime.md#多核和客体内存)。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta9 新装 UML 默认使用原生 Wayland。** 客体通过 Waypipe 连接 Android 内的 TAWC 合成器，关闭 Xwayland 和 X11 转发。普通 Mousepad、Chromium 和 Electron 入口保留软件绘制。已有磁盘请先备份并[离线更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)。正常关机后可在「设置 → 硬件加速」切换原生 Wayland 和 X11 兼容模式，后者保留 xeyes 和 GLX。
+**0.3.0-beta10 新装 UML 默认使用原生 Wayland。** 客体通过 Waypipe 连接 Android 内的 TAWC 合成器，关闭 Xwayland 和 X11 转发。普通 Mousepad、Chromium 和 Electron 入口保留软件绘制。已有磁盘请先备份并[离线更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)。正常关机后可在「设置 → 硬件加速」切换原生 Wayland 和 X11 兼容模式，后者保留 xeyes 和 GLX。
 
 **原生 Wayland GPU。** 在程序坞点「VirGL 加速」检查 Adreno 并打开 EGL 示例，或点「Chromium GPU」「Electron GPU」直接验证 ANGLE 的 WebGL 1/2。仅使用可信客体和应用。VirGL 向 Android 硬件缓冲区绘制，TAWC 通过对应窗口提交的 `wl_buffer` 直接采样。符合条件的完整帧无需 CPU 回读，导入失败时仍可经 `wl_shm` 传输。关闭示例后可在当前 UML 控制台执行下列命令。
 
@@ -35,11 +35,11 @@ uml-gpu-bench --turnip
 
 客体 ICD 支持 Vulkan 1.1 实例查询，设备报告 1.0 并列出可用的 KHR 扩展。原生 Wayland 的 RGBA8 FIFO 交换链优先让 `VkImage` 和 TAWC 共享同一个 AHardwareBuffer。系统驱动直接导入 AHB，Turnip 通过 Android 本地的线性 dma-buf 导入。BGRA8 或创建时无法导入的窗口保留 `wl_shm` 回退。浏览器使用 ANGLE GLES。详见[接口与限制](docs/uml-runtime.md#vulkan-和-turnip-的范围)。
 
-在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）上，原生 Wayland 的 480×320 EGL 示例两次各提交 120 帧，开启 AHB 后 `vec0` 双向流量减少约 99.66%。Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧读回、硬件合成与光栅化通过。系统 Vulkan 和 Turnip 分别完成 90 帧 FIFO 直显，较同驱动的 SHM 对照减少约 99.7% 的 `vec0` 双向流量。其他设备和 16 KiB 页仍待验证。
+在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）上，原生 Wayland 的 480×320 EGL 示例两次各提交 120 帧，开启 AHB 后 `vec0` 双向流量减少约 99.66%。Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧读回、硬件合成与光栅化通过。系统 Vulkan 和 Turnip 分别完成 90 帧 FIFO 直显，较同驱动的 SHM 对照减少约 99.7% 的 `vec0` 双向流量。16 KiB 客体内核已在 4 KiB 宿主上启动只读 Debian。其他设备和 16 KiB Android 宿主仍待验证。
 
 长时间运行时，可在「设置 → Linux 环境」打开「UML 前台保持屏幕常亮」。开关默认关闭，保存在本机。仅当 UML 正在运行且本应用窗口处于前台时阻止自动息屏。可以手动锁屏，切换应用或正常关机后恢复系统策略。长时间亮屏会增加耗电。
 
-后台测试可用 `python3 scripts/uml-gpu-soak.py --package dev.warpterminal.mobile.beta --check-display --retry-seconds 120 > soak.csv` 记录已启动的调试包。默认每 30 秒采一次，持续 3 小时。使用 `--seconds` 和 `--interval` 调整时间。`--check-display` 附加屏幕唤醒状态和窗口常亮标志。`--retry-seconds` 允许 ADB 中断后等待重连，默认不重试。重连时报告采样空档，若 Android 应用或 UML 的 PID 变化则停止。第三方 Electron 的可选退出延迟见 [UML 说明](docs/uml-runtime.md)，可用 `node scripts/test-uml-electron-drain.cjs` 回放取消退出和重新打开窗口等情形。
+后台测试可用 `python3 scripts/uml-gpu-soak.py --package dev.warpterminal.mobile.beta --check-display --retry-seconds 120 > soak.csv` 记录已启动的调试包。默认每 30 秒采一次，持续 3 小时。使用 `--seconds` 和 `--interval` 调整时间。`--check-display` 附加屏幕唤醒状态和窗口常亮标志。`--retry-seconds` 允许 ADB 中断后等待重连，默认不重试。重连时报告采样空档，若 Android 应用或 UML 的 PID 变化则停止。Beta10 调整了两个 GPU 入口的 [Wayland 事件轮询](docs/uml-runtime.md#chromium-和-electron-关窗)。第三方 Electron 仍可单独测试退出延迟，可用 `node scripts/test-uml-electron-drain.cjs` 回放取消退出和重新打开窗口等情形。
 
 当前版本和验证边界见 [UML 实现](docs/uml-runtime.md) 和 [测试记录](docs/verification.md)。下方正式版下载链接指向稳定版，不包含本分支的 UML 功能。
 
@@ -111,7 +111,7 @@ bash scripts/test-device --uml --turnip
 
 APK 和 SHA-256 默认位于 `build/mobile-terminal-arm64-debug.apk` 和 `build/mobile-terminal-arm64-debug.apk.sha256`。只运行 Rust 和真实 Bash 主机测试时使用 `bash scripts/test-host --backend-only`。`--uml` 在专用目录内初始化临时磁盘并联网验证 APT、Docker 和关机。设备测试需要授权的 USB 或无线 ADB 设备。多台设备同时连接时可使用 `ANDROID_SERIAL` 指定目标。
 
-`bash scripts/test-device --uml` 默认直连 Docker Hub。若设备无法访问 Docker Hub 而构建机可以，使用 `bash scripts/test-device --uml --docker-via-adb` 单独验证拉取和运行。该选项仅给本次仪器测试的临时磁盘提供 Docker Hub HTTPS 转发，保留 TLS 校验，结束后移除端口映射。测试输出包含 `umlStage`，最终应出现 `umlStage=verified` 和 `OK (1 test)`。图形操作需另外在真机上验证。
+`bash scripts/test-device --uml` 默认直连 Docker Hub。`bash scripts/test-device --uml --docker-hello` 在临时盘上单测锁定摘要的 ARM64 镜像，允许直连失败后从 DaoCloud 拉取。在已升级的 UML 控制台也可运行 `uml-docker-hello --allow-mirror`。详见[拉取范围](docs/uml-runtime.md#网络与-docker)。若设备无法访问 Docker Hub 而构建机可以，使用 `bash scripts/test-device --uml --docker-via-adb` 单独验证拉取和运行。该选项仅给本次仪器测试的临时磁盘提供 Docker Hub HTTPS 转发，保留 TLS 校验，结束后移除端口映射。测试输出包含 `umlStage`，最终应出现 `umlStage=verified` 和 `OK (1 test)`。图形操作需另外在真机上验证。
 
 `--uml --gpu` 使用另一块临时盘，离线检查 Adreno 与客体着色器读回，和 Docker 测试分开执行。`--uml --vulkan` 在离屏 GL 检查后追加系统 Vulkan 固定计算和客体 ICD 提交。`--uml --turnip` 再使用私有 Turnip 驱动复测客体提交。`scripts/build-uml-gpu` 和 `scripts/build-uml-glx` 使用 TAWC 的 XCB 与 NDK r29 的 `glslc`，构建 Android 渲染器和客体 Xlib GLX、EGL、GLES 库，校验五个源码归档及七个 Debian 包。`scripts/build-uml-turnip` 另校验和交叉编译 Mesa 26.3.2。装有 `libvulkan-dev mesa-vulkan-drivers` 的 Linux 构建机可运行 `bash scripts/test-uml-vulkan`，用 Lavapipe 验证序列化、计算、离屏图形和错误输入。Mesa 默认使用 8 个编译任务，可用 `WARP_JOBS` 调整。
 

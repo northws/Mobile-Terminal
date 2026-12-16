@@ -11,6 +11,17 @@
 _Static_assert(sizeof(void *) == 8 && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "LP64 LE only");
 static _Noreturn void fail(void);
 static int stream = -1;
+/* The optional CreateDevice trailer carries only feature bits. Rebuild
+ * the chain locally so neither pointers nor caller-owned padding cross. */
+struct shader_features {
+    VkPhysicalDevice16BitStorageFeatures storage;
+    VkPhysicalDeviceVariablePointersFeatures pointers;
+};
+static inline struct shader_features shader_chain(void) {
+    return (struct shader_features){
+        .storage.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+        .pointers.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES};
+}
 static size_t checked_size(size_t n, size_t unit) {
     if (n > MAX_PACKET / unit) fail();
     return n * unit;

@@ -52,7 +52,7 @@ INI
 done
 install -m 755 android/src/waypipe "$libs/libwaypipe.so"
 install -m 755 linux/src/waypipe guest-tools/uml-waypipe
-install -m 755 "$root/scripts/uml-wayland" guest-tools/uml-wayland
+install -m 755 "$root/scripts/"{uml-wayland,uml-docker-hello} guest-tools/
 install -m 755 "$root/scripts/uml-guest-init.sh" guest-tools/umarm-init
 install -m 644 src/COPYING "$assets/waypipe-COPYING"
 # The same files initialize fresh disks and allow a manual, offline upgrade.

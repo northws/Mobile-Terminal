@@ -45,14 +45,22 @@ int main(void)
       break;
    }
    if (!gpu) goto done;
-   VkPhysicalDeviceSubgroupProperties subgroup = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+   VkPhysicalDeviceMaintenance3Properties limits = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+   VkPhysicalDeviceSubgroupProperties subgroup = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, .pNext = &limits};
    VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, .pNext = &subgroup};
    VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
    vkGetPhysicalDeviceProperties2(gpu, &props);
    if (!props.properties.vendorID || !subgroup.subgroupSize || props.pNext != &id || id.pNext != &subgroup ||
-       subgroup.pNext || subgroup.sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES) goto done;
-   VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+       subgroup.pNext != &limits || subgroup.sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES ||
+       !limits.maxPerSetDescriptors || !limits.maxMemoryAllocationSize || limits.pNext) goto done;
+   VkPhysicalDeviceVariablePointersFeatures pointers = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES,
+      .variablePointers = UINT32_MAX, .variablePointersStorageBuffer = UINT32_MAX};
+   VkPhysicalDevice16BitStorageFeatures storage = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+      .storageBuffer16BitAccess = UINT32_MAX, .pNext = &pointers};
+   VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &storage};
    vkGetPhysicalDeviceFeatures2(gpu, &features);
+   if (features.pNext != &storage || storage.pNext != &pointers || pointers.pNext || storage.storageBuffer16BitAccess > 1 ||
+       pointers.variablePointersStorageBuffer > 1 || pointers.variablePointers > 1) goto done;
    features.features = (VkPhysicalDeviceFeatures){0};
    status = 2;
    VkQueueFamilyProperties families[32];
@@ -66,10 +74,12 @@ int main(void)
    VkDeviceQueueCreateInfo qc = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
       .queueFamilyIndex = family, .queueCount = queues, .pQueuePriorities = priority};
    const char *extensions[] = {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
-      VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME};
+      VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
+      VK_KHR_MAINTENANCE_3_EXTENSION_NAME, VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
+      VK_KHR_16BIT_STORAGE_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME};
    VkDeviceCreateInfo dc = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qc,
-      .enabledExtensionCount = 3, .ppEnabledExtensionNames = extensions};
+      .enabledExtensionCount = sizeof(extensions)/sizeof(*extensions), .ppEnabledExtensionNames = extensions};
    CHECK(vkCreateDevice(gpu, &dc, NULL, &device));
    VkQueue queue;
    vkGetDeviceQueue(device, family, queues-1, &queue);
@@ -117,6 +127,14 @@ int main(void)
       .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
    VkDescriptorSetLayoutCreateInfo lc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
       .bindingCount = 1, .pBindings = &binding};
+   PFN_vkGetDescriptorSetLayoutSupportKHR support = (PFN_vkGetDescriptorSetLayoutSupportKHR)
+      vkGetDeviceProcAddr(device, "vkGetDescriptorSetLayoutSupportKHR");
+   if (!support) goto done;
+   VkDescriptorSetLayoutSupport layoutSupport = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+   support(device, &lc, &layoutSupport);
+   if (layoutSupport.supported != VK_TRUE || layoutSupport.sType != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT ||
+       layoutSupport.pNext) goto done;
+   printf("maintenance3=ok storage16=%u variablePointers=%u\n", storage.storageBuffer16BitAccess, pointers.variablePointers);
    CHECK(vkCreateDescriptorSetLayout(device, &lc, NULL, &bindings));
    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
    VkDescriptorPoolCreateInfo pc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,

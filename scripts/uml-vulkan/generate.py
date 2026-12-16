@@ -13,7 +13,7 @@ xml = ET.parse(sys.argv[1])
 types = {n.findtext('name', n.get('name')): n for n in xml.findall('types/type')}
 commands = {n.findtext('proto/name'): n for n in xml.findall('commands/command')}
 api = [n.get('name') for n in xml.findall('./feature[@number="1.0"]/require/command')]
-api += ['vkBindBufferMemory2', 'vkBindImageMemory2', 'vkTrimCommandPool']
+api += ['vkBindBufferMemory2', 'vkBindImageMemory2', 'vkTrimCommandPool', 'vkGetDescriptorSetLayoutSupport']
 handles = sorted(t for t, n in types.items() if n.get('category') == 'handle')
 custom = {'vkGetInstanceProcAddr', 'vkGetDeviceProcAddr', 'vkMapMemory', 'vkUnmapMemory',
           'vkEnumerateInstanceExtensionProperties', 'vkEnumerateDeviceExtensionProperties',
@@ -164,7 +164,8 @@ class Generator:
                 if amount.startswith('*') and not self.host:
                     amount = 'capacity'
                 unit = '1' if t == 'void' else f'sizeof({t})'
-                pre.append(f'size_t bytes_{n} = checked_size({amount}, {unit});')
+                if self.host or cmd != 'vkGetDescriptorSetLayoutSupport':
+                    pre.append(f'size_t bytes_{n} = checked_size({amount}, {unit});')
                 if self.host:
                     pre.append(f'if (present(false)) {n} = alloc_zero(bytes_{n});')
                     if not amount.startswith('*'):
@@ -184,6 +185,15 @@ class Generator:
                     out.append(f'if ({n}) output({n}, bytes_{n});')
                 continue
             pre.append(self.field(p))
+        if cmd == 'vkCreateDevice':
+            if self.host:
+                pre += ['struct shader_features chain = shader_chain();', 'enable_shader_features(pCreateInfo, &chain);']
+            else:
+                pre.append('if (bits) input(&bits, sizeof(bits));')
+        if cmd == 'vkGetDescriptorSetLayoutSupport':
+            if self.host:
+                pre.append('pSupport->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT;')
+            out = ['output(&pSupport->supported, sizeof(pSupport->supported));']
         if self.host:
             body = [f'case {op}: {{', *pre, 'check_end();']
             if cmd == 'vkCreateInstance':
@@ -207,7 +217,7 @@ class Generator:
             body = [f'static {ret} wrap_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
-                body.insert(1, 'VkDeviceCreateInfo ci = device_features(pCreateInfo); pCreateInfo = &ci;')
+                body.insert(1, 'VkDeviceCreateInfo ci = *pCreateInfo; uint32_t bits = device_features(&ci); pCreateInfo = &ci;')
             if cmd == 'vkAllocateMemory':
                 body.insert(1, 'if (pAllocateInfo->pNext) return allocate_chain(device, pAllocateInfo, pMemory);')
             if cmd in ('vkQueueSubmit','vkQueueBindSparse','vkFlushMappedMemoryRanges'):

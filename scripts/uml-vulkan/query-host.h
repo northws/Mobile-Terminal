@@ -1,9 +1,42 @@
 /* Vulkan 1.1 queries use fixed allow-listed chains. Output never contains
  * native pNext links, and every dedicated allocation uses a typed object. */
+static void enable_shader_features(VkDeviceCreateInfo *ci, struct shader_features *chain) {
+    if (incoming.pos == incoming.len) return; /* Existing guest. */
+    uint32_t bits;
+    input(&bits, sizeof(bits));
+    if (bits & ~63u) fail();
+    chain->storage.storageBuffer16BitAccess = bits & 1;
+    chain->storage.uniformAndStorageBuffer16BitAccess = (bits >> 1) & 1;
+    chain->storage.storagePushConstant16 = (bits >> 2) & 1;
+    chain->storage.storageInputOutput16 = (bits >> 3) & 1;
+    chain->pointers.variablePointersStorageBuffer = (bits >> 4) & 1;
+    chain->pointers.variablePointers = (bits >> 5) & 1;
+    chain->storage.pNext = &chain->pointers;
+    ci->pNext = &chain->storage;
+}
 static void query_11(void) {
     struct query_request q;
     input(&q, sizeof(q));
     check_end();
+    if (q.type == QUERY_FEATURES) {
+        VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
+        struct shader_features chain = shader_chain();
+        chain.storage.pNext = &chain.pointers;
+        VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &chain.storage};
+        DRIVER(vkGetPhysicalDeviceFeatures2)(gpu, &f);
+        chain.storage.pNext = NULL;
+        output(&f.features, sizeof(f.features));
+        output(&chain, sizeof(chain));
+        return;
+    }
+    if (q.type == QUERY_MAINTENANCE_3) {
+        VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
+        VkPhysicalDeviceMaintenance3Properties m = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+        VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m};
+        DRIVER(vkGetPhysicalDeviceProperties2)(gpu, &props);
+        output(&m, sizeof(m));
+        return;
+    }
     if (q.type == QUERY_PROPERTIES) {
         VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
         VkPhysicalDeviceSubgroupProperties group = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};

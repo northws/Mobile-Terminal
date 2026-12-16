@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Exercise the pull policy without a running daemon or network access.
+set -euo pipefail
+script=$(dirname "$0")/uml-docker-hello
+export trace
+trace=$(mktemp)
+trap 'rm -f -- "$trace"' EXIT
+bin=$(mktemp -d)
+trap 'rm -f -- "$trace" "$bin/docker" "$bin/mobile-terminal-docker"; rmdir "$bin"' EXIT
+export PATH="$bin:$PATH"
+printf '%s\n' '#!/bin/bash' 'echo start >>"$trace"' >"$bin/mobile-terminal-docker"
+cat >"$bin/docker" <<'SH'
+#!/bin/bash
+set -eu
+echo "$*" >>"$trace"
+case "$1" in
+    pull)
+        [[ $* == "pull --platform linux/arm64 "*"/library/hello-world@sha256:5099b89d7666cc2186cad769ddc262ddc7c335b33f5fe79f9ffe50a01282b23e" ]]
+        [[ $4 == docker.io/* && $mode == direct || $4 == docker.m.daocloud.io/* && $mode != offline ]] ;;
+    image)
+        if [[ $mode == wrong ]]; then echo 'wrong linux/arm64'
+        else echo 'sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688 linux/arm64'; fi ;;
+    run)
+        [[ $* == 'run --rm --pull=never sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688' ]]
+        echo 'Hello from Docker!' ;;
+    *) exit 1 ;;
+esac
+SH
+chmod +x "$bin/docker" "$bin/mobile-terminal-docker"
+run() {
+    local outcome=$1
+    export mode=$2
+    shift 2
+    : >"$trace"
+    local status=0
+    bash "$script" "$@" >/dev/null 2>&1 || status=$?
+    [[ $status == "$outcome" ]]
+    if (( status )); then ! grep -q '^run ' "$trace" || exit 1; else grep -q '^run ' "$trace"; fi
+}
+run 2 offline --bad-option
+[[ ! -s $trace ]]
+run 2 offline --allow-mirror extra
+[[ ! -s $trace ]]
+run 0 direct --allow-mirror
+[[ $(grep -c '^pull ' "$trace") == 1 ]]
+run 1 mirror
+[[ $(grep -c '^pull ' "$trace") == 1 ]]
+run 0 mirror --allow-mirror
+[[ $(grep -c '^pull ' "$trace") == 2 ]]
+run 1 offline --allow-mirror
+run 1 wrong --allow-mirror
+echo 'UML hello-world direct, mirror opt-in, image verification and failure tests passed.'

@@ -14,7 +14,7 @@ struct query_request {
     uint64_t id, object;
     uint32_t type;
 };
-enum { QUERY_PROPERTIES, QUERY_BUFFER, QUERY_IMAGE };
+enum { QUERY_PROPERTIES, QUERY_BUFFER, QUERY_IMAGE, QUERY_FEATURES, QUERY_MAINTENANCE_3 };
 enum { MAP = 1000, UNMAP, UPLOAD, DOWNLOAD, SCAN_ALLOC, SCAN_ACQUIRE, SCAN_PRESENT, SCAN_FREE };
 #define MAX_WAITS 64u
 struct scan_request {

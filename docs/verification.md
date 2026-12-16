@@ -1,5 +1,30 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta10 · 原生 Wayland 关窗、Vulkan 扩展和镜像拉取，2026-12-16
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 系统页，PC 模式。通过无线 ADB 更新 `dev.warpterminal.mobile.beta.vkqa` 及对应测试包，版本号 27。标准包仅构建和比对。
+
+### 关窗回归
+
+- 在 Beta9 重现 Chromium 关窗后仍有 6 个进程和 3 条 Waypipe 连接。主线程和 `wayland-fd` 均在 futex 等待。切换 Ozone 的轮询路径后，Chromium 主进程的线程列表中不再有 `wayland-fd`。详见[实现与兼容性](uml-runtime.md#chromium-和-electron-关窗)。
+- 在旧盘上先用候选参数做对照。Chromium 后台持续绘制时，使用原始 [Pomodoro-App](https://github.com/dhruvnnd/Pomodoro-App/tree/442f1eac2ed1c0726caafd8f9b1fcbbef19c0714) 和包内 Electron 45.7.0，启动计时后从窗口菜单关闭，6 轮全部返回 0。切回并关闭 Chromium，再单独开关 4 次，5 次均返回 0。最终 Chromium 与 Electron 进程数均为 0，Android 侧只保留会话内的 Waypipe 监听器。
+- Beta10 隔离包在原测试盘上点击「VirGL 加速」，核对两份工具包的 SHA-256，按[离线升级步骤](uml-runtime.md#旧盘启用原生-wayland)更新并正常关机。重启后控制目录出现 `wayland-gpu-v10`。8 核、3073 MiB，Chromium 和内置 Electron 的 WebGL 1/2 双帧测试都识别 `virgl (Adreno (TM) 840)`。移除内置示例的 `process.reallyExit` 后，关窗正常回收。保留 Chromium，再用 `uml-wayland uml-gpu --electron /tmp/pomqa` 运行相同计时器 5 轮，5 次返回 0。每轮退出后有 4 个 Waypipe 进程，包括监听器和 Chromium 的 3 条连接。两组均未启用退出延迟或向应用发送强制退出信号。部分 `socat` 在对端退出时记录 `Broken pipe`。该应用没有文档保存流程，其他第三方应用的确认框和多窗口退出仍需单独验证。
+
+### 构建和新盘验证
+
+- 在 WSL2 复用已验证的 ARM64 SMP 内核、Debian 基础盘、Mesa、Turnip 和 TAWC，重新生成 Vulkan 协议、Android VirGL 渲染服务和客体 ICD、Waypipe、离线工具和磁盘模板。`scripts/doctor`、`scripts/test-host`、两个变体的 Gradle clean 构建、20 项 JVM 测试、v2 签名及 APK 资产检查通过。主机覆盖模拟 Docker 拉取与校验失败、Waypipe、AHB 池、同步文件、Lavapipe 计算和离屏绘制，WSLg 下两个 Vulkan FIFO 窗口各 12 帧。WSL 缺少 Node.js，另在 Windows 执行 `node scripts/test-uml-electron-drain.cjs` 通过。
+- 标准 APK 903,524,124 字节，SHA-256 为 `a8d7084cdf51295d0733f36f247f4b1b04470b93be8e422db67f4f525a06bf66`。隔离 APK 903,524,136 字节，SHA-256 为 `3846ef2fa17d93cb25a70fd641cc481fb47a6eb147602a7c6546e292ff9b4fe0`，与设备 `base.apk` 一致。两包 68 项原生库与 UML 资产摘要一致。压缩磁盘 835,713,076 字节，SHA-256 为 `358d7e33ebe6df447a75becbb2da4cbbef28309cb345f9641f695fd274441cbe`。
+- `UmlSessionTest` 使用独立临时盘。8 核、3073 MiB 的图形测试耗时 68.591 秒，GLES、宿主 Vulkan 计算、系统 ICD 和 Turnip 客体各 1,024 项 SPIR-V 计算通过。两者均返回 `maintenance3=ok storage16=1 variablePointers=1`，子组大小 64，分别使用 2 和 1 个队列。实际查询描述符集布局、读取扩展特性并随 `vkCreateDevice` 启用。计算着色器使用 32 位数据，未单独验证 16 位运算。
+- 4 核、2048 MiB 全新临时盘运行 `uml-docker-hello --allow-mirror` 耗时 91.77 秒（含安装和关机），验证指定摘要、镜像 ID、`linux/arm64` 和 `Hello from Docker!`。两轮均通过文件交换和关机检查，返回 `umlStage=verified` 与 `OK (1 test)`。Docker 专项测试未执行 APT 更新。
+
+### 升级盘的最终检查
+
+- 切回 Chromium 后，`chrome://gpu` 确认 Canvas、合成、光栅化、WebGL 硬件加速，视频编解码仍为软件。关闭窗口后在客体用 `ps -C chromium,electron` 检查，两种进程均为 0，Android 侧只剩 Waypipe 监听器。该轮为开关窗口回归，未重跑 Beta9 的三小时长测。
+- 在控制台运行 `uml-gpu-bench --vulkan` 和 `uml-gpu-bench --turnip`，每个驱动分别用 SHM 和直显提交 480×320 三图像 FIFO 各 90 帧。系统驱动的 `vec0` 双向字节数从 107,079,440 降至 321,960，Turnip 从 107,083,366 降至 321,732。两者均减少约 99.70%，该结果仅描述此负载的跨内核流量。两条直显路径的三个槽都返回 `slot=30 syncfd=1 sent=1`，`surfaces_shm=0`、`xwayland_running=false`。
+- 另用临时浏览器配置分别指定系统 ICD 和 Turnip，强制 Chromium 使用 `--use-angle=vulkan`。两次都在 [ANGLE 的设备版本检查](https://github.com/google/angle/blob/250a40ec4842c7e9cad8b3693bd34e1814aad112/src/libANGLE/renderer/vulkan/vk_renderer.cpp#L2753-L2761) 返回 `VK_ERROR_INCOMPATIBLE_DRIVER`。当前虚拟设备报告 Vulkan 1.0。仍缺少完整的 Vulkan 1.1 设备支持和通用外部内存共享。默认 GPU 入口使用 ANGLE GLES。
+- 在已有镜像的旧盘再运行 `uml-docker-hello --allow-mirror`。`registry-1.docker.io` 等待响应头超时，DaoCloud 返回已锁定的摘要，镜像 ID 与 `linux/arm64` 匹配，输出 `Hello from Docker!` 后返回 0。Docker Hub 直连仍受当前网络限制。正常关机后仅保留 Android 主进程，窗口清除 `KEEP_SCREEN_ON`，系统息屏时间保持 30 分钟。
+- [16 KiB 只读自检](../scripts/test-uml-16k) 在 UML 运行中拒绝启动第二个客体。关机后，4 KiB Android 宿主用 16 KiB 内核和 stub 启动 3 核、1024 MiB，输出 `page=16384 cpus=3`、`/dev/root / ext4 ro,relatime,norecovery`、`glibc 2.36` 和 `reboot: Power down`。未验证 16 KiB Android 宿主、模拟器、其他机型或完整 tawcroot 回归。
+
 ## 0.3.0-beta9 · ARM64 UML 多核和整数内存，2026-12-16
 
 真机为荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 页。PC 模式通过无线 ADB 更新隔离包 `dev.warpterminal.mobile.beta.vkqa`，版本号 26，使用独立的测试盘。标准包用于构建比对。没有发布 Release。

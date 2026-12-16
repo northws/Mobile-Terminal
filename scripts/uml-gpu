@@ -58,12 +58,20 @@ if [[ $1 == --chromium || $1 == --electron ]]; then
     if [[ $platform == wayland ]]; then
         # ANGLE needs window-capable EGL and the wl_egl_window's connection.
         export UML_ANGLE_WAYLAND=1
+        # With in-process EGL and no DRM node Ozone starts wayland-fd, which
+        # can wait for a UI task while the UI thread joins it on shutdown.
+        # A fixed render path selects UI dispatch in Chromium 156/Electron 45.
+        # UML has no render node. ANGLE still uses the VirGL wl_egl_window.
+        if [[ ${UML_WAYLAND_THREADED:-0} != 1 && ! -e /dev/dri/renderD128 ]]; then
+            flags+=(--render-node-override=/dev/dri/renderD128)
+        fi
         flags+=(--disable-features=Vulkan,WaylandFractionalScaleV1 --ignore-gpu-blocklist --enable-gpu-rasterization)
     else
         flags+=(--disable-features=Vulkan)
     fi
     if [[ $browser == --chromium ]]; then
         (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
+        if [[ $platform == wayland ]]; then flags+=(--disable-background-mode); fi
         set -- chromium --user-data-dir="$HOME/.config/uml-gpu-chromium" --no-first-run "${flags[@]}" "$@"
     else
         if [[ $platform == wayland && ${UML_ELECTRON_DRAIN:-0} == 1 && $# -gt 0 ]]; then

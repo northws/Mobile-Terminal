@@ -27,6 +27,8 @@ class UmlSessionTest {
         val gpu = InstrumentationRegistry.getArguments().getString("gpu") == "true"
         val vulkan = InstrumentationRegistry.getArguments().getString("vulkan") == "true"
         val turnip = InstrumentationRegistry.getArguments().getString("turnip") == "true"
+        val dockerHello = InstrumentationRegistry.getArguments().getString("dockerHello") == "true"
+        require(!dockerHello || !gpu)
         require(!turnip || vulkan)
         require(!vulkan || gpu)
         // ADB reverse terminates on Android loopback, exposed by umnetx over TCP at 10.0.2.3.
@@ -100,6 +102,9 @@ class UmlSessionTest {
                                     "EGL_PLATFORM=surfaceless timeout 60 uml-gpu /usr/local/bin/uml-gpu-probe" +
                                         (if (vulkan) " && uml-gpu --vulkan-check && timeout 60 uml-gpu --vulkan uml-vk-dispatch" else "") +
                                         (if (turnip) " && timeout 60 uml-gpu --turnip uml-vk-dispatch" else "")
+                                } else if (dockerHello) {
+                                    record("pull")
+                                    "uml-docker-hello --allow-mirror"
                                 } else "${proxy}mobile-terminal-verify"
                                 val command = ("printf '\\nUML-RESOURCES %s %s\\n' \"\$(getconf _NPROCESSORS_ONLN)\" " +
                                     "\"\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)\"; " +
@@ -146,6 +151,9 @@ class UmlSessionTest {
                             if (vulkan && line.startsWith("Instance 1.1 subgroup=") && line.endsWith("dedicated=ok")) {
                                 instrumentation.sendStatus(2, Bundle().apply { putString("guestVulkanFeatures", line.take(120)) })
                                 capabilityChecks++
+                            }
+                            if (vulkan && line.startsWith("maintenance3=ok ")) {
+                                instrumentation.sendStatus(2, Bundle().apply { putString("guestShaderFeatures", line.take(100)) })
                             }
                             if (vulkan && line == "Guest SPIR-V: 1024 results verified.") {
                                 if (turnipDevice) {

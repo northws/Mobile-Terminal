@@ -25,6 +25,10 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 通过系统文件选择器导入，在三核 UML 内运行 `install -m755 /host/Downloads/uml-smp-test /tmp/uml-smp-test` 和 `/tmp/uml-smp-test 3`。按实际请求替换最后一个参数。程序在每核绑定一个独立进程，同时开始整数运算，校验每个进程的执行 CPU 和结果。`overlap` 表示各进程 CPU 时间之和除以实际经过时间，受客体计时精度影响，不能据此推算具体应用的加速比。
 
+### 16 KiB 客体只读自检
+
+在至少三核且支持 seccomp 的测试设备上，先正常关闭 UML，再从构建机运行 `bash scripts/test-uml-16k`。可在命令末尾指定测试包名 `dev.warpterminal.mobile.beta.vkqa`，通过 `WARP_ADB` 选择 ADB 可执行文件。脚本需要调试包和一块已完成安装的测试盘。它用 APK 中的 16 KiB 内核和 stub 启动 3 核、1024 MiB UML，设置 `ubd0r`、`ro` 和 `rootflags=noload`，以 Bash 为 PID 1，检查页大小、在线 CPU 数和根盘只读状态后关机。测试期间不要从应用再启动该盘。此测试不覆盖正常 PID 1、图形和网络。判断 Android 宿主兼容性还要核对脚本输出的宿主页大小。
+
 ## 持久化、会话与文件
 
 - APK 含 Debian 12 ARM64、Docker、containerd、Chromium、Mousepad、xeyes、中文字体和独立 Electron 示例。安装器边读 gzip 边验 SHA-256，跳过全零块，确认解压长度为 16 GiB 后同步并原子重命名。被取消、校验失败和重试只处理 `.next`。已有正常磁盘优先使用，长度异常时拒绝覆盖。新 APK 内的软件模板只影响新安装，现有磁盘由用户在 Debian 内升级。
@@ -55,6 +59,10 @@ docker run --rm hello-world
 
 `mobile-terminal-verify` 串行执行这些检查并核对 `Hello from Docker!`。两个服务的日志在客体 `/var/log/mobile-terminal-{containerd,dockerd}.log`。Android 侧禁用 umnetx 的跟踪和网络日志。
 
+Beta10 在客体提供 `uml-docker-hello`，按需启动 Docker 并直接从 Docker Hub 拉取锁定的 ARM64 `hello-world`。执行 `uml-docker-hello --allow-mirror` 可允许直连拉取失败后再从 `docker.m.daocloud.io` 获取同一摘要。每次拉取最多等 45 秒，成功后核对镜像 ID 与 `linux/arm64`，仅运行已核对的 ID。校验不通过就停止。脚本不修改 `daemon.json`、系统代理或已有的 `latest` 标签。使用第三方镜像会向该服务发送拉取请求。
+
+在主机运行 `bash scripts/test-device --uml --docker-hello` 可用全新临时盘测试上述备用拉取和运行路径。此测试跳过 APT 检查。默认 `--uml` 仍执行完整网络、APT 和 Docker Hub 测试。
+
 ### 诊断 Docker Hub 连接
 
 若 `umlStage=pull` 失败，先分别在 Android 和客体中检查 `https://registry-1.docker.io/v2/` 与 `https://auth.docker.io/` 的 DNS、TCP 和 TLS。未登录访问 Registry 的 `/v2/` 返回 HTTP 401 表示已连接到认证入口。Debian HTTPS 可用只能说明相应站点可达。
@@ -76,7 +84,7 @@ docker run --rm hello-world
 
 ### 原生 Wayland 的 VirGL 呈现
 
-Beta8 保留 `wayland-gpu-v7`，安装新版工具后还会发布 `wayland-gpu-v8`。「VirGL 加速」先做离屏 Adreno 检测，再启动 480×320 的 EGL/GLES 窗口。检查上红下蓝、绿色标记横向移动。打开 GPU 入口后，可在控制台运行以下命令。
+Beta10 沿用 `wayland-gpu-v7` 和 `wayland-gpu-v8`。更新 PID 1 和两份工具包并重启后，控制目录还会出现 `wayland-gpu-v10`。「VirGL 加速」先做离屏 Adreno 检测，再启动 480×320 的 EGL/GLES 窗口。检查上红下蓝、绿色标记横向移动。打开 GPU 入口后，可在控制台运行以下命令。
 
 ```sh
 uml-wayland uml-gpu uml-egl-window 120
@@ -91,7 +99,7 @@ uml-gpu-bench
 
 ### 旧盘启用原生 Wayland
 
-先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 盘可继续使用原先的图形路径，更新后才能使用 Vulkan 直显。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
+先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta9 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
 在 UML 控制台执行以下命令。它为当前 PID 1 脚本保留硬链接，以新文件原子替换启动路径，下一次开机才使用新脚本。已有备份时会停止。
 
@@ -102,19 +110,19 @@ uml-gpu-bench
     dir=$(mktemp -d /tmp/wayland.XXXXXXXX)
     cd "$dir"
     cp /mnt/mobile-terminal-control/{wayland,virgl}-guest.tar .
-    echo '7d1291fc0e85a90301e17823800c6f630cc415c1089e99d304a12e5a8c7ccff0  virgl-guest.tar' | sha256sum -c -
-    echo 'c76bab9172056583c4158ab72d71dad719b98f78d27724e2e13d962ccb2b2555  wayland-guest.tar' | sha256sum -c -
+    echo '757d45a51aaf9ed61347a80c6bd4955115d9d3d778b788c8b191aafcaf8a43f9  virgl-guest.tar' | sha256sum -c -
+    echo '9233cedfa6d1e568a97bcb74feb65545d63450c88ae6ec1a9ca666ab7642d76f  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v8
+    test ! -e /umarm-init.before-wayland-v10
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
-    install -m 755 uml-waypipe uml-wayland /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v8
+    install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
+    ln /umarm-init /umarm-init.before-wayland-v10
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -156,9 +164,15 @@ uml-gpu --electron /home/desktop/my-app
 
 浏览器通过 `desktop` 用户及独立 D-Bus 会话运行，保留渲染进程沙箱。Wayland 下使用 `--ozone-platform=wayland`，清除 `DISPLAY`。私有 Mesa 仅在 `UML_ANGLE_WAYLAND=1` 下兼容 ANGLE 的 GBM 平台选择，避免选到仅支持 pbuffer 的设备。查询配置与创建窗口可使用不同连接，`wl_proxy_get_display` 取得实际窗口连接，独立事件队列处理缓冲区释放，Ozone 负责调度。Chromium 使用独立配置目录 `~desktop/.config/uml-gpu-chromium`，避免任务被已经运行的软件合成进程接手。`--use-gl=angle --use-angle=gles-egl` 让 ANGLE 选择专用的 EGL/GLES 实现。启动器禁用 Vulkan 和软件光栅后备，未修改系统 Mesa。`--in-process-gpu` 将 GPU 服务放入浏览器进程。仅在可信客体中使用实验路径。
 
-原生 Wayland 下，Electron 45 的进程内 GPU 模式偶尔在窗口已关闭和 `quit` 事件后仍等待 `wayland-fd`。仅内置的无状态 WebGL 示例会先隐藏窗口、完成关闭，在正常 `quit` 且退出码为零时调用 Node 的内部接口 `process.reallyExit`，跳过最后的原生线程回收。此兼容处理依赖当前 Electron 版本。自定义 Electron 应用和 Chromium 保留默认退出流程，仍可能遇到该问题。保存重要内容时建议使用普通入口。
+[Chromium 156.0.8078.149](https://github.com/chromium/chromium/blob/156.0.8078.149/DEPS) 所用的 [ANGLE 在初始化时要求 Vulkan 设备至少支持 1.1](https://github.com/google/angle/blob/250a40ec4842c7e9cad8b3693bd34e1814aad112/src/libANGLE/renderer/vulkan/vk_renderer.cpp#L2753-L2761)。强制 `--use-angle=vulkan` 会在此处返回 `VK_ERROR_INCOMPATIBLE_DRIVER`。客体 ICD 的 1.1 实例和部分扩展仍不足以启动该后端。浏览器入口保持 ANGLE GLES。
 
-若第三方 Electron 应用关闭后进程未退出，可用 `uml-wayland env UML_ELECTRON_DRAIN=1 uml-gpu --electron /path/to/app` 单独测试。此选项通过 Node 预加载脚本，在窗口已经全部关闭且退出未被取消时，将第一次 `before-quit` 延迟 700 毫秒，再检查窗口并调用 `app.quit()`。应用可能收到两次 `before-quit`，有自定义退出逻辑时需要复测。此选项默认关闭，不强制结束应用，也不会替应用确认保存。与 Chromium GPU 同时运行时实测仍有挂起。需要可靠退出时，优先使用普通入口的参数 `uml-wayland /opt/electron/electron --ozone-platform=wayland --disable-gpu --ipc-connection-timeout=300 /path/to/app`。
+### Chromium 和 Electron 关窗
+
+Chromium 156 和 Electron 45 使用进程内 GPU 与原生 Wayland 时，[Ozone](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/ozone_platform_wayland.cc) 在没有 DRM 渲染节点的设备上启动独立的 `wayland-fd` 线程。[事件分发代码](https://chromium.googlesource.com/chromium/src/+/main/ui/events/platform/wayland/wayland_event_watcher.cc) 会向 UI 线程投递任务并等待。关窗时实测两个线程都处于 futex 等待，窗口消失后仍保留进程与连接。
+
+Beta10 的 `uml-gpu` 在没有 `/dev/dri/renderD128` 的 Wayland 客体中使用 `--render-node-override=/dev/dri/renderD128`。这两个版本的 Ozone 根据路径是否为空选择轮询方式，路径打开失败后仍可在 UI 线程分发事件。应用继续通过 ANGLE、VirGL 和 `wl_egl_window` 绘图，无需创建或映射 DRM 节点。Chromium GPU 另加 `--disable-background-mode`，需要持续运行扩展的用户请留意。Electron 示例使用普通 `app.quit()`。第三方应用自行处理关闭、取消和保存。
+
+此行为依赖浏览器实现。UI 线程轮询与同步 EGL 调用在复杂菜单或拖动时仍有互相等待的风险。若遇到问题，可以在 `uml-wayland` 后添加 `env UML_WAYLAND_THREADED=1` 恢复原先的轮询策略，或用普通软件入口。原有 `UML_ELECTRON_DRAIN=1` 仍可显式启用，它会在没有窗口时延迟 700 毫秒、再次检查窗口并重试退出，应用可能收到两次 `before-quit`。默认关闭。
 
 测试页分别创建 WebGL 1 和 2 上下文，要求渲染器包含 Adreno，并对两帧的右半幅像素作蓝、绿读回校验。确认页面显示 `WebGL OK` 后仍交替变色。Electron 还显示 `app.getGPUFeatureStatus()` 中的合成和光栅化状态。浏览器自报的其他能力没有逐项测试。应用自带的 ANGLE 版本和启动参数可能影响结果。
 
@@ -194,7 +208,7 @@ uml-wayland uml-gpu --turnip uml-vk-window 90
 - 优先选择 `R8G8B8A8_UNORM`。系统驱动通过 `VK_ANDROID_external_memory_android_hardware_buffer` 和专用内存导入 AHB。Turnip 仅在宿主用 `VK_EXT_external_memory_dma_buf`、`VK_EXT_image_drm_format_modifier` 和显式线性行距导入本地 AHB 的存储，检查偏移、行距、大小和内存类型。该路径依赖高通设备的 gralloc 布局。两者让交换链 `VkImage` 和合成器采样同一块存储，省去 `vkCmdCopyImageToBuffer`、映射与整帧像素传输。
 - `vkQueuePresentKHR` 消耗应用提供的等待信号量，释放图像到 `VK_QUEUE_FAMILY_FOREIGN_EXT`，将二进制 semaphore 导出为 sync_file。不可导出时等本槽的 fence。TAWC 接受图像后才用 `uml_scanout_v1` 一次性标识提交窗口。复用时检查消费端通知和本槽的完成 fence，再取回所有权。直显每个连接最多 16 个槽，每次最多等待 64 个信号量。连接丢失或帧提交被拒绝会返回表面错误，应用需重建。
 - `B8G8R8A8_UNORM`、关闭直显或创建时不兼容的交换链使用 `wl_shm`。回退路径等单次复制的 fence，使用暂存区回读。`uml-gpu-bench --vulkan` 与 `uml-gpu-bench --turnip` 分别运行 90 帧回退与直显测试。用 `UmlDisplay` 的 `vk AHB` 或 `vk dma`、`syncfd`、`sent` 及 `UmlWayland` 的 `surfaces_shm` 核对实际路径。
-- 实例支持 Vulkan 1.1 查询，设备保留 1.0，增加 KHR 内存需求、专用分配和批量绑定等入口。`pNext` 仅处理指定类型，包括 `VkPhysicalDeviceFeatures2`、ID、子组属性和专用内存需求。属性回填保留原链及未知节点。没有虚拟化任意外部内存 fd、跨内核同步对象和完整的 Vulkan 1.1 设备功能。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多分配 65,535 个对象 ID，Turnip 每连接一次只用一个实例。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，单个映射最多 16 MiB 减 4 KiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，跨队列族并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。应用显式映射内存仍会传输数据。
+- 实例支持 Vulkan 1.1 查询，设备保留 1.0，增加 KHR 内存需求、专用分配和批量绑定等入口。`pNext` 仅处理指定类型，包括 `VkPhysicalDeviceFeatures2`、ID、子组属性和专用内存需求。属性回填保留原链及未知节点。Beta10 还提供 `VK_KHR_maintenance3`、`VK_KHR_storage_buffer_storage_class`、`VK_KHR_16bit_storage` 和 `VK_KHR_variable_pointers`。16 位存储和可变指针的 6 个能力位从物理设备读取，创建设备时按请求在宿主重建特性链。维护扩展提供描述符集布局支持查询与分配上限查询。旧版客体仍可发送原格式的创建设备请求。没有虚拟化任意外部内存 fd、跨内核同步对象和完整的 Vulkan 1.1 设备功能。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多分配 65,535 个对象 ID，Turnip 每连接一次只用一个实例。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，单个映射最多 16 MiB 减 4 KiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，跨队列族并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。应用显式映射内存仍会传输数据。
 - `uml-vk-dispatch` 是只链接标准 Linux Vulkan 加载器的计算程序。它在客体创建缓冲区、描述符、管线和命令缓冲区，提交自己的 SPIR-V、等待 fence 并逐项校验 1,024 个随机输入的计算结果。`uml-gpu --vulkan-check` 仍是单独的宿主固定计算探针，验证 256 项。`bash scripts/test-device --uml --vulkan` 同时验证固定探针与系统驱动的客体提交，`--uml --turnip` 再检查 Turnip。离屏三角形的独立回归代码位于 `scripts/uml-vulkan/triangle.c`，`bash scripts/test-uml-vulkan` 在主机用 Lavapipe 运行。
 
 要复测独立 Linux 图形程序，在构建机有 UML 源码和包缓存时执行 `bash scripts/build-uml-vk-triangle`。用系统文件选择器导入 `build/uml-vk-triangle`，在 UML 控制台运行以下命令。校验用的显式像素回读仅用于确认渲染结果。
@@ -233,7 +247,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '7d1291fc0e85a90301e17823800c6f630cc415c1089e99d304a12e5a8c7ccff0  virgl-guest.tar' | sha256sum -c -
+    echo '757d45a51aaf9ed61347a80c6bd4955115d9d3d778b788c8b191aafcaf8a43f9  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )
