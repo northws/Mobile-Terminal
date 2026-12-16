@@ -17,11 +17,17 @@
 - 重编版 `uml-webgl` 单独开启 `UML_ANGLE_VK_WAYLAND=1`，两套驱动都启用硬件合成和光栅化，WebGL 1/2 均报告相应的 Vulkan 1.4 Adreno 840，蓝绿双帧像素正确。延长窗口观察时间至 25.5 秒，两次均正常退出。Android 记录 3657×1224、系统 `vk AHB` 和 Turnip `vk dma`，均带 `syncfd=1 sent=1 bgra=1`，同时 `surfaces_shm=0 xwayland_running=false x11_surfaces=0`。显式 `ReadPixels` 有 GPU stall，Turnip 较慢，早期测试还在退出时见过 SharedImage mailbox 警告。程序坞默认保留 GLES。
 - 标准包用 `adb install -r` 从 beta14 升到 beta15（versionCode 32）。现有 16 GiB `debian.ext4` 的 inode、大小和修改时间在安装前后一致。未覆盖用户盘内的启动脚本、浏览器和驱动。本轮未在 Android 模拟器、16 KiB Android 宿主或其他 GPU 上复测。
 
+**电脑模式独立窗口复测**
+
+- 最终隔离包的 VirGL 480×320 示例每帧主动休眠 30 ms。记录 `TabWindowActivity` 的 SurfaceView BLAST 层，使用 `dumpsys SurfaceFlinger --latency` 第二列实际呈现时间。普通自由窗口 24.16 FPS，主窗口部分遮挡且独立窗口失焦时 27.62 FPS。最大化后分三段测得 27.15、26.72、24.66 FPS，以上 P95 均为 50 ms。Android 渲染端累计 AHB 12,720 帧，回退 0，同期池分配 3、复用 12,717。
+- 对同一层分别在点击前、点击后约 0.68 和 1.23 秒采样，按实际呈现时间去重排序，比较切换前最后一帧之后的相邻间隔。自由窗口与最大化窗口点击空白处对照最长均为 50 ms。点击最大化三次的最长间隔分别为 175、167、158 ms。点击还原两次均为 208 ms。切换状态时的长间隔仍可复现，尚未定位到具体线程。该测试测量应用内容层更新，未直接测量系统窗口动画。
+
 **H.264 和 Bing 性能**
 
 - `uml-media --check` 校验 12 帧。含 B 帧的 UMV1 模式 4 经 `c2.qti.avc.decoder` 校验 24 个 PTS 和全流 I420，SHA-256 为 `6860281a7cfc0da1a5211f6570d9bd3b1d219d4ee9abd3d74c9db0fb326f2707`。Chromium 原生 1280×720、24 fps、4 秒 MP4 暂停、跳到 2 秒、回开头、播放到 EOS，通过 CDP 验证 `MediaCodecVideoDecoder` 和 `platform true`。352×288 的样本仍选用 FFmpeg 软件解码。
 - Android 侧改为批量读取连续平面和交错色度行，临时空间独立于待提交的压缩包。改动前两轮丢帧 59/148、60/149，最终版 54/150、60/148，完整用例耗时 21.020、19.638 秒。随后整组回归为 62/148。浏览器计数包含跳转，端到端时间包含启停。I420 仍须回传客体，未证实流畅度有稳定提升。
 - 重编版 Chromium，电脑模式，1219×321 CSS 像素、DPR 3、CPU 1–3，新配置目录。Bing 搜索结果加载 3,336 ms，TTFB 207 ms，三轮滚动 P95 为 50、33、50 ms。首页加载 2,049 ms，TTFB 280 ms，P95 为 1,000、233、67 ms。首页首轮实际移动 869 CSS 像素，18 个长任务，最长 792 ms，CDP 任务累计 5,856 ms，其中脚本 2,292 ms、布局 321 ms。后两轮均移动 920 CSS 像素。前期对照中，部分光栅化、V8 编译选项和关闭平滑滚动均未稳定改善首轮，保留原默认值。回调间隔不代表屏幕呈现帧率。
+- 另用相同窗口和新配置目录交替测试 `--enable-low-end-device-mode` 和默认设置。低内存模式首页首轮 P95 为 967、1,033 ms，相邻默认值为 650、917 ms。页面高度和移动距离随内容变化，未启用该参数。
 
 ## 0.3.0-beta14 · 普通用户、程序坞和独立窗口，2026-12-16
 
