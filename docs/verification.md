@@ -1,5 +1,20 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · Vulkan 映射和同步，2026-12-17
+
+WSL2 重编客体 ICD、VirGL 和两套 APK，保留此前的 Chromium 156。标准包和隔离包都通过签名、9 个可执行程序及镜像摘要校验。首轮标准构建与主机测试共用 Gradle 输出目录发生编译错误，串行重建通过。旧盘升级方法见 [UML 运行说明](uml-runtime.md)。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vk-arm64-debug.apk` | `ed7fbb82eff961f20451998f3248b43fd9692cd78e1cb1c6563eea5c6caa9ef9` |
+| `mobile-terminal-beta17-vk-desktop-qa.apk`，真机回读一致 | `87896d670b68809a3677395c3f35418df1af2f79d90398b737e2260b9731729d` |
+| 客体 `libvulkan_uml.so` | `921a87c007a69fd5c3250d62a80b905a0a7a3cd988774f1638d596aff580fcd2` |
+
+- WSL `scripts/test-host` 通过。包含 Lavapipe 1.1、1.4、旧映射协议、全块和稀疏差量、非法页、跨线程等待和 Wayland WSI。WSL 没装 Node，另用 Windows Node 24.19.0 执行 `node scripts/test-uml-electron-drain.cjs` 通过。未跑 Android 模拟器或 Vulkan CTS。
+- 荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，Adreno 840，4 KiB 页。仅升级隔离 APK。从旧盘收到的工具包解出 ICD 到 `/tmp`，与构建文件逐字节比较后用 `VK_DRIVER_FILES` 选择。系统和 Turnip 的 1.1、1.4 各通过 `mapping.c` 和 `uml-vk-dispatch`，共 8 项。24 MiB 稀疏写入用例从非零偏移映射、局部刷新、GPU 复制、同页 CPU 写入、解除映射后重新映射 19 字节，差量包体上行 12,312 字节、下行 4,131 字节。另验证 1,024 项 SPIR-V 结果。
+- 开发版两套 1.4 后端各 16 轮中，系统驱动有 2 次在等待未发信号的时间线时返回 `VK_ERROR_INITIALIZATION_FAILED`。改为零超时驱动查询加客体限时后，两套各 32 轮全部通过。最终包另加按逻辑设备筛选映射，已复测上述 8 项。
+- 1.4 系统驱动和 Turnip 各通过独立 Node/Dawn 的 1,024 项 WGSL 计算与 3,790 个三角形像素。原生 Wayland 各提交 90 帧 1260×840，前者双队列，后者单队列。`vk AHB`、`vk dma` 均记录 `syncfd=1 sent=1`，窗口测试映射包体上下行均为零。窗口退出时 `socat` 有 `Broken pipe` 提示，应用正常返回 0。未统计实际显示帧率。此轮没有改变 Chromium 视频解码路径。
+
 ## 0.3.0-beta17 · 注册、直显和 ADPF，2026-12-17
 
 WSL2 增量编译 VirGL、TAWC、Android，复用 beta16 磁盘和 Chromium 156。远端 SSH 拒绝连接。标准和隔离 APK 通过签名与 9 项客体可执行文件检查。标准包保留在构建目录，设备仅安装隔离包，避免中断已运行的正式测试会话。

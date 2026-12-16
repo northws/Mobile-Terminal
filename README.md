@@ -10,7 +10,7 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认 1 核、2048 MiB 内存、16 GiB 稀疏磁盘。首次安装或正常关机后，在「设置 → Linux 环境」按整数填写 CPU 核心数和内存（MiB），点击「保存核心数和内存」后启动。可选 1 至设备逻辑核心数，内核上限 64。内存可选 256 MiB 至 Android 报告的物理内存总量。请给 Android 留足内存。详见[多核验证](docs/uml-runtime.md#多核和客体内存)。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta17** 在 Android 12 及以上按连接复用 AHB 句柄，Android 16 及以上可将单个原生 Wayland 图像直接交给 SurfaceControl。合成线程按系统支持启用 ADPF。构建和验证入口为 `scripts/build-debug`、`scripts/test-host` 和 `scripts/test-device`。本轮真机使用隔离包。窗口动画、Bing 首页首滚和网页视频仍有长帧，详见[验证记录](docs/verification.md)。
+**0.3.0-beta17** 在 Android 12 及以上按连接复用 AHB 句柄，Android 16 及以上可将单个原生 Wayland 图像直接交给 SurfaceControl。合成线程按系统支持启用 ADPF。构建和验证入口为 `scripts/build-debug`、`scripts/test-host` 和 `scripts/test-device`。本轮真机使用隔离包。Vulkan 更新增加 128 MiB 映射、差量传输和跨线程信号等待。已有磁盘可按[升级说明](docs/uml-runtime.md)安装客体工具。窗口动画、Bing 首页首滚和网页视频仍有长帧，详见[验证记录](docs/verification.md)。
 
 **0.3.0-beta16** 在 Android 13 及以上增加本地 H.264 的 [AHardwareBuffer 直显](docs/uml-chromium.md#视频验收)。用 `uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/clip.h264` 打开控制页，参数需与实际裸流一致。画面由 Android 独立图层合成。普通网页视频仍经 I420 返回 Chromium，Bing 首页首次滚动仍可能卡顿。[实测记录](docs/verification.md) 分开列出各条路径的结果。
 

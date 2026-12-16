@@ -65,7 +65,7 @@ struct object {
     bool scan, sync_fd;
     VkPhysicalDevice gpu;
     uint64_t allocation, mapped, owner;
-    uint8_t *ptr;
+    uint8_t *ptr, *shadow;
 };
 static struct object table[MAX_OBJECTS];
 static unsigned next = 1;
@@ -73,8 +73,16 @@ static struct object *lookup(uint64_t id, unsigned type) {
     if (!id || id >= next || !table[id].handle || table[id].type != type) fail();
     return &table[id];
 }
+static uint64_t shadow_bytes;
+static void drop_shadow(struct object *obj) {
+    if (!obj->shadow) return;
+    shadow_bytes -= obj->mapped;
+    free(obj->shadow);
+    obj->shadow = NULL;
+}
 static void forget(uintptr_t id) {
     if (id >= next) fail();
+    drop_shadow(&table[id]);
     table[id] = (struct object){0};
 }
 static void objects(void *p, size_t count, unsigned type, bool dispatchable) {
@@ -124,14 +132,18 @@ static void mapping(uint32_t op) {
     struct object *obj = lookup(r.memory, T_VkDeviceMemory);
     VkDevice device = (VkDevice)lookup(r.device, T_VkDevice)->handle;
     VkDeviceMemory memory = (VkDeviceMemory)obj->handle;
-    if (op == MAP) {
+    if (op == MAP || op == MAP_DELTA) {
         check_end();
         if (obj->ptr || r.offset >= obj->allocation) fail();
         uint64_t left = obj->allocation - r.offset;
         if (r.size == VK_WHOLE_SIZE) r.size = left;
         if (!r.size || r.size > left) fail();
         void *ptr = NULL;
-        VkResult status = r.size > MAX_MAPPING ? VK_ERROR_MEMORY_MAP_FAILED :
+        bool delta = op == MAP_DELTA;
+        uint8_t *shadow = NULL;
+        if (delta && r.size <= UML_MAP_LIMIT && r.size <= UML_SHADOW_BUDGET - shadow_bytes)
+            shadow = calloc(1, r.size);
+        VkResult status = (delta ? !shadow : r.size > MAX_MAPPING) ? VK_ERROR_MEMORY_MAP_FAILED :
             active_api == VK_API_VERSION_1_4 ? MODERN(vkMapMemory2)(device, &(VkMemoryMapInfo){
                 .sType=VK_STRUCTURE_TYPE_MEMORY_MAP_INFO, .memory=memory, .offset=r.offset, .size=r.size}, &ptr) :
             DRIVER(vkMapMemory)(device, memory, r.offset, r.size, 0, &ptr);
@@ -141,18 +153,27 @@ static void mapping(uint32_t op) {
             obj->ptr = ptr;
             obj->mapped = r.size;
             output(&r.size, 8);
-            output(ptr, r.size);
-        }
+            if (delta) {
+                obj->shadow = shadow;
+                shadow_bytes += r.size;
+            } else output(ptr, r.size);
+        } else free(shadow);
         return;
     }
     if (!obj->ptr || obj->owner != r.device || r.offset > obj->mapped || r.size > obj->mapped-r.offset) fail();
-    if (op == UPLOAD) input(obj->ptr+r.offset, r.size);
+    if (op == UPLOAD_DELTA || op == DOWNLOAD_DELTA) {
+        if (!obj->shadow || !r.size || r.size > UML_MAP_CHUNK) fail();
+        if (op == UPLOAD_DELTA) get_delta(obj->ptr+r.offset, obj->shadow+r.offset, r.size);
+        else put_delta(obj->ptr+r.offset, obj->shadow+r.offset, r.size);
+    } else if (obj->shadow && op != UNMAP) fail();
+    else if (op == UPLOAD) input(obj->ptr+r.offset, r.size);
     else if (op == DOWNLOAD) output(obj->ptr+r.offset, r.size);
     else if (op == UNMAP) {
         if (active_api == VK_API_VERSION_1_4) {
             VkMemoryUnmapInfo info = {.sType=VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO, .memory=memory};
             if (MODERN(vkUnmapMemory2)(device, &info) != VK_SUCCESS) fail();
         } else DRIVER(vkUnmapMemory)(device, memory);
+        drop_shadow(obj);
         obj->ptr = NULL;
         obj->mapped = 0;
     } else fail();
@@ -188,7 +209,7 @@ void uml_icd_serve(int fd, uint32_t driver) {
         receive_packet();
         used = outgoing.len = 0;
         if (op >= SCAN_ALLOC) scanout(op);
-        else if (op >= MAP) mapping(op);
+        else if (op >= MAP || (op >= MAP_DELTA && op <= DOWNLOAD_DELTA)) mapping(op);
         else if (op == NEGOTIATE_API) negotiate_api();
         else if (op == PROPERTIES_14 || op == FEATURES_14) query14(op);
         else if (op == IMAGE_FORMAT_2) image_format_2();

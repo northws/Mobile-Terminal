@@ -1,0 +1,154 @@
+/* Standard loader regression for large persistent mappings and independent
+ * threads waiting and signalling through the same UML connection. */
+#include <vulkan/vulkan.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#define CHECK(expr) do { VkResult r_ = (expr); if (r_) { fprintf(stderr,"line %d: %s returned %d\n",__LINE__,#expr,r_); return 1; } } while (0)
+struct job { VkDevice device; VkSemaphore sem; PFN_vkSignalSemaphore signal; VkResult result; };
+static void *signal_later(void *data) {
+    struct job *j = data;
+    nanosleep(&(struct timespec){.tv_nsec=50000000}, NULL);
+    VkSemaphoreSignalInfo info = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore=j->sem, .value=3};
+    j->result = j->signal(j->device, &info);
+    return NULL;
+}
+static int timeline_test(VkDevice d) {
+    struct job j = {.device=d, .signal=(PFN_vkSignalSemaphore)vkGetDeviceProcAddr(d, "vkSignalSemaphore")};
+    PFN_vkWaitSemaphores wait = (PFN_vkWaitSemaphores)vkGetDeviceProcAddr(d, "vkWaitSemaphores");
+    if (!wait || !j.signal) { fputs("missing semaphore entry point\n", stderr); return 2; }
+    VkSemaphoreTypeCreateInfo type = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+        .semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE};
+    VkSemaphoreCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,.pNext=&type};
+    CHECK(vkCreateSemaphore(d, &ci, NULL, &j.sem));
+    uint64_t value = 3;
+    VkSemaphoreWaitInfo info = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+        .semaphoreCount=1, .pSemaphores=&j.sem, .pValues=&value};
+    VkResult poll = wait(d, &info, 0);
+    VkResult finite = wait(d, &info, 10000000);
+    if (poll != VK_TIMEOUT || finite != VK_TIMEOUT) {
+        fprintf(stderr, "expected VK_TIMEOUT, poll=%d finite=%d\n", poll, finite);
+        return 3;
+    }
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, signal_later, &j)) { fputs("pthread_create failed\n", stderr); return 4; }
+    VkResult result = wait(d, &info, 3000000000ull);
+    pthread_join(thread, NULL);
+    CHECK(j.result);
+    CHECK(result);
+    vkDestroySemaphore(d, j.sem, NULL);
+    puts("timeline: timeouts and concurrent signal passed");
+    return 0;
+}
+int main(void) {
+    const int modern = getenv("UML_VK_API") && !strcmp(getenv("UML_VK_API"), "1.4");
+    VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .apiVersion=modern ? VK_API_VERSION_1_4 : VK_API_VERSION_1_1};
+    VkInstanceCreateInfo ic = {.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo=&app};
+    VkInstance instance;
+    CHECK(vkCreateInstance(&ic, NULL, &instance));
+    uint32_t n = 1;
+    VkPhysicalDevice gpu;
+    CHECK(vkEnumeratePhysicalDevices(instance, &n, &gpu));
+    VkQueueFamilyProperties families[32];
+    n = 32;
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, families);
+    uint32_t family = 0;
+    while (family < n && !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++family;
+    if (family == n) return 2;
+    float priority = 1;
+    VkDeviceQueueCreateInfo queue = {.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex=family, .queueCount=1, .pQueuePriorities=&priority};
+    VkDeviceCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount=1, .pQueueCreateInfos=&queue};
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+    VkPhysicalDevice8BitStorageFeatures storage = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES,
+        .pNext=&timeline, .storageBuffer8BitAccess=42};
+    VkPhysicalDeviceShaderFloat16Int8Features shader = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+        .pNext=&storage, .shaderFloat16=42};
+    VkPhysicalDeviceScalarBlockLayoutFeatures scalar = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
+        .pNext=&shader, .scalarBlockLayout=42};
+    VkDevice d;
+    if (modern) {
+        VkPhysicalDeviceVulkan12Features all = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 caps = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&all};
+        vkGetPhysicalDeviceFeatures2(gpu, &caps);
+        caps.pNext = &scalar;
+        vkGetPhysicalDeviceFeatures2(gpu, &caps);
+        if (!timeline.timelineSemaphore || scalar.pNext != &shader || storage.pNext != &timeline ||
+            storage.storageBuffer8BitAccess != all.storageBuffer8BitAccess || shader.shaderFloat16 != all.shaderFloat16 ||
+            scalar.scalarBlockLayout != all.scalarBlockLayout) return 3;
+        VkPhysicalDeviceBufferDeviceAddressFeatures address = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+            .bufferDeviceAddress=VK_TRUE};
+        ci.pNext = &address;
+        if (vkCreateDevice(gpu, &ci, NULL, &d) != VK_ERROR_FEATURE_NOT_PRESENT) return 4;
+        ci.pNext = &scalar;
+    }
+    CHECK(vkCreateDevice(gpu, &ci, NULL, &d));
+    if (modern && timeline_test(d)) return 5;
+    VkQueue q;
+    vkGetDeviceQueue(d, family, 0, &q);
+    const uint32_t base = 65536, size = (24u << 20) + base, first = base / 4, end = size / 4 - 1;
+    VkBufferCreateInfo bc = {.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size=size,
+        .usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VkBuffer buf;
+    CHECK(vkCreateBuffer(d, &bc, NULL, &buf));
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(d, buf, &req);
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(gpu, &mp);
+    VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t type = 0;
+    while (type < mp.memoryTypeCount && (!(req.memoryTypeBits & (1u << type)) ||
+           (mp.memoryTypes[type].propertyFlags & flags) != flags)) ++type;
+    if (type == mp.memoryTypeCount) return 6;
+    VkMemoryAllocateInfo ac = {.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize=req.size,.memoryTypeIndex=type};
+    VkDeviceMemory mem;
+    CHECK(vkAllocateMemory(d, &ac, NULL, &mem));
+    CHECK(vkBindBufferMemory(d, buf, mem, 0));
+    uint32_t *ptr;
+    CHECK(vkMapMemory(d, mem, base, VK_WHOLE_SIZE, 0, (void **)&ptr));
+    ptr[0] = 0x11223344;
+    ptr[end-first] = 0x99887766;
+    VkMappedMemoryRange range = {.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory=mem, .offset=base, .size=base};
+    CHECK(vkFlushMappedMemoryRanges(d, 1, &range));
+    VkCommandPoolCreateInfo pc = {.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex=family};
+    VkCommandPool pool;
+    CHECK(vkCreateCommandPool(d, &pc, NULL, &pool));
+    VkCommandBufferAllocateInfo ca = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool=pool, .commandBufferCount=1, .level=VK_COMMAND_BUFFER_LEVEL_PRIMARY};
+    VkCommandBuffer cmd;
+    CHECK(vkAllocateCommandBuffers(d, &ca, &cmd));
+    VkCommandBufferBeginInfo begin = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    CHECK(vkBeginCommandBuffer(cmd, &begin));
+    const VkBufferCopy copies[] = {{base,base+8,4}, {size-4,base+12,4}};
+    vkCmdCopyBuffer(cmd, buf, buf, 2, copies);
+    VkMemoryBarrier barrier = {.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask=VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+    CHECK(vkEndCommandBuffer(cmd));
+    VkSubmitInfo submit = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount=1, .pCommandBuffers=&cmd};
+    VkFenceCreateInfo fc = {.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence;
+    CHECK(vkCreateFence(d, &fc, NULL, &fence));
+    CHECK(vkQueueSubmit(q, 1, &submit, fence));
+    ptr[1] = 0x55667788;
+    CHECK(vkWaitForFences(d, 1, &fence, VK_TRUE, UINT64_MAX));
+    if (ptr[1] != 0x55667788 || ptr[2] != 0x11223344 || ptr[3] != 0x99887766) return 7;
+    CHECK(vkFlushMappedMemoryRanges(d, 1, &range));
+    CHECK(vkInvalidateMappedMemoryRanges(d, 1, &range));
+    vkUnmapMemory(d, mem);
+    CHECK(vkMapMemory(d, mem, base, 19, 0, (void **)&ptr));
+    if (ptr[1] != 0x55667788 || ptr[2] != 0x11223344 || ptr[3] != 0x99887766) return 8;
+    vkUnmapMemory(d, mem);
+    vkDestroyFence(d, fence, NULL);
+    vkDestroyCommandPool(d, pool, NULL);
+    vkDestroyBuffer(d, buf, NULL);
+    vkFreeMemory(d, mem, NULL);
+    vkDestroyDevice(d, NULL);
+    vkDestroyInstance(instance, NULL);
+    puts("24 MiB nonzero offset, partial flush, GPU copy, same-page merge and short remap passed");
+    return 0;
+}

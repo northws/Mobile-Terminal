@@ -123,25 +123,10 @@ static void read14(uint64_t id, uint32_t op, void *chain) {
     if (op == FEATURES_14) {
         struct feature14 f;
         output(&f, sizeof(f));
-        VkPhysicalDeviceDescriptorIndexingFeatures indexing = {
-            .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
-        COPY_INDEX(indexing, f.v12, shaderInputAttachmentArrayDynamicIndexing, runtimeDescriptorArray);
-        fill_chain(chain, &indexing, sizeof(indexing));
+        fill_promoted(chain, &f);
         fill_chain(chain, &f.v12, sizeof(f.v12));
         fill_chain(chain, &f.v13, sizeof(f.v13));
         fill_chain(chain, &f.v14, sizeof(f.v14));
-        VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-            .timelineSemaphore=f.v12.timelineSemaphore};
-        VkPhysicalDeviceSynchronization2Features sync = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES,
-            .synchronization2=f.v13.synchronization2};
-        VkPhysicalDeviceDynamicRenderingFeatures render = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
-            .dynamicRendering=f.v13.dynamicRendering};
-        VkPhysicalDeviceMaintenance6Features maintenance = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES,
-            .maintenance6=f.v14.maintenance6};
-        fill_chain(chain, &timeline, sizeof(timeline));
-        fill_chain(chain, &sync, sizeof(sync));
-        fill_chain(chain, &render, sizeof(render));
-        fill_chain(chain, &maintenance, sizeof(maintenance));
     } else {
         struct property14 p;
         output(&p, sizeof(p));

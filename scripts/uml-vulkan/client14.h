@@ -28,6 +28,13 @@ static VkResult wrap_vkUnmapMemory2(VkDevice device, const VkMemoryUnmapInfo *in
     _Static_assert(bytes == offsetof(__typeof__(dst), last) - offsetof(__typeof__(dst), start) + 4, "indexing layout"); \
     memcpy(&(dst).start, &(src).start, bytes); \
 } while (0)
+static void unpack_promoted(struct feature14 *f, const void *chain);
+static void fill_chain(void *chain, const void *value, size_t bytes);
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec;
+}
 static struct feature14 requested_features14(const void *chain) {
     struct feature14 f = empty_features14();
     const VkPhysicalDeviceVulkan12Features *a = find_next(chain, f.v12.sType);
@@ -37,17 +44,7 @@ static struct feature14 requested_features14(const void *chain) {
     if (b) f.v13 = *b;
     if (c) f.v14 = *c;
     f.v12.pNext = f.v13.pNext = f.v14.pNext = NULL;
-    const VkPhysicalDeviceTimelineSemaphoreFeatures *timeline = find_next(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES);
-    const VkPhysicalDeviceSynchronization2Features *sync = find_next(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES);
-    const VkPhysicalDeviceDynamicRenderingFeatures *render = find_next(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES);
-    const VkPhysicalDeviceMaintenance6Features *maintenance = find_next(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES);
-    const VkPhysicalDeviceDescriptorIndexingFeatures *indexing = find_next(chain,
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES);
-    if (indexing) COPY_INDEX(f.v12, *indexing, shaderInputAttachmentArrayDynamicIndexing, runtimeDescriptorArray);
-    if (timeline) f.v12.timelineSemaphore = timeline->timelineSemaphore;
-    if (sync) f.v13.synchronization2 = sync->synchronization2;
-    if (render) f.v13.dynamicRendering = render->dynamicRendering;
-    if (maintenance) f.v14.maintenance6 = maintenance->maintenance6;
+    unpack_promoted(&f, chain);
     return f;
 }
 static void send_semaphore(const VkSemaphoreCreateInfo *info, uint32_t count) {

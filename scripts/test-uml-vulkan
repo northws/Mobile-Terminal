@@ -28,10 +28,13 @@ done
 wayland-scanner client-header "$root/scripts/uml-scanout.xml" uml-scanout.h
 wayland-scanner private-code "$root/scripts/uml-scanout.xml" uml-scanout.inc
 cc=(cc -I. -I"$headers/include" -O2 -g -Wall -Wextra -Werror -Wno-clobbered)
+"${cc[@]}" -Wno-unused-function "$source_dir/test-delta.c" -o test-delta
+./test-delta
 "${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -fPIC -shared "$source_dir/client.c" -I"$source_dir" -lwayland-client -pthread -o libvulkan_uml.so
 "${cc[@]}" "$source_dir/server.c" "$source_dir/test-server.c" -lvulkan -ldl -o server
 "${cc[@]}" "$source_dir/dispatch.c" -lvulkan -o dispatch
 "${cc[@]}" "$source_dir/triangle.c" -lvulkan -o triangle
+"${cc[@]}" "$source_dir/mapping.c" -pthread -lvulkan -o mapping
 cp "$source_dir/"{uml.json,uml14.json} .
 export UML_TEST_SOCKET=$work/test.sock
 start() {
@@ -41,7 +44,11 @@ start() {
     for _ in {1..200}; do [[ ! -S $UML_TEST_SOCKET ]] || return 0; sleep .01; done
     return 1
 }
-for test in dispatch triangle; do
+start
+UML_VK_LEGACY_MAP=1 VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 15 ./dispatch
+wait "$worker"
+export UML_VK_MAP_STATS=1
+for test in dispatch triangle mapping; do
     start
     VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 15 "./$test"
     wait "$worker"
@@ -65,9 +72,11 @@ int main(void) {
 C
 "${cc[@]}" version.c -lvulkan -o version
 if VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe ./version; then
-    start
-    UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 ./dispatch
-    wait "$worker"
+    for test in dispatch mapping; do
+        start
+        UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 "./$test"
+        wait "$worker"
+    done
 else
     echo 'Skipping modern dispatch on pre-1.4 loader or Lavapipe.'
 fi

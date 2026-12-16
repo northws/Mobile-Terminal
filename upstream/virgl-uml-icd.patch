@@ -16,9 +16,9 @@
     if (!client->context) {
 +      /* The ICD is opt-in and owns this private forked worker until EOF. */
 +      if ((header[1] == UML_ICD_MAGIC || header[1] == UML_TURNIP_MAGIC) &&
-+          header[0] == UML_ICD_VERSION && !server.main_server &&
-+          !server.multi_clients && client->in_fd == client->out_fd && getenv("UML_ICD")) {
-+         uml_icd_serve(client->in_fd, header[1]);
++          header[0] == UML_ICD_VERSION) {
++         if (!server.main_server && !server.multi_clients && client->in_fd == client->out_fd && getenv("UML_ICD"))
++            uml_icd_serve(client->in_fd, header[1]);
 +         return VTEST_CLIENT_DISCONNECTED;
 +      }
        /* A dedicated one-shot probe accepts only a fixed-size data vector. */

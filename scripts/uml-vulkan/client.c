@@ -10,6 +10,8 @@
 #include <setjmp.h>
 #include <sys/un.h>
 #include <sys/time.h>
+#include <stdio.h>
+#include <time.h>
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static jmp_buf failed;
 static bool lost;
@@ -102,11 +104,45 @@ static void output_objects(void *p, size_t count, unsigned type, bool dispatchab
  * work. This experimental path targets serial, explicitly synchronized jobs. */
 struct mapping {
     struct mapping_request r;
-    uint8_t *data, *last;
+    uint8_t *data, *last, *allocation;
+    uint64_t base;
+    bool delta;
     struct mapping *next;
 };
 static struct mapping *maps;
+static bool use_delta;
+static uint64_t uploaded, downloaded;
+static void probe_mapping(VkPhysicalDevice gpu) {
+    struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
+    input(&q, sizeof(q));
+    call_host(QUERY_11);
+    uint32_t bits;
+    output(&bits, sizeof(bits));
+    use_delta = (bits & UML_MAP_DELTA_BIT) && !getenv("UML_VK_LEGACY_MAP");
+}
+static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool upload) {
+    struct mapping_request r = m->r;
+    while (bytes) {
+        r.offset = offset;
+        r.size = bytes < UML_MAP_CHUNK ? bytes : UML_MAP_CHUNK;
+        input(&r, sizeof(r));
+        if (upload) {
+            if (put_delta(m->data + offset, m->last + offset, r.size)) {
+                uploaded += outgoing.len - sizeof(r);
+                call_host(UPLOAD_DELTA);
+            } else outgoing.len = 0;
+        } else {
+            call_host(DOWNLOAD_DELTA);
+            downloaded += incoming.len;
+            get_delta(m->data + offset, m->last + offset, r.size);
+        }
+        check_end();
+        bytes -= r.size;
+        offset += r.size;
+    }
+}
 static void sync_one(struct mapping *m, bool upload) {
+    if (m->delta) { sync_delta(m, 0, m->r.size, upload); return; }
     struct mapping_request r = m->r;
     if (upload) {
         if (!memcmp(m->data, m->last, r.size)) return;
@@ -129,8 +165,24 @@ static void sync_one(struct mapping *m, bool upload) {
     }
     check_end();
 }
-static void sync_mappings(bool upload) {
-    for (struct mapping *m=maps; m; m=m->next) sync_one(m, upload);
+static void sync_mappings(VkDevice device, bool upload) {
+    uintptr_t id = object_id((uintptr_t)device, true);
+    for (struct mapping *m=maps; m; m=m->next)
+        if (m->r.device == id) sync_one(m, upload);
+}
+static void sync_ranges(VkDevice device, const VkMappedMemoryRange *ranges, uint32_t count, bool upload) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const VkMappedMemoryRange *r = &ranges[i];
+        struct mapping *m = maps;
+        while (m && m->r.memory != (uintptr_t)r->memory) m = m->next;
+        if (!m || m->r.device != object_id((uintptr_t)device, true) || r->offset < m->base) fail();
+        uint64_t pos = r->offset - m->base;
+        if (pos >= m->r.size) fail();
+        uint64_t n = r->size == VK_WHOLE_SIZE ? m->r.size - pos : r->size;
+        if (!n || n > m->r.size - pos) fail();
+        if (m->delta) sync_delta(m, pos, n, upload);
+        else sync_one(m, upload);
+    }
 }
 static void drop_map(VkDeviceMemory memory) {
     for (struct mapping **link=&maps; *link; link=&(*link)->next) {
@@ -140,7 +192,7 @@ static void drop_map(VkDeviceMemory memory) {
         input(&m->r, sizeof(m->r));
         call_host(UNMAP);
         *link = m->next;
-        free(m->data);
+        free(m->allocation);
         free(m);
         return;
     }
@@ -151,21 +203,39 @@ static VkResult wrap_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDevic
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
     struct mapping_request r = {object_id((uintptr_t)device, true), (uintptr_t)memory, offset, size};
     input(&r, sizeof(r));
-    call_host(MAP);
+    call_host(use_delta ? MAP_DELTA : MAP);
     VkResult status;
     output(&status, sizeof(status));
     if (status == VK_SUCCESS) {
         output(&r.size, 8);
-        if (!r.size || r.size > MAX_MAPPING) fail();
+        if (!r.size || r.size > (use_delta ? UML_MAP_LIMIT : MAX_MAPPING)) fail();
         struct mapping *m = calloc(1, sizeof(*m));
-        if (!m || posix_memalign((void **)&m->data, 4096, 2*r.size)) { free(m); fail(); }
+        /* The pointer minus the mapping offset must remain aligned. */
+        uint64_t pad = offset % 65536;
+        if (!m || posix_memalign((void **)&m->allocation, 65536, 2*r.size + pad)) {
+            free(m);
+            if (!use_delta) pull(r.size);
+            r.offset = 0;
+            input(&r, sizeof(r));
+            call_host(UNMAP);
+            end_call();
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        m->data = m->allocation + pad;
         r.offset = 0;
         m->r = r;
         m->last = m->data + r.size;
-        output(m->data, r.size);
-        memcpy(m->last, m->data, r.size);
+        m->base = offset;
+        m->delta = use_delta;
         m->next = maps;
         maps = m;
+        if (m->delta) {
+            memset(m->data, 0, 2*r.size);
+            sync_one(m, false);
+        } else {
+            output(m->data, r.size);
+            memcpy(m->last, m->data, r.size);
+        }
         *data = m->data;
     }
     end_call();
@@ -297,11 +367,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t
     return VK_SUCCESS;
 }
 __attribute__((destructor)) static void disconnect_renderer(void) {
+    if (getenv("UML_VK_MAP_STATS"))
+        fprintf(stderr, "uml-vk delta=%d upload=%llu download=%llu\n", use_delta,
+                (unsigned long long)uploaded, (unsigned long long)downloaded);
     if (stream >= 0) close(stream);
     while (maps) {
         struct mapping *m = maps;
         maps = m->next;
-        free(m->data);
+        free(m->allocation);
         free(m);
     }
 }

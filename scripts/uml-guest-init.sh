@@ -175,6 +175,9 @@ if [[ -f $control/native-wayland ]]; then
                         touch "$control/wayland-gpu-v13"
                         if [[ -x /usr/local/bin/uml-media ]] && grep -q -- '--chromium-video-ahb' /usr/local/bin/uml-gpu; then
                             touch "$control/wayland-gpu-v16"
+                            if grep -aq UML_VK_MAP_STATS /usr/local/lib/uml-gpu/libvulkan_uml.so; then
+                                touch "$control/wayland-gpu-v17"
+                            fi
                         fi
                     fi
                     if [[ -x /usr/local/bin/uml-webgpu ]]; then touch "$control/wayland-gpu-v12"; fi

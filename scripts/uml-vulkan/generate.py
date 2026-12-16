@@ -112,6 +112,34 @@ def validate_features():
                       *checks, '    return true;', '}\n'])
 
 
+def promoted_features():
+    # Only structures promoted to core. Match field names and VkBool32 types
+    # from vk.xml, then use the same filter as aggregate device creation.
+    read, write = [], []
+    for v in (12, 13, 14):
+        fields = {name(m) for m in types[f'VkPhysicalDeviceVulkan{v}Features'].findall('member')
+                  if typename(m) == 'VkBool32'}
+        for node in registry.findall(f'./feature[@number="1.{v % 10}"]/require/type'):
+            t = node.get('name')
+            if not t.startswith('VkPhysicalDevice') or not t.endswith('Features') or 'Vulkan' in t:
+                continue
+            members = types[t].findall('member')
+            if not members or any(typename(m) != 'VkBool32' or name(m) not in fields for m in members[2:]):
+                continue
+            stype = members[0].get('values')
+            read.append(f'    {{ const {t} *p = find_next(chain, {stype}); if (p) {{')
+            write.append(f'    {{ {t} p = {{.sType={stype}}};')
+            for m in members[2:]:
+                field = name(m)
+                read.append(f'        f->v{v}.{field} = p->{field};')
+                write.append(f'        p.{field} = f->v{v}.{field};')
+            read.append('    }}')
+            write.append('        fill_chain(chain, &p, sizeof(p)); }')
+    assert len(read) > 30 and any('timelineSemaphore' in line for line in read)
+    return '\n'.join(['static void unpack_promoted(struct feature14 *f, const void *chain) {', *read, '}',
+                      'static void fill_promoted(void *chain, const struct feature14 *f) {', *write, '}\n'])
+
+
 class Generator:
     def __init__(self, host):
         self.host = host
@@ -325,7 +353,9 @@ class Generator:
             body.extend([*out,*post,'break; }'])
         else:
             error = 'VK_ERROR_DEVICE_LOST' if result else ''
-            body = [f'static {ret} wrap_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
+            sliced = cmd in ('vkWaitForFences', 'vkWaitSemaphores')
+            prefix = 'slice' if sliced else 'wrap'
+            body = [f'static {ret} {prefix}_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
                 body.insert(1, 'struct feature14 requested = empty_features14();')
@@ -333,8 +363,14 @@ class Generator:
                 body.insert(1, 'VkDeviceCreateInfo ci = *pCreateInfo; uint32_t bits = device_features(&ci); pCreateInfo = &ci;')
             if cmd == 'vkAllocateMemory':
                 body.insert(1, 'if (pAllocateInfo->pNext) return allocate_chain(device, pAllocateInfo, pMemory);')
-            if cmd in ('vkQueueSubmit','vkQueueSubmit2','vkQueueBindSparse','vkFlushMappedMemoryRanges'):
-                body.append('sync_mappings(true);')
+            if cmd in ('vkQueueSubmit','vkQueueSubmit2','vkQueueBindSparse'):
+                body.append('sync_mappings(queues[(VK_LOADER_DATA *)queue - handles].device, true);')
+            if cmd == 'vkFlushMappedMemoryRanges':
+                body.append('sync_ranges(device, pMemoryRanges, memoryRangeCount, true);')
+            if cmd == 'vkInvalidateMappedMemoryRanges':
+                body.append('const VkMappedMemoryRange *original = pMemoryRanges;')
+            if cmd == 'vkCreateDevice':
+                body.append('probe_mapping(physicalDevice);')
             if cmd == 'vkFreeMemory':
                 body.append('drop_map(memory);')
             if cmd == 'vkCreateInstance':
@@ -347,9 +383,28 @@ class Generator:
                 body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family);')
             if cmd == 'vkGetDeviceQueue':
                 body.append('if (*pQueue) queues[(VK_LOADER_DATA *)*pQueue - handles] = (struct wsi_queue){device,queueFamilyIndex,queueIndex};')
-            if cmd in ('vkWaitForFences','vkWaitSemaphores','vkGetSemaphoreCounterValue','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus','vkInvalidateMappedMemoryRanges'):
-                body.append('if (result == VK_SUCCESS) sync_mappings(false);')
+            if cmd in ('vkWaitForFences','vkWaitSemaphores','vkGetSemaphoreCounterValue','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus'):
+                owner = 'queues[(VK_LOADER_DATA *)queue - handles].device' if cmd == 'vkQueueWaitIdle' else 'device'
+                body.append(f'if (result == VK_SUCCESS) sync_mappings({owner}, false);')
+            if cmd == 'vkInvalidateMappedMemoryRanges':
+                body.append('if (result == VK_SUCCESS) sync_ranges(device, original, memoryRangeCount, false);')
             body += ['end_call();', 'return result;' if result else '', '}']
+            if sliced:
+                # Release the connection lock between waits so other threads can signal.
+                # Adreno 512 can fail a finite wait on a timeline with no submitted signal.
+                # Poll via the same Vulkan call so WAIT_ANY and errors keep driver semantics.
+                assert args.endswith(', timeout')
+                limit = '0' if cmd == 'vkWaitSemaphores' else 'left < 4000000 ? left : 4000000'
+                body.extend([f'static VkResult wrap_{cmd}({proto}) {{',
+                             'uint64_t start = now_ns(), left = timeout;',
+                             'for (;;) {',
+                             f'    uint64_t part = {limit};',
+                             f'    VkResult result = slice_{cmd}({args[:-7]}part);',
+                             '    if (result != VK_TIMEOUT || left <= part) return result;',
+                             '    if (left > 250000) nanosleep(&(struct timespec){.tv_nsec=200000}, NULL);',
+                             '    uint64_t elapsed = now_ns() - start;',
+                             '    if (elapsed >= timeout) return VK_TIMEOUT;',
+                             '    left = timeout - elapsed;', '}', '}'])
         self.calls.append('\n    '.join(body))
 
     def generate(self):
@@ -365,7 +420,7 @@ for host in (True, False):
     if host:
         calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
-        calls = validate_features() + calls
+        calls = promoted_features() + validate_features() + calls
         calls += '\n#include "queries.h"\n#include "wsi.h"\n#include "device11.h"\n'
         calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
         for cmd in api:

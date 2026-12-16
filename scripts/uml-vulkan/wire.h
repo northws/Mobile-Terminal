@@ -75,6 +75,38 @@ static void receive_packet(void) {
     transfer(incoming.data, incoming.len, false);
 }
 
+/* Each chunk contains ordered page offsets and data. A partial last page
+ * ends at the requested byte, even for non-page-aligned flush ranges. */
+static bool put_delta(const uint8_t *src, uint8_t *last, uint32_t size) {
+    if (!size || size > UML_MAP_CHUNK) fail();
+    uint32_t before = outgoing.len;
+    for (uint32_t pos = 0; pos < size; pos += UML_MAP_PAGE) {
+        uint32_t n = size - pos < UML_MAP_PAGE ? size - pos : UML_MAP_PAGE;
+        if (!memcmp(src + pos, last + pos, n)) continue;
+        push(&pos, sizeof(pos));
+        const void *sent = push(src + pos, n);
+        memcpy(last + pos, sent, n);
+    }
+    return outgoing.len != before;
+}
+static void get_delta(uint8_t *dst, uint8_t *last, uint32_t size) {
+    if (!size || size > UML_MAP_CHUNK) fail();
+    uint32_t next_page = 0;
+    while (incoming.pos < incoming.len) {
+        uint32_t pos;
+        memcpy(&pos, pull(sizeof(pos)), sizeof(pos));
+        if (pos % UML_MAP_PAGE || pos < next_page || pos >= size) fail();
+        next_page = pos + UML_MAP_PAGE;
+        uint32_t n = size - pos < UML_MAP_PAGE ? size - pos : UML_MAP_PAGE;
+        const uint8_t *src = pull(n);
+        /* Preserve pending writes on this side even within a dirty page. */
+        if (!memcmp(dst + pos, last + pos, n)) memcpy(dst + pos, src, n);
+        else for (uint32_t i = 0; i < n; ++i)
+            if (src[i] != last[pos+i] && dst[pos+i] == last[pos+i]) dst[pos+i] = src[i];
+        memcpy(last + pos, src, n);
+    }
+}
+
 /* Explicit 1.4 profile. No host addresses or exportable memory handles. */
 struct feature14 {
     VkPhysicalDeviceVulkan12Features v12;
