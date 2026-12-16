@@ -102,6 +102,16 @@ done
 for program in /usr/bin/{mousepad,xeyes} /usr/lib/chromium/chromium /opt/electron/electron; do
     chroot "$guest" /lib/ld-linux-aarch64.so.1 --list "$program" >/dev/null
 done
+if [[ -n ${WARP_UML_CHROMIUM_TAR:-} || -n ${WARP_UML_CHROMIUM_SHA256:-} ]]; then
+    python3 "$root/scripts/install-uml-chromium.py" "$guest" \
+        "${WARP_UML_CHROMIUM_TAR:?Set the optional Chromium archive path}" \
+        "${WARP_UML_CHROMIUM_SHA256:?Set the digest printed by build-uml-chromium}"
+    for program in chrome chrome_crashpad_handler libEGL.so libGLESv2.so libvulkan.so.1 libvk_swiftshader.so; do
+        chroot "$guest" /lib/ld-linux-aarch64.so.1 --library-path /usr/local/lib/uml-gpu:/usr/local/lib/uml-vk14 \
+            --list "/opt/chromium-uml/$program" >/dev/null
+    done
+    chroot "$guest" /opt/chromium-uml/chrome --version
+fi
 chroot "$guest" dpkg-query -W >"$out/installed-packages.txt"
 cp "$pkg/sources.list" "$guest/etc/apt/sources.list"
 cleanup

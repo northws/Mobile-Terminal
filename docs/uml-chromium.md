@@ -84,7 +84,21 @@ bash scripts/build-uml-chromium
 - `chromium-uml-dawn.patch` 在 `UML_DAWN_STAGING=1` 下允许 GL 合成器尝试 Vulkan 适配器，用已有的 Skia 拷贝路径交换纹理。保留 Dawn 适配器检查，未声明跨内核 dma-buf 或同步 FD 共享。这条路径会复制像素。
 - `chromium-uml-mediacodec.patch` 和 `uml_video_decoder.h` 在专用 ARM64 V4L2 构建中默认开启 `AcceleratedVideoDecoder`，使渲染进程可以请求硬件解码。在 `UML_MEDIACODEC=1` 下给 Linux GPU 媒体服务增加 H.264 解码器，使用独立序列连接 UMV1 模式 4。范围为未加密、非低延迟的 Baseline、Main、High，偶数可见尺寸，最高 1920×1080。需要实测 `<video>` 的解码器选择、跳转、暂停继续、EOS 和失败回退。`--chromium-video` 单独播放成功不能说明网页已使用硬件解码。
 
-完整构建输出 `/src/chromium-uml.tar` 和摘要。只使用自己构建、已核对摘要的归档，在隔离客体中安装到新的 `/opt/chromium-uml`，不覆盖系统 Chromium。以下命令要求目标目录尚不存在。归档和目录均由 root 管理，保留沙箱。
+### 离线装入新磁盘
+
+完整构建输出 `/src/chromium-uml.tar` 和 `chromium-uml.tar.sha256`。在 APK 构建机上指定本地归档和从可信构建日志核对过的摘要，才会将重编版放入离线磁盘。保留 Debian Chromium 和程序坞原入口。省略这两个变量时继续使用普通镜像。已安装的用户磁盘不会被替换。
+
+```sh
+export WARP_UML_CHROMIUM_TAR=/src/chromium-uml.tar
+export WARP_UML_CHROMIUM_SHA256=$(cut -d' ' -f1 /src/chromium-uml.tar.sha256)
+bash scripts/build-debug
+```
+
+镜像构建会核对归档摘要、ARM64 ELF、许可证、资源和 V8 快照。只有完整解包后才将临时目录重命名为 `/opt/chromium-uml`。随后在 ARM64 chroot 中检查动态库并运行 `chrome --version`。可用 `python3 scripts/test-uml-chromium-install.py` 检查安装中断、摘要不匹配、缺文件、架构不符、重试和拒绝覆盖。安装器测试使用临时样本文件，完整浏览器仍需在真机验证。
+
+### 在已有测试盘上试用
+
+只使用自己构建、已核对摘要的归档，在隔离客体中安装到新的 `/opt/chromium-uml`，不覆盖系统 Chromium。以下命令要求目标目录尚不存在。归档和目录均由 root 管理，保留沙箱。
 
 ```sh
 (

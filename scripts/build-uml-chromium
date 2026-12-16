@@ -124,4 +124,4 @@ done
 [[ -s $stage/snapshot_blob.bin || -s $stage/v8_context_snapshot.bin ]]
 (cd "$stage" && tar --owner=0 --group=0 -cf "$work/chromium-uml.tar.next" ./*)
 mv "$work/chromium-uml.tar.next" "$work/chromium-uml.tar"
-sha256sum "$work/chromium-uml.tar"
+(cd "$work" && sha256sum chromium-uml.tar | tee chromium-uml.tar.sha256)

@@ -37,6 +37,7 @@
 
 ### 启动、升级和主机回归
 
+- 可选 Chromium 离线安装器在 Linux 主机通过 4 个测试，覆盖摘要、架构、缺文件、中断重试、权限和避免覆盖。另用 Debian 原版 ARM64 二进制演练打包，在只读镜像的临时 OverlayFS 上解包，检查动态库、`root:root` 与沙箱权限 4755。QEMU 下 `chrome --version` 返回 `Chromium 156.0.8078.149`。这项演练只验证打包安装流程，上表 APK 未使用可选归档。
 - 新盘 8 核、3073 MiB 测试 78.813 秒通过，含文件交换、Adreno GLES、系统和 Turnip Vulkan 1.1、12 帧高通 AVC 编解码和关机。另一块新盘 4 核、2048 MiB 测试 102.848 秒通过，含 Docker 拉取、运行和 `hello-world` 容器输出，允许镜像源回退，未单独确认 Hub 直连。旧盘用两份离线工具包升级并保留 `/umarm-init.before-wayland-v13`，重启后检查 `wayland-gpu-v13` 和 8 核运行状态。
 - Linux 主机通过 Rust、PTY、Wayland、UMV1、Lavapipe Vulkan 1.1/1.4、两组 12 帧 FIFO、协议拒绝、同步文件、AHB 池与 Android 单元测试。umnetx 通过并发 DNS 乱序和错误 ID、静默 UDP 期间的 TCP、UDP 源端口复用与双回包、SYN MSS 1460、四个私有端口的 FIN 和空闲 CPU 检查。Windows Node 通过 Electron 关窗逻辑测试。
 
