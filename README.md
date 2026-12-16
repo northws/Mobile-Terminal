@@ -47,7 +47,7 @@ uml-wayland uml-gpu --chromium-vulkan vulkan
 uml-wayland uml-gpu --chromium-vulkan turnip
 ```
 
-**Vulkan 1.4 实验入口** `--vulkan14` 和 `--turnip14` 分别使用系统驱动和 Turnip。两者均使用私有加载器，普通入口保留 1.1 兼容路径。1.4 仅支持部分核心命令和特性链，尚未通过 CTS。`uml-webgpu` 用随盘安装的 Node 和 Dawn 验证独立 WGSL 计算与三角形像素，两套驱动均已验证可变数量描述符。浏览器 WebGPU 另走下面的实验入口。
+**Vulkan 1.4 实验入口** `--vulkan14` 和 `--turnip14` 分别使用系统驱动和 Turnip。两者均使用私有加载器，普通入口保留 1.1 兼容路径。实验 ICD 可查询锁定的 `vk.xml` 中 234 个核心命令入口。功能取决于驱动、支持的格式和 `pNext` 链，尚未通过 CTS。`uml-webgpu` 用随盘安装的 Node 和 Dawn 验证独立 WGSL 计算与三角形像素，两套驱动均已验证可变数量描述符。浏览器 WebGPU 另走下面的实验入口。
 
 原生 Wayland 的 RGBA8 FIFO 交换链优先让 `VkImage` 和 TAWC 共享同一个 AHardwareBuffer。系统驱动直接导入 AHB，Turnip 通过 Android 本地的线性 dma-buf 导入。BGRA8 在宿主 GPU 上转换到 RGBA8。直显不可用时，小窗口可回退到 `wl_shm`。程序坞仍使用 ANGLE GLES。`--chromium-vulkan` 用 ANGLE Vulkan 加速 WebGL 1/2，窗口合成和页面光栅化走软件。两个驱动各用独立浏览器配置目录，命令末尾可以加网址。详见[接口与限制](docs/uml-runtime.md#vulkan-和-turnip-的范围)。
 

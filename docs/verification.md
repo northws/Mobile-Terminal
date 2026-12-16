@@ -1,5 +1,25 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · Vulkan 核心入口、图像传输与设备地址，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vkcore-arm64-debug.apk` | `2585eccdeee78da89643a0389515f307fe4cd7c0facf6a27e1d2587b5d13162a` |
+| `mobile-terminal-beta17-vkcore-desktop-qa.apk`，平板回读一致 | `5899771bda254b9c3c57ea425f09e295f75092f2d11a5e94305b2e55f376d64e` |
+| `libvirgl.so` | `285c7433761a5657327c97321deb61c336c84b6320eddb7ba7517c234aadbe14` |
+| `libvulkan_uml.so` | `39da934fee45906a9cace5950c1ce163cd2b12ba67d4110e0e3825ddb1c7c2eb` |
+| `uml-vk-dispatch` | `e16bd532f4f816d276c66be8d803adc2c51a95f8c8b7f46fc7c3b5d9a6d41084` |
+| `uml-vk-mapping` | `cf155b47c97c5b93a14e6a74ff1bb4e3beba7da151a815eb294e4b0871ebc0d2` |
+| `debian-docker.imgz` | `bfb852f72bd6c2b3319dac4faf231673e8bb4d5e8a79a6621cf98af8bbeef437` |
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，Adreno 840。无线 ADB 覆盖隔离包，沿用 6 核、4096 MiB 的 UML 测试盘。以 `desktop` 从控制盘的 `virgl-guest.tar` 提取 ICD 和测试程序到临时目录并核对摘要。标准包只做构建与校验，未使用模拟器。
+
+- 新 ICD 通过 14/14 项。高通和 Turnip 的 1.1、1.4 各跑映射与计算，1.4 各加两种推送模板和 `UML_VK_ADDRESS=1`。两驱动都通过 GPU 地址着色器的 1,024 项逐项计算校验。重复查询不透明捕获地址所得结果稳定。高通的缓冲区和内存结果都非零，Turnip 的缓冲区返回零，内存非零。未验证跨进程重放。
+- 可读和可写的主机图像布局数，高通 17/17，Turnip 20/20，WSL Lavapipe 23/23。73×31 RGBA8 分两区域按 79 像素行跨度上传，经图像间复制后按 83 像素行跨度下载，逐项检查 2,263 个像素和 310 个填充字。未覆盖多平面、纯内存布局复制和超过 16 MiB 的请求。
+- 首次旧盘回归，两驱动使用原装 ICD 都在创建设备时返回 `VK_ERROR_FEATURE_NOT_PRESENT`。宿主按协商结果过滤新特性后，原装 ICD 和 v17r2 在两驱动均通过 SPIR-V 计算，4/4。新 ICD 的池复用压力测试两驱动均通过，每连接累计 66,560 个命令缓冲区和 66,560 个描述符集。
+- 独立 Dawn 两驱动各验证 1,024 个 WGSL 结果和 3,790 个像素。原生 Wayland 1260×840、三图像 FIFO 各 90 帧，高通双队列、Turnip 单队列，上下行映射字节都是零。退出时两次 `socat` 记录 `Broken pipe`，程序均返回 0。随后正常关闭测试盘。
+- WSL `scripts/test-host`、协议拒绝测试、两套 APK 的签名和镜像校验及 Windows Node 的 Electron 退出用例通过。实验 ICD 对锁定 `vk.xml` 的 1.0 至 1.4 各版核心入口分别可查询 137/137、28/28、13/13、37/37、19/19，共 234/234。此计数无法验证全部参数、同步语义或 CTS。未在本次回归重测 Chromium。
+
 ## 0.3.0-beta17 · Vulkan 资源查询与对象复用，2026-12-17
 
 | 产物 | SHA-256 |

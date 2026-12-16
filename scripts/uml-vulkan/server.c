@@ -63,7 +63,8 @@ struct object {
     uintptr_t handle;
     unsigned type, family;
     unsigned parent, child, prev, sibling;
-    bool scan, sync_fd, fresh;
+    bool scan, sync_fd, fresh, addresses, replay;
+    VkFormat format;
     VkPhysicalDevice gpu;
     uint64_t allocation, mapped, owner;
     uint8_t *ptr, *shadow;
@@ -165,6 +166,10 @@ static void register_queue(uintptr_t id, VkQueue queue, uint32_t family) {
     obj->owner = id;
     obj->family = family;
 }
+static void device_addresses(uintptr_t id, bool capture) {
+    struct object *obj = lookup(id, T_VkDevice);
+    if (!obj->addresses || (capture && !obj->replay)) fail();
+}
 static void output_memory(VkDeviceMemory memory, uint64_t size) {
     uintptr_t id = store((uintptr_t)memory, T_VkDeviceMemory);
     if (id) table[id].allocation = size;
@@ -225,6 +230,8 @@ static void mapping(uint32_t op) {
 }
 #include "host14.h"
 #include "query-host.h"
+#define UML_COPY_SERVER
+#include "host-copy.h"
 #ifdef __ANDROID__
 #include "scanout.h"
 #else
@@ -254,12 +261,13 @@ void uml_icd_serve(int fd, uint32_t driver) {
         used = outgoing.len = 0;
         if (op >= SCAN_ALLOC) scanout(op);
         else if (op >= MAP || (op >= MAP_DELTA && op <= DOWNLOAD_DELTA)) mapping(op);
+        else if (op >= COPY_CAPS && op <= COPY_TO_HOST) image_transfer(op);
         else if (op == ENABLE_REUSE) { check_end(); recycle = true; }
         else if (op == NEGOTIATE_API) negotiate_api();
         else if (op == PROPERTIES_14 || op == FEATURES_14) query14(op);
         else if (op == IMAGE_FORMAT_2) image_format_2();
         else if (op == QUERY_11) query_11();
-        else if (op == DEDICATED_ALLOC) dedicated_allocate();
+        else if (op == DEDICATED_ALLOC || op == ADDRESS_ALLOC) dedicated_allocate(op);
         else dispatch(op);
         transfer(&outgoing.len, 4, true);
         transfer(outgoing.data, outgoing.len, true);

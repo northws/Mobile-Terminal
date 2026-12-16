@@ -10,16 +10,6 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-# Remove a name here when adding and testing its implementation. Changes to
-# the registry must not silently lower the set of available entry points.
-missing = {
-    '1.2': {'vkGetBufferDeviceAddress', 'vkGetBufferOpaqueCaptureAddress',
-            'vkGetDeviceMemoryOpaqueCaptureAddress'},
-    '1.4': {'vkCopyImageToImage', 'vkCopyImageToMemory', 'vkCopyMemoryToImage',
-            'vkTransitionImageLayout'},
-}
-
-
 def vulkan(node):
     return 'vulkan' in node.get('api', 'vulkan').split(',')
 
@@ -43,7 +33,7 @@ def main(xml, library):
         os.environ['UML_VK_API'] = profile
         for version, commands in sorted(core.items()):
             absent = {name for name in commands if not lookup(None, name.encode('ascii'))}
-            expected = commands if version > profile else missing.get(version, set())
+            expected = commands if version > profile else set()
             if absent != expected:
                 raise RuntimeError(f'{profile} core {version} lost {sorted(absent - expected)}, '
                                    f'unexpected {sorted(expected - absent)}')

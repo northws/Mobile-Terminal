@@ -8,7 +8,10 @@ static bool negotiate_api(void) {
     call_host(NEGOTIATE_API);
     output(&version, sizeof(version));
     /* Do not dispatch new opcodes into a pre-resource renderer. */
-    return (version & UML_RESOURCE_BIT) && (version & ~UML_RESOURCE_BIT) >= VK_API_VERSION_1_4;
+    if (!(version & UML_COPY_BIT) || (version & ~(UML_RESOURCE_BIT | UML_COPY_BIT)) < VK_API_VERSION_1_4) return false;
+    call_host(COPY_CAPS);
+    check_end();
+    return true;
 }
 static VkResult wrap_vkMapMemory2(VkDevice device, const VkMemoryMapInfo *info, void **out) {
     if (!info || info->pNext || info->flags) return VK_ERROR_FEATURE_NOT_PRESENT;

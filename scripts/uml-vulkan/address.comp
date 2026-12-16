@@ -1,0 +1,9 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x=64) in;
+layout(buffer_reference, std430, buffer_reference_align=4) buffer Data { uint x[]; };
+layout(push_constant) uniform Push { Data ref; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    pc.ref.x[i] = (pc.ref.x[i] ^ 0x31415926u) + i * i;
+}

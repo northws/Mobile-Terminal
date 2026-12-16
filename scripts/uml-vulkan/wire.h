@@ -107,7 +107,7 @@ static void get_delta(uint8_t *dst, uint8_t *last, uint32_t size) {
     }
 }
 
-/* Explicit 1.4 profile. No host addresses or exportable memory handles. */
+/* Explicit 1.4 profile. No host CPU pointers or exportable memory handles. */
 struct feature14 {
     VkPhysicalDeviceVulkan12Features v12;
     VkPhysicalDeviceVulkan13Features v13;
@@ -124,10 +124,12 @@ static inline struct feature14 empty_features14(void) {
         .v13.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
         .v14.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
 }
-/* Do not advertise address, external-memory or host-image-copy features. */
+/* GPU addresses additionally require the hardware check on the server. */
 static inline struct feature14 filter_features14(const struct feature14 *f) {
     struct feature14 out = empty_features14();
 #define KEEP(field) out.field = !!f->field
+    KEEP(v12.bufferDeviceAddress);
+    KEEP(v12.bufferDeviceAddressCaptureReplay);
     KEEP(v12.descriptorIndexing);
     KEEP(v12.shaderInputAttachmentArrayDynamicIndexing);
     KEEP(v12.shaderUniformTexelBufferArrayDynamicIndexing);
@@ -166,6 +168,7 @@ static inline struct feature14 filter_features14(const struct feature14 *f) {
     KEEP(v13.shaderDemoteToHelperInvocation);
     KEEP(v13.shaderTerminateInvocation);
     KEEP(v13.shaderIntegerDotProduct);
+    KEEP(v14.hostImageCopy);
     KEEP(v14.maintenance5);
     KEEP(v14.maintenance6);
     KEEP(v14.pushDescriptor);

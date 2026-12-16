@@ -139,4 +139,5 @@ static int resources_test(VkInstance instance, VkPhysicalDevice gpu, VkDevice d,
         old.size != before.subresourceLayout.size || old.size != after.subresourceLayout.size) return __LINE__;
     return 0;
 }
+#include "test-copy.h"
 #undef DEVICE_FUNC

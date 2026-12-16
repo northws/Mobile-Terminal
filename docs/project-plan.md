@@ -29,7 +29,7 @@
 15. 原生 Wayland 运行 `uml-gpu --chromium-vulkan vulkan` 和 `uml-gpu --chromium-vulkan turnip`。确认 ANGLE 报告对应的 Vulkan Adreno 驱动，WebGL 1 和 2 均能读回蓝、绿两帧。用 `chrome://gpu` 单独核实页面光栅化、窗口合成和视频加速，关窗后复测默认 GLES 入口。
 16. `bash scripts/test-device --uml --media` 在独立临时盘完成硬件 H.264 往返，检查编解码器名称、帧数与像素误差。另用 FFmpeg 生成多切片码流，核对逐字节解码结果。测试截断输入与下一条连接，关机后检查私有套接字和线程释放。
 
-17. 分别从系统驱动和 Turnip 的 1.4 入口提交计算。核对 `pNext`、同步屏障、时间线值和 1,024 项 SPIR-V 输出。拒绝未支持的设备地址请求，保留 1.1 入口回归。用独立 Dawn 验证 WGSL 计算和实际渲染像素，浏览器 WebGPU 独立验收。
+17. 分别从系统驱动和 Turnip 的 1.4 入口提交计算。核对 `pNext`、同步屏障、时间线值和 1,024 项 SPIR-V 输出。在设备地址可用时验证地址着色器，拒绝多设备地址请求。按驱动能力检查主机图像复制和行尾填充，保留 1.1 入口回归。用独立 Dawn 验证 WGSL 计算和实际渲染像素，浏览器 WebGPU 独立验收。
 18. 用 FFmpeg 生成已知帧数的 Annex B 视频，核对 MediaCodec 提交数、渲染回调数、播放耗时和客体像素字节数。中途停止后应能再次编解码。浏览器内嵌播放需要单独验证。
 19. 在平板分辨率下验证 RGBA8 直接导入和 BGRA8 宿主 GPU 转换。核对两种格式的颜色、网络字节和同步日志。Chromium 的 ANGLE Vulkan 窗口合成需要在重编的浏览器上同时验证 GPU 合成、光栅化、WebGL 双版本和实际直显。
 

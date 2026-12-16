@@ -10,8 +10,17 @@ static void negotiate_api(void) {
     }
     /* The original 1.4 client compares the entire word with >= 1.4. */
     uint32_t reply = active_api;
-    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT;
+    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT | UML_COPY_BIT;
     output(&reply, sizeof(reply));
+}
+static bool copy_aware;
+static bool hardware_addresses(const VkPhysicalDeviceProperties *props) {
+#ifdef __ANDROID__
+    return copy_aware && props->vendorID == 0x5143 && props->deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+#else
+    (void)props;
+    return false;
+#endif
 }
 static void query14(uint32_t op) {
     if (active_api < VK_API_VERSION_1_4) fail();
@@ -28,6 +37,19 @@ static void query14(uint32_t op) {
         VkPhysicalDeviceFeatures2 info = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext=&f.v12};
         if (base.apiVersion >= VK_API_VERSION_1_4) DRIVER(vkGetPhysicalDeviceFeatures2)(gpu, &info);
         struct feature14 supported = filter_features14(&f);
+        if (!hardware_addresses(&base)) {
+            supported.v12.bufferDeviceAddress = VK_FALSE;
+            supported.v12.bufferDeviceAddressCaptureReplay = VK_FALSE;
+        }
+        /* An older guest validates the returned aggregate against its own
+         * allowlist on vkCreateDevice. Hide newer bits until negotiated. */
+        if (!copy_aware) {
+            supported.v14.hostImageCopy = VK_FALSE;
+            if (!recycle) {
+                supported.v13.privateData = VK_FALSE;
+                supported.v13.maintenance4 = VK_FALSE;
+            }
+        }
         output(&supported, sizeof(supported));
     } else {
         struct property14 p = {.v12.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
@@ -37,10 +59,18 @@ static void query14(uint32_t op) {
         p.v13.pNext = &p.v14;
         VkPhysicalDeviceProperties2 info = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext=&p.v12};
         if (base.apiVersion >= VK_API_VERSION_1_4) DRIVER(vkGetPhysicalDeviceProperties2)(gpu, &info);
+        VkImageLayout src[128] = {0}, dst[128] = {0};
+        if (copy_aware && base.apiVersion >= VK_API_VERSION_1_4) {
+            if (p.v14.copySrcLayoutCount > 128 || p.v14.copyDstLayoutCount > 128) fail();
+            p.v14.pCopySrcLayouts = src;
+            p.v14.pCopyDstLayouts = dst;
+            DRIVER(vkGetPhysicalDeviceProperties2)(gpu, &info);
+        } else p.v14.copySrcLayoutCount = p.v14.copyDstLayoutCount = 0;
         p.v12.pNext = p.v13.pNext = p.v14.pNext = NULL;
         p.v14.pCopySrcLayouts = p.v14.pCopyDstLayouts = NULL;
-        p.v14.copySrcLayoutCount = p.v14.copyDstLayoutCount = 0;
         output(&p, sizeof(p));
+        if (p.v14.copySrcLayoutCount) output(src, p.v14.copySrcLayoutCount*sizeof(*src));
+        if (p.v14.copyDstLayoutCount) output(dst, p.v14.copyDstLayoutCount*sizeof(*dst));
     }
 }
 static void receive_features14(VkDeviceCreateInfo *ci) {

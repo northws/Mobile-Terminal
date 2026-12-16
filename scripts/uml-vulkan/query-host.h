@@ -178,19 +178,34 @@ static void query_11(void) {
     output(&req.memoryRequirements, sizeof(req.memoryRequirements));
     output(&dedicated, sizeof(dedicated));
 }
-static void dedicated_allocate(void) {
+static void dedicated_allocate(uint32_t op) {
     struct query_request q;
     VkMemoryAllocateInfo alloc;
     input(&q, sizeof(q));
     input(&alloc, sizeof(alloc));
+    VkMemoryAllocateFlagsInfo flags = {.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+    VkMemoryOpaqueCaptureAddressAllocateInfo opaque = {.sType=VK_STRUCTURE_TYPE_MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO};
+    if (op == ADDRESS_ALLOC) {
+        input(&flags.flags, 4);
+        input(&opaque.opaqueCaptureAddress, 8);
+        bool capture = !!(flags.flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT);
+        if (flags.flags & ~(VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT | VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT)) fail();
+        if (opaque.opaqueCaptureAddress && !capture) fail();
+        device_addresses(q.id, capture);
+    }
     check_end();
     if (alloc.sType != VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO || alloc.pNext) fail();
     VkDevice d = (VkDevice)lookup(q.id, T_VkDevice)->handle;
     VkMemoryDedicatedAllocateInfo dedicate = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
     if (q.type == QUERY_BUFFER) dedicate.buffer = (VkBuffer)lookup(q.object, T_VkBuffer)->handle;
     else if (q.type == QUERY_IMAGE) dedicate.image = (VkImage)lookup(q.object, T_VkImage)->handle;
-    else fail();
-    alloc.pNext = &dedicate;
+    else if (op != ADDRESS_ALLOC || q.type || q.object) fail();
+    if (q.type) alloc.pNext = &dedicate;
+    if (op == ADDRESS_ALLOC) {
+        if (opaque.opaqueCaptureAddress) { opaque.pNext = alloc.pNext; alloc.pNext = &opaque; }
+        flags.pNext = alloc.pNext;
+        alloc.pNext = &flags;
+    }
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkResult r = DRIVER(vkAllocateMemory)(d, &alloc, NULL, &memory);
     output(&r, sizeof(r));

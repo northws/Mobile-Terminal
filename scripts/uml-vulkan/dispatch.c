@@ -9,10 +9,15 @@ static const uint32_t kernel[] =
 #include "dispatch.inc"
 ;
 
+static const uint32_t address_kernel[] =
+#include "address.inc"
+;
 int main(void)
 {
    int modern = getenv("UML_VK_API") && !strcmp(getenv("UML_VK_API"), "1.4");
    int pushMode = modern && getenv("UML_VK_PUSH") ? atoi(getenv("UML_VK_PUSH")) : 0;
+   int by_address = modern && getenv("UML_VK_ADDRESS");
+   VkDeviceAddress address = 0;
    uint32_t maskValue = 0x31415926u;
    VkSemaphore timeline = VK_NULL_HANDLE;
    uint32_t items[COUNT], initial[COUNT];
@@ -130,10 +135,12 @@ int main(void)
       .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qc,
       .enabledExtensionCount = extension_count, .ppEnabledExtensionNames = extensions};
    if (modern) {
-      // A device address is not a transferable UML handle. Reject the request.
-      v12.bufferDeviceAddress = VK_TRUE;
+      if (by_address && !v12.bufferDeviceAddress) { puts("hardware device addresses unavailable"); return 77; }
+      if (!by_address) v12.bufferDeviceAddress = v12.bufferDeviceAddressCaptureReplay = VK_FALSE;
+      // Multi-device addresses are never valid in this one-GPU profile.
+      v12.bufferDeviceAddressMultiDevice = VK_TRUE;
       if (vkCreateDevice(gpu, &dc, NULL, &device) != VK_ERROR_FEATURE_NOT_PRESENT) goto done;
-      v12.bufferDeviceAddress = VK_FALSE;
+      v12.bufferDeviceAddressMultiDevice = VK_FALSE;
    }
    CHECK(vkCreateDevice(gpu, &dc, NULL, &device));
 #define LOAD(name) PFN_##name call_##name = (PFN_##name)vkGetDeviceProcAddr(device, #name); \
@@ -148,7 +155,6 @@ int main(void)
    LOAD(vkQueueSubmit2);
    LOAD(vkWaitSemaphores);
    LOAD(vkGetSemaphoreCounterValue);
-#undef LOAD
    if (lists) {
       VkFormat formats[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB};
       VkImageFormatListCreateInfo list = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
@@ -212,6 +218,8 @@ int main(void)
    status = 3;
    VkBufferCreateInfo bc = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       .size = sizeof(items), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+   if (by_address) bc.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+   if (v12.bufferDeviceAddressCaptureReplay) bc.flags |= VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
    CHECK(vkCreateBuffer(device, &bc, NULL, &buffer));
    VkMemoryRequirements req;
    VkPhysicalDeviceMemoryProperties mem;
@@ -238,9 +246,27 @@ int main(void)
       .flags = VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT, .deviceMask = 1, .pNext = &dedicated};
    VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &mask,
       .allocationSize = req.size, .memoryTypeIndex = t};
+   if (by_address) mask.flags |= VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+   if (v12.bufferDeviceAddressCaptureReplay) mask.flags |= VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
    CHECK(vkAllocateMemory(device, &alloc, NULL, &memory));
    VkBindBufferMemoryInfo binding2 = {.sType = VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, .buffer = buffer, .memory = memory};
    CHECK(bind(device, 1, &binding2));
+   if (by_address) {
+      LOAD(vkGetBufferDeviceAddress);
+      VkBufferDeviceAddressInfo ai = {.sType=VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer=buffer};
+      address = call_vkGetBufferDeviceAddress(device, &ai);
+      if (!address || address != call_vkGetBufferDeviceAddress(device, &ai)) goto done;
+      if (v12.bufferDeviceAddressCaptureReplay) {
+         LOAD(vkGetBufferOpaqueCaptureAddress);
+         LOAD(vkGetDeviceMemoryOpaqueCaptureAddress);
+         VkDeviceMemoryOpaqueCaptureAddressInfo mi = {.sType=VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO,.memory=memory};
+         uint64_t a = call_vkGetBufferOpaqueCaptureAddress(device, &ai);
+         uint64_t m = call_vkGetDeviceMemoryOpaqueCaptureAddress(device, &mi);
+         if (a != call_vkGetBufferOpaqueCaptureAddress(device, &ai) || m != call_vkGetDeviceMemoryOpaqueCaptureAddress(device, &mi)) goto done;
+         printf("stable capture queries buffer=%d memory=%d\n", !!a, !!m);
+      }
+   }
+#undef LOAD
    printf("Instance 1.%u subgroup=%u queues=%u dedicated=ok\n", VK_VERSION_MINOR(app.apiVersion), subgroup.subgroupSize, queues);
    if (modern) {
       VkMemoryMapInfo mi = {.sType=VK_STRUCTURE_TYPE_MEMORY_MAP_INFO, .memory=memory, .size=VK_WHOLE_SIZE};
@@ -299,8 +325,9 @@ int main(void)
    struct { uint64_t padding; VkDescriptorBufferInfo data; } payload = {0, bi};
    VkShaderModuleCreateInfo sc = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
       .codeSize = sizeof(kernel), .pCode = kernel};
+   if (by_address) { sc.codeSize = sizeof(address_kernel); sc.pCode = address_kernel; }
    CHECK(vkCreateShaderModule(device, &sc, NULL, &shader));
-   VkPushConstantRange range = {.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .size=4};
+   VkPushConstantRange range = {.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .size=by_address ? 8 : 4};
    VkPipelineLayoutCreateInfo pl = {.pushConstantRangeCount=1, .pPushConstantRanges=&range, .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
       .setLayoutCount = 1, .pSetLayouts = &bindings};
    CHECK(vkCreatePipelineLayout(device, &pl, NULL, &layout));
@@ -338,6 +365,7 @@ int main(void)
       VkPushConstantsInfo push = {.sType=VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO,
          .stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .layout=layout, .size=4, .pValues=&maskValue};
       if (!pushMode) call_vkCmdBindDescriptorSets2(cmd, &db);
+      if (by_address) { push.size = sizeof(address); push.pValues = &address; }
       call_vkCmdPushConstants2(cmd, &push);
    } else {
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
@@ -391,6 +419,7 @@ int main(void)
       map = NULL;
       puts("map2, bind2, push2, barrier2, submit2, timeline=3, unmap2 verified");
    }
+   if (by_address) puts("GPU address shader verified");
    if (pushMode) printf("push template %d verified\n", pushMode);
    printf("Guest SPIR-V: %u results verified.\n", COUNT);
    status = 0;

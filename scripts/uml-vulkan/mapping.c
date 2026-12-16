@@ -74,22 +74,23 @@ int main(void) {
     VkPhysicalDeviceMaintenance4Features m4 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES,.pNext=&scalar};
     VkPhysicalDeviceMaintenance5Features m5 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES,.pNext=&m4};
     VkPhysicalDevicePrivateDataFeatures pd = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES,.pNext=&m5};
+    VkPhysicalDeviceHostImageCopyFeatures hc = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES,.pNext=&pd};
     VkDevice d;
     if (modern) {
         VkPhysicalDeviceVulkan12Features all = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceFeatures2 caps = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&all};
         vkGetPhysicalDeviceFeatures2(gpu, &caps);
-        caps.pNext = &pd;
+        caps.pNext = &hc;
         vkGetPhysicalDeviceFeatures2(gpu, &caps);
         if (!timeline.timelineSemaphore || scalar.pNext != &shader || storage.pNext != &timeline ||
             storage.storageBuffer8BitAccess != all.storageBuffer8BitAccess || shader.shaderFloat16 != all.shaderFloat16 ||
             scalar.scalarBlockLayout != all.scalarBlockLayout) return 3;
         VkPhysicalDeviceBufferDeviceAddressFeatures address = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
-            .bufferDeviceAddress=VK_TRUE};
+            .bufferDeviceAddress=VK_TRUE, .bufferDeviceAddressMultiDevice=VK_TRUE};
         ci.pNext = &address;
         if (vkCreateDevice(gpu, &ci, NULL, &d) != VK_ERROR_FEATURE_NOT_PRESENT) return 4;
         if (!m4.maintenance4 || !m5.maintenance5 || !pd.privateData) return 12;
-        ci.pNext = &pd;
+        ci.pNext = &hc;
     }
     CHECK(vkCreateDevice(gpu, &ci, NULL, &d));
     if (modern && timeline_test(d)) return 5;
@@ -97,6 +98,8 @@ int main(void) {
     vkGetDeviceQueue(d, family, 0, &q);
     if (modern) {
         int line = resources_test(instance, gpu, d, q);
+        if (!line && hc.hostImageCopy) line = host_copy_test(gpu, d);
+        else if (!hc.hostImageCopy) puts("hostImageCopy unavailable on this driver");
         if (line) { fprintf(stderr,"resource test failed at %d\n", line); return 13; }
     }
     if (getenv("UML_VK_STRESS") && exercise_pools(d, family, q)) return 11;

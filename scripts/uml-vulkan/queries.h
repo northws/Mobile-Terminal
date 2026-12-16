@@ -71,29 +71,39 @@ static uint32_t device_features(VkDeviceCreateInfo *ci) {
 }
 static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info, VkDeviceMemory *out) {
     const VkMemoryDedicatedAllocateInfo *ded = NULL;
+    VkMemoryAllocateFlags address = 0;
+    uint64_t opaque = 0;
     const VkBaseInStructure *p = info->pNext;
     for (int i = 0; p; ++i, p = p->pNext) {
-        if (i >= 2) return VK_ERROR_FEATURE_NOT_PRESENT;
+        if (i >= 3) return VK_ERROR_FEATURE_NOT_PRESENT;
         if (p->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO && !ded) {
             ded = (const void *)p;
             if (ded->buffer && ded->image) return VK_ERROR_FEATURE_NOT_PRESENT;
         } else if (p->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO) {
             // In a singleton group the only valid nonempty mask is device 0.
             const VkMemoryAllocateFlagsInfo *flags = (const void *)p;
-            if (flags->flags && (flags->flags != VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT || flags->deviceMask != 1))
+            address = flags->flags & ~VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT;
+            if (((flags->flags & VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT) && flags->deviceMask != 1) ||
+                (address && guest_api() < VK_API_VERSION_1_4) ||
+                (address & ~(VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT | VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT)))
                 return VK_ERROR_FEATURE_NOT_PRESENT;
+        } else if (p->sType == VK_STRUCTURE_TYPE_MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO) {
+            opaque = ((const VkMemoryOpaqueCaptureAddressAllocateInfo *)p)->opaqueCaptureAddress;
         } else return VK_ERROR_FEATURE_NOT_PRESENT;
     }
+    if (opaque && !(address & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT)) return VK_ERROR_FEATURE_NOT_PRESENT;
     VkMemoryAllocateInfo plain = *info;
     plain.pNext = NULL;
-    if (!ded || (!ded->buffer && !ded->image)) return wrap_vkAllocateMemory(device, &plain, NULL, out);
+    bool dedicated = ded && (ded->buffer || ded->image);
+    if (!address && !dedicated) return wrap_vkAllocateMemory(device, &plain, NULL, out);
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
     struct query_request q = {.id = object_id((uintptr_t)device, true),
-        .object = ded->buffer ? (uintptr_t)ded->buffer : (uintptr_t)ded->image,
-        .type = ded->buffer ? QUERY_BUFFER : QUERY_IMAGE};
+        .object = !dedicated ? 0 : ded->buffer ? (uintptr_t)ded->buffer : (uintptr_t)ded->image,
+        .type = !dedicated ? 0 : ded->buffer ? QUERY_BUFFER : QUERY_IMAGE};
     input(&q, sizeof(q));
     input(&plain, sizeof(plain));
-    call_host(DEDICATED_ALLOC);
+    if (address) { input(&address, sizeof(address)); input(&opaque, sizeof(opaque)); }
+    call_host(address ? ADDRESS_ALLOC : DEDICATED_ALLOC);
     VkResult result;
     output(&result, sizeof(result));
     if (!result) output_objects(out, 1, T_VkDeviceMemory, false);
@@ -117,6 +127,12 @@ static void fill_chain(void *chain, const void *value, size_t bytes) {
         chain = header.pNext;
     }
 }
+static uint32_t copy_layouts(VkImageLayout *ptr, uint32_t *capacity, const VkImageLayout *src, uint32_t count) {
+    if (!ptr) return count;
+    if (*capacity < count) count = *capacity;
+    if (count) memcpy(ptr, src, count*sizeof(*ptr));
+    return count;
+}
 static void read14(uint64_t id, uint32_t op, void *chain) {
     input(&id, 8);
     call_host(op);
@@ -137,8 +153,20 @@ static void read14(uint64_t id, uint32_t op, void *chain) {
         fill_chain(chain, &p.v12, sizeof(p.v12));
         fill_chain(chain, &p.v13, sizeof(p.v13));
         VkPhysicalDeviceVulkan14Properties *dst = (void *)find_next(chain, p.v14.sType);
+        uint32_t ns = p.v14.copySrcLayoutCount, nd = p.v14.copyDstLayoutCount;
+        if (ns > 128 || nd > 128) fail();
+        const VkImageLayout *srcs = ns ? pull(ns*sizeof(*srcs)) : NULL;
+        const VkImageLayout *dsts = nd ? pull(nd*sizeof(*dsts)) : NULL;
+        VkPhysicalDeviceHostImageCopyProperties *copy = (void *)find_next(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES);
+        if (copy) {
+            copy->copySrcLayoutCount = copy_layouts(copy->pCopySrcLayouts, &copy->copySrcLayoutCount, srcs, ns);
+            copy->copyDstLayoutCount = copy_layouts(copy->pCopyDstLayouts, &copy->copyDstLayoutCount, dsts, nd);
+            memcpy(copy->optimalTilingLayoutUUID, p.v14.optimalTilingLayoutUUID, VK_UUID_SIZE);
+            copy->identicalMemoryTypeRequirements = p.v14.identicalMemoryTypeRequirements;
+        }
         if (dst) {
-            // Host image copy is unavailable. Preserve application-owned arrays.
+            p.v14.copySrcLayoutCount = copy_layouts(dst->pCopySrcLayouts, &dst->copySrcLayoutCount, srcs, ns);
+            p.v14.copyDstLayoutCount = copy_layouts(dst->pCopyDstLayouts, &dst->copyDstLayoutCount, dsts, nd);
             p.v14.pCopySrcLayouts = dst->pCopySrcLayouts;
             p.v14.pCopyDstLayouts = dst->pCopyDstLayouts;
             fill_chain(chain, &p.v14, sizeof(p.v14));
@@ -229,7 +257,17 @@ static void wrap_vkGetPhysicalDeviceMemoryProperties2(VkPhysicalDevice gpu, VkPh
     wrap_vkGetPhysicalDeviceMemoryProperties(gpu, &props->memoryProperties);
 }
 static void wrap_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice gpu, VkFormat format, VkFormatProperties2 *props) {
-    wrap_vkGetPhysicalDeviceFormatProperties(gpu, format, &props->formatProperties);
+    if (guest_api() < VK_API_VERSION_1_4 || !find_next(props->pNext, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3)) {
+        wrap_vkGetPhysicalDeviceFormatProperties(gpu, format, &props->formatProperties);
+        return;
+    }
+    BEGIN_CALL();
+    send_object((uintptr_t)gpu, true);
+    input(&format, sizeof(format));
+    call_host(COPY_FORMAT);
+    output(&props->formatProperties, sizeof(props->formatProperties));
+    fill_chain(props->pNext, pull(sizeof(VkFormatProperties3)), sizeof(VkFormatProperties3));
+    end_call();
 }
 static VkResult wrap_vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice gpu,
         const VkPhysicalDeviceImageFormatInfo2 *info, VkImageFormatProperties2 *props) {
@@ -312,4 +350,12 @@ static PFN_vkVoidFunction lookup_11(const char *name) {
     PROMOTED(vkGetDescriptorSetLayoutSupport);
 #undef PROMOTED
     return NULL;
+}
+
+static bool addresses_supported(VkPhysicalDevice gpu, const struct feature14 *requested) {
+    VkPhysicalDeviceVulkan12Features v = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceFeatures2 caps = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&v};
+    wrap_vkGetPhysicalDeviceFeatures2(gpu, &caps);
+    return requested->v12.bufferDeviceAddress && v.bufferDeviceAddress &&
+        (!requested->v12.bufferDeviceAddressCaptureReplay || v.bufferDeviceAddressCaptureReplay);
 }

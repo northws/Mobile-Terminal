@@ -22,6 +22,7 @@ headers="mesa-$UML_TURNIP_VERSION"
 tar xf "$modern" "$headers/include/vulkan" "$headers/include/vk_video" "$headers/src/vulkan/registry/vk.xml"
 python3 "$source_dir/generate.py" vk.xml . "$headers/src/vulkan/registry/vk.xml"
 "$compiler" --target-env=vulkan1.0 -O -mfmt=c "$source_dir/dispatch.comp" -o dispatch.inc
+"$compiler" --target-env=vulkan1.2 -O -mfmt=c "$source_dir/address.comp" -o address.inc
 for stage in vert frag; do
     "$compiler" --target-env=vulkan1.0 -O -mfmt=c "$source_dir/triangle.$stage" -o "$stage.inc"
 done

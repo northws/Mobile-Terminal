@@ -9,12 +9,14 @@
 #define MAX_MAPPING (MAX_PACKET - 4096)
 /* Negotiated separately from the Vulkan API. Legacy MAP and WSI sizes stay fixed. */
 #define UML_FRESH_HANDLE (UINT64_C(1) << 63)
+#define UML_COPY_BIT (1u << 28)
 #define UML_RESOURCE_BIT (1u << 29)
 #define UML_MAP_DELTA_BIT (1u << 30)
 #define UML_MAP_CHUNK (8u << 20)
 #define UML_MAP_LIMIT (128u << 20)
 #define UML_SHADOW_BUDGET (256u << 20)
 #define UML_MAP_PAGE 4096u
+enum { COPY_CAPS = 820, COPY_FORMAT, COPY_FROM_HOST, COPY_TO_HOST, ADDRESS_ALLOC };
 enum { MAP_DELTA = 810, UPLOAD_DELTA, DOWNLOAD_DELTA };
 #define MAX_OBJECTS 65536u
 /* Additive opcodes keep the original 1.0 stream usable on existing disks. */

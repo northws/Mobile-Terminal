@@ -48,12 +48,15 @@ GetRenderingAreaGranularity CmdSetRenderingAttachmentLocations CmdSetRenderingIn
 GetDeviceBufferMemoryRequirements GetDeviceImageMemoryRequirements
 GetDeviceImageSparseMemoryRequirements GetDeviceImageSubresourceLayout
 GetImageSubresourceLayout2 GetPhysicalDeviceToolProperties
+CopyImageToImage TransitionImageLayout
+GetBufferDeviceAddress GetBufferOpaqueCaptureAddress GetDeviceMemoryOpaqueCaptureAddress
 """.split()]
 for node in registry.findall('commands/command'):
     if node.findtext('proto/name') in modern:
         commands[node.findtext('proto/name')] = node
 api.extend(modern)
-local_modern = ['vkCreatePrivateDataSlot', 'vkDestroyPrivateDataSlot', 'vkSetPrivateData', 'vkGetPrivateData',
+local_modern = ['vkCopyMemoryToImage', 'vkCopyImageToMemory',
+                'vkCreatePrivateDataSlot', 'vkDestroyPrivateDataSlot', 'vkSetPrivateData', 'vkGetPrivateData',
                 'vkCmdPushDescriptorSetWithTemplate', 'vkCmdPushDescriptorSetWithTemplate2']
 handles = sorted(t for t, n in types.items() if n.get('category') == 'handle')
 custom = {'vkGetInstanceProcAddr', 'vkGetDeviceProcAddr', 'vkMapMemory', 'vkUnmapMemory',
@@ -231,8 +234,9 @@ class Generator:
         node = commands[cmd]
         params = node.findall('param')
         ret = node.findtext('proto/type')
-        result = ret == 'VkResult'
-        assert result or ret == 'void'
+        result = ret != 'void'
+        address = ret in ('VkDeviceAddress','uint64_t')
+        assert address or ret in ('VkResult','void')
         args = ', '.join(name(p) for p in params)
         proto = ', '.join(declaration(p) for p in params)
         out = []
@@ -260,6 +264,8 @@ class Generator:
                     pre.append(f'uintptr_t parent = (uintptr_t){n};')
                     if cmd == 'vkResetDescriptorPool':
                         post.append('if (!result) forget_children(parent);')
+                if self.host and address and n == 'device':
+                    pre.append(f'device_addresses((uintptr_t)device, {int(cmd != "vkGetBufferDeviceAddress")});')
                 if self.host and cmd == 'vkGetDeviceQueue' and n == 'device':
                     pre.append('uintptr_t queue_device = (uintptr_t)device;')
                     post.append('register_queue(queue_device, *pQueue, queueFamilyIndex);')
@@ -347,6 +353,13 @@ class Generator:
             else:
                 pre.append('if (bits || guest_api() >= VK_API_VERSION_1_2) input(&bits, sizeof(bits));')
                 pre.append('if (guest_api() >= VK_API_VERSION_1_2) input(&requested, sizeof(requested));')
+        if cmd == 'vkCreateBuffer':
+            if self.host:
+                pre += ['VkBufferOpaqueCaptureAddressCreateInfo opaque = {.sType=VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO};',
+                        'if (incoming.pos != incoming.len) { if (!copy_aware) fail(); input(&opaque.opaqueCaptureAddress,8); pCreateInfo->pNext = &opaque; }']
+            else:
+                pre.insert(0, 'const VkBufferOpaqueCaptureAddressCreateInfo *opaque = find_next(pCreateInfo->pNext, VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO);')
+                pre.append('if (guest_api() == VK_API_VERSION_1_4 && opaque) input(&opaque->opaqueCaptureAddress,8);')
         if cmd == 'vkCreateRenderPass':
             if self.host:
                 pre += ['VkRenderPassMultiviewCreateInfo views = {0};', 'receive_multiview(pCreateInfo, &views);']
@@ -400,21 +413,37 @@ class Generator:
                 call = '(turnip || active_api >= VK_API_VERSION_1_2) && active_instance ? VK_ERROR_INCOMPATIBLE_DRIVER : ' + call
             if cmd in modern:
                 call = f'MODERN({cmd})({args})'
-            body.append(('VkResult result = ' if result else '') + call + ';')
+            if cmd == 'vkCreateDevice':
+                body += ['bool addresses = false, replay = false;',
+                         'if (active_api == VK_API_VERSION_1_4) {',
+                         '    const VkPhysicalDeviceVulkan12Features *a = pCreateInfo->pNext;',
+                         '    if (!a || a->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) fail();',
+                         '    addresses = a->bufferDeviceAddress; replay = a->bufferDeviceAddressCaptureReplay;',
+                         '    if (addresses || replay) {',
+                         '        VkPhysicalDeviceProperties props;',
+                         '        DRIVER(vkGetPhysicalDeviceProperties)(physicalDevice, &props);',
+                         '        if (!hardware_addresses(&props) || !addresses) fail();',
+                         '    }',
+                         '}']
+                out = ['uintptr_t id = store(result ? 0 : (uintptr_t)*pDevice,T_VkDevice);',
+                       'if (id) { table[id].addresses = addresses; table[id].replay = replay; }', 'output(&id,8);']
+            body.append((f'{ret} result = ' if result else '') + call + ';')
+            if cmd == 'vkCreateImage':
+                out = ['output_image(result ? VK_NULL_HANDLE : *pImage, pCreateInfo->format);']
             if cmd == 'vkGetPhysicalDeviceProperties':
                 body.append('limit_properties(pProperties);')
             if result:
                 body.append('output(&result, sizeof(result));')
             body.extend([*out,*post,'break; }'])
         else:
-            error = 'VK_ERROR_DEVICE_LOST' if result else ''
+            error = '0' if address else 'VK_ERROR_DEVICE_LOST' if result else ''
             sliced = cmd in ('vkWaitForFences', 'vkWaitSemaphores')
             prefix = 'slice' if sliced else 'wrap'
             body = [f'static {ret} {prefix}_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
                 body.insert(1, 'struct feature14 requested = empty_features14();')
-                body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (!valid_features14(requested)) return VK_ERROR_FEATURE_NOT_PRESENT; }')
+                body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (!valid_features14(requested) || ((requested.v12.bufferDeviceAddress || requested.v12.bufferDeviceAddressCaptureReplay) && !addresses_supported(physicalDevice, &requested))) return VK_ERROR_FEATURE_NOT_PRESENT; }')
                 body.insert(1, 'VkDeviceCreateInfo ci = *pCreateInfo; uint32_t bits = device_features(&ci); pCreateInfo = &ci;')
             if cmd == 'vkAllocateMemory':
                 body.insert(1, 'if (pAllocateInfo->pNext) return allocate_chain(device, pAllocateInfo, pMemory);')
@@ -438,10 +467,12 @@ class Generator:
                 send = 'record_command'
             body.extend([*pre, f'{send}({op});'])
             if result:
-                body.append('VkResult result; output(&result,sizeof(result));')
+                body.append(f'{ret} result; output(&result,sizeof(result));')
             body.extend(out)
             if cmd == 'vkCreateDevice':
                 body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family);')
+            if cmd == 'vkCreateImage':
+                body.append('if (!result) image_formats[(uintptr_t)*pImage] = pCreateInfo->format;')
             if cmd == 'vkGetDeviceQueue':
                 body.append('if (*pQueue) queues[(VK_LOADER_DATA *)*pQueue - handles] = (struct wsi_queue){device,queueFamilyIndex,queueIndex};')
             if cmd in ('vkWaitForFences','vkWaitSemaphores','vkGetSemaphoreCounterValue','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus'):
@@ -503,3 +534,20 @@ for host in (True, False):
         calls += '    return lookup_11(name);\n}\n'
     (out / ('server.inc' if host else 'client.inc')).write_text(structs + calls + "\n")
 (out / 'objects.inc').write_text('enum { ' + ', '.join('T_' + t for t in handles) + ' };\n')
+
+# Derive texel block geometry from the same registry as the driver headers.
+rows = []
+for f in registry.findall('formats/format'):
+    if f.find('plane') is not None:
+        continue
+    extent = f.get('blockExtent', '1,1,1')
+    size = f.get('blockSize')
+    components = {c.get('name'): c.get('bits') for c in f.findall('component')}
+    if 'D' in components or 'S' in components:
+        depth = 2 if components.get('D') == '16' else 4 if 'D' in components else 0
+        stencil = 1 if 'S' in components else 0
+        size = f'(aspect == VK_IMAGE_ASPECT_DEPTH_BIT ? {depth} : aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? {stencil} : 0)'
+    else:
+        size = f'(aspect == VK_IMAGE_ASPECT_COLOR_BIT ? {size} : 0)'
+    rows.append(f'case {f.get("name")}: return (struct texel_block){{{extent},{size}}};')
+(out / 'formats.inc').write_text('\n'.join(rows) + '\n')

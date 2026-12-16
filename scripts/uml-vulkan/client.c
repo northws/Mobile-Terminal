@@ -372,6 +372,7 @@ static PFN_vkVoidFunction wrap_vkGetInstanceProcAddr(VkInstance instance, const 
 #define ENTRY(fn) if (!strcmp(name, #fn)) return (PFN_vkVoidFunction)wrap_##fn
 static uint32_t wsi_family(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info);
 static uint32_t device_features(VkDeviceCreateInfo *ci);
+static bool addresses_supported(VkPhysicalDevice gpu, const struct feature14 *requested);
 static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info, VkDeviceMemory *out);
 static void send_conversion(const void *next) {
     const VkBaseInStructure *p = next;
@@ -412,6 +413,7 @@ static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) 
     }
 }
 #include "client14.h"
+#include "host-copy.h"
 #include "client.inc"
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name) {
     return wrap_vkGetInstanceProcAddr(instance, name);

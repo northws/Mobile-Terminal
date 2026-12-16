@@ -55,7 +55,7 @@ cp -r "$source_dir/include/"{vulkan,vk_video} "$virgl/vtest/"
 icd="$root/scripts/uml-vulkan"
 wire="$virgl/vtest/uml-icd"
 mkdir "$wire"
-cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h,host14.h} "$wire/"
+cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h,host14.h,host-copy.h} "$wire/"
 python3 "$icd/generate.py" "mesa-$UML_MESA_VERSION/src/vulkan/registry/vk.xml" "$wire" "$source_dir/src/vulkan/registry/vk.xml"
 cp "$root/scripts/uml-ahb.c" "$virgl/src/vrend/"
 cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c,uml-send-frame.c} "$virgl/vtest/"
@@ -133,6 +133,8 @@ install -m644 "wayland-$UML_WAYLAND_VERSION/COPYING" guest/Wayland-COPYING
 dpkg-deb -x guest/libvulkan1_*.deb loader
 "$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.0 -O -mfmt=c \
     "$icd/dispatch.comp" -o "$wire/dispatch.inc"
+"$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.2 -O -mfmt=c \
+    "$icd/address.comp" -o "$wire/address.inc"
 vkcc=(aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h"
       -I"$source_dir/include" -I"$wire")
 wayland-scanner client-header "$root/scripts/uml-scanout.xml" "$wire/uml-scanout.h"
