@@ -45,13 +45,47 @@ static void connect_renderer(void) {
     pthread_mutex_lock(&lock); \
     if (setjmp(failed)) { pthread_mutex_unlock(&lock); return error; } \
     connect_renderer()
+/* Only generated, void vkCmd* calls with no outputs may be pipelined.
+ * Preserve every original header and empty reply so old hosts need no changes.
+ * All other operations (including EndCommandBuffer and destroy) drain first.
+ * Keep both directions bounded even on a blocking full-duplex connection. */
+static struct {
+    uint8_t data[65536];
+    uint32_t bytes, count;
+    uint64_t sent, batches;
+    bool enabled;
+} recording;
+static void flush_recording(void) {
+    if (!recording.count) return;
+    uint32_t lengths[64];
+    transfer(recording.data, recording.bytes, true);
+    transfer(lengths, recording.count * sizeof(*lengths), false);
+    for (uint32_t i = 0; i < recording.count; ++i) if (lengths[i]) fail();
+    recording.sent += recording.count;
+    ++recording.batches;
+    recording.bytes = recording.count = 0;
+}
 static void call_host(uint32_t op) {
+    flush_recording();
     check_end();
     uint32_t header[] = {op, outgoing.len};
     transfer(header, sizeof(header), true);
     transfer(outgoing.data, outgoing.len, true);
     outgoing.len = 0;
     receive_packet();
+}
+static void record_command(uint32_t op) {
+    check_end();
+    uint32_t header[] = {op, outgoing.len};
+    size_t n = sizeof(header) + outgoing.len;
+    if (!recording.enabled || n > sizeof(recording.data)) { call_host(op); return; }
+    if (recording.count == 64 || n > sizeof(recording.data) - recording.bytes) flush_recording();
+    uint8_t *p = recording.data + recording.bytes;
+    memcpy(p, header, sizeof(header));
+    memcpy(p + sizeof(header), outgoing.data, outgoing.len);
+    recording.bytes += n;
+    ++recording.count;
+    outgoing.len = 0;
 }
 static void end_call(void) { check_end(); pthread_mutex_unlock(&lock); }
 static void input(const void *p, size_t n) { push(p, n); }
@@ -118,6 +152,7 @@ static void probe_mapping(VkPhysicalDevice gpu) {
     call_host(QUERY_11);
     uint32_t bits;
     output(&bits, sizeof(bits));
+    recording.enabled = !getenv("UML_VK_SERIAL_CMDS");
     use_delta = (bits & UML_MAP_DELTA_BIT) && !getenv("UML_VK_LEGACY_MAP");
 }
 static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool upload) {
@@ -367,6 +402,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t
     return VK_SUCCESS;
 }
 __attribute__((destructor)) static void disconnect_renderer(void) {
+    if (getenv("UML_VK_COMMAND_STATS"))
+        fprintf(stderr, "uml-vk recorded=%llu batches=%llu\n",
+                (unsigned long long)recording.sent, (unsigned long long)recording.batches);
     if (getenv("UML_VK_MAP_STATS"))
         fprintf(stderr, "uml-vk delta=%d upload=%llu download=%llu\n", use_delta,
                 (unsigned long long)uploaded, (unsigned long long)downloaded);

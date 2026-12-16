@@ -123,12 +123,23 @@ int main(void) {
     CHECK(vkAllocateCommandBuffers(d, &ca, &cmd));
     VkCommandBufferBeginInfo begin = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     CHECK(vkBeginCommandBuffer(cmd, &begin));
+    struct timespec start, stop;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    /* Non-overlapping writes cross both count and byte limits. End must
+     * flush the final short group, even across the direct large update. */
+    for (uint32_t i=0; i<512; ++i)
+        vkCmdFillBuffer(cmd, buf, base+4096+i*4, 4, 0xffff0000u+i);
+    uint32_t bulk[16384];
+    for (uint32_t i=0; i<16384; ++i) bulk[i] = 0xabcd0000u+i;
+    vkCmdUpdateBuffer(cmd, buf, base*2, sizeof(bulk), bulk);
     const VkBufferCopy copies[] = {{base,base+8,4}, {size-4,base+12,4}};
     vkCmdCopyBuffer(cmd, buf, buf, 2, copies);
     VkMemoryBarrier barrier = {.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask=VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
     CHECK(vkEndCommandBuffer(cmd));
+    clock_gettime(CLOCK_MONOTONIC, &stop);
+    printf("record 515 commands %.3f ms\n", (stop.tv_sec-start.tv_sec)*1000. + (stop.tv_nsec-start.tv_nsec)/1e6);
     VkSubmitInfo submit = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount=1, .pCommandBuffers=&cmd};
     VkFenceCreateInfo fc = {.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence;
@@ -136,6 +147,8 @@ int main(void) {
     CHECK(vkQueueSubmit(q, 1, &submit, fence));
     ptr[1] = 0x55667788;
     CHECK(vkWaitForFences(d, 1, &fence, VK_TRUE, UINT64_MAX));
+    for (uint32_t i=0; i<512; ++i) if (ptr[1024+i] != 0xffff0000u+i) return 9;
+    if (memcmp(ptr+first, bulk, sizeof(bulk))) return 10;
     if (ptr[1] != 0x55667788 || ptr[2] != 0x11223344 || ptr[3] != 0x99887766) return 7;
     CHECK(vkFlushMappedMemoryRanges(d, 1, &range));
     CHECK(vkInvalidateMappedMemoryRanges(d, 1, &range));

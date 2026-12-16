@@ -158,7 +158,7 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo 'd78d823d96771cea2b57cdbe9374f0c56add68d7829898ed8ea500589e9c5f3e  virgl-guest.tar' | sha256sum -c -
+    echo '749ee356c06198f7fb1c421a1edc64a9c11121ea6655254179675edb65306a87  virgl-guest.tar' | sha256sum -c -
     echo 'a35a499824462d4532a5a317f841f1692a64c6e1d5bbc04abb7674e2fa777e6f  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
@@ -291,6 +291,17 @@ Beta17 的 Vulkan 更新为系统驱动和 Turnip 增加以下功能。旧盘按
 - `vkFlushMappedMemoryRanges` 和 `vkInvalidateMappedMemoryRanges` 在新协议中只同步指定范围。提交和完成时仍扫描对应设备的映射。两端按上次传输的内容合并同一页不同字节的修改。该机制需要显式同步，不能替代跨内核共享内存。非一致内存、多队列下持续改写同一缓冲区仍需测试。`UML_VK_MAP_STATS=1 uml-gpu --vulkan14 uml-vk-dispatch` 在进程退出时输出累计差量包体长度，包含页偏移和对齐，不含请求头、网络开销和其他命令。`wl_shm` 暂存回退仍用原窗口大小限制。
 - `vkWaitForFences` 最多占用连接锁约一个 4 ms 等待片段加传输时间。`vkWaitSemaphores` 以零超时查询驱动，在客体用单调时钟计算剩余时间，允许同一进程的其他线程发信号。`vkQueueWaitIdle` 和 `vkDeviceWaitIdle` 仍可能阻塞连接。
 - `vk.xml` 生成 Vulkan 1.2 至 1.4 共 38 种独立布尔特性结构与聚合结构的双向转换，查询和创建设备使用同一组过滤规则。请求未开放的 `bufferDeviceAddress` 会返回 `VK_ERROR_FEATURE_NOT_PRESENT`。结构数不代表已支持的特性数。未覆盖任意扩展链、跨内核外部 fd 和完整 CTS。
+- ICD 只合并录制时没有输出的 `vkCmd*`，每组最多 64 条且不超过 64 KiB。每条命令仍使用原协议，按序核对所有空回复。超出组大小的命令、结束录制和其他同步调用会先发完前一组。`UML_VK_COMMAND_STATS=1` 在退出时输出合并的命令数及组数。`UML_VK_SERIAL_CMDS=1` 关闭合并。
+
+在构建机运行 `bash scripts/build-uml-vk-triangle --mapping`，通过文件选择器导入 `build/uml-vk-mapping` 后，在已启用 ICD 和 VirGL 的 UML 控制台执行以下命令。测试录制 515 条命令并验证 GPU 写入结果。计时包含 `vkEndCommandBuffer`，不含提交和显示。
+
+```sh
+install -m755 /host/Downloads/uml-vk-mapping /tmp/uml-vk-mapping
+for driver in vulkan14 turnip14; do
+    UML_VK_SERIAL_CMDS=1 uml-gpu --"$driver" /tmp/uml-vk-mapping
+    UML_VK_COMMAND_STATS=1 uml-gpu --"$driver" /tmp/uml-vk-mapping
+done
+```
 
 Beta12 在兼容入口之外提供独立的 1.4 实验入口。先启用客体 ICD 并启动 VirGL，选择以下命令。
 
@@ -366,7 +377,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo 'd78d823d96771cea2b57cdbe9374f0c56add68d7829898ed8ea500589e9c5f3e  virgl-guest.tar' | sha256sum -c -
+    echo '749ee356c06198f7fb1c421a1edc64a9c11121ea6655254179675edb65306a87  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

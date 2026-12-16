@@ -1,5 +1,25 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · Vulkan 命令合并，2026-12-17
+
+| 本轮产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vkcmd-arm64-debug.apk` | `d3cb9ec0458ce1d237f32780dd77bc1460dc1b34007ecd1fe1535524e922f975` |
+| `mobile-terminal-beta17-vkcmd-desktop-qa.apk`，真机回读一致 | `ee422dd4c93252fcab64bdf46453fb224bd7f76e46de8a7d84c24a295b4a3e2a` |
+| `libvulkan_uml.so`，从隔离包提供的离线工具中提取 | `99dfe0edfdf95af59c1b16c882217b857ff0c999b5ebb0208ffe4f6e488c2eca` |
+| `uml-vk-mapping`，通过 `bash scripts/build-uml-vk-triangle --mapping` 复现 | `197bcf66fa008a8aca08c3a896d06c0e8886a445acba54efb11e73ac1b972e66` |
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，Adreno 840，4 KiB 页。沿用隔离盘的 6 核、4096 MiB 配置，先临时加载新 ICD，交替运行串行、合并两种模式。每次录制 512 条填充、一次 64 KiB 数据更新、一次复制和一次屏障，计时结束于 `vkEndCommandBuffer` 返回。514 条分成 9 组，64 KiB 更新加上命令头超限，单独发送。提交后校验所有填充值和更新内容，12 次均通过。
+
+| 1.4 驱动 | 逐条发送，ms | 合并发送，ms |
+| --- | --- | --- |
+| 高通 | 234.859 / 165.669 / 955.933 | 6.234 / 7.696 / 7.917 |
+| Turnip | 2722.100 / 461.529 / 884.730 | 7.559 / 7.871 / 7.973 |
+
+- 两套 APK 均通过签名、单测和镜像校验。重新安装隔离包并从其工具包提取 ICD，再跑映射与 SPIR-V 共 8 项。录制时间分别为系统 1.1 的 8.070 ms、Turnip 1.1 的 10.210 ms、系统 1.4 的 8.443 ms、Turnip 1.4 的 18.402 ms。扩展后的测试增加了整块更新和填充校验，差量包体上行 12,312 字节、下行 73,899 字节。此前的稀疏测试数据见下一节。
+- 两套 1.4 驱动再跑 Node/Dawn，各验证 1,024 个 WGSL 结果和 3,790 个三角形像素。原生 Wayland 测试各提交 90 帧，映射包体上下行均为零。两次退出时 `socat` 均提示 `Broken pipe`，窗口进程均返回 0。上述测试没有测浏览器首滚和视频丢帧。
+- 主机 `scripts/test-host` 通过，Electron 退出测试另用 Windows Node 运行。`test-entrypoints.py` 对照锁定的 `vk.xml` 查询编译后的 ICD，按各版本新引入的核心命令统计，1.0 为 137/137，1.1 为 28/28，1.2 为 10/13，1.3 为 29/37，1.4 为 11/19。实验入口合计 215/234。该检查只证明能找到入口，未验证所有参数、特性或 CTS。设备地址、私有数据、部分内存需求查询、工具属性、主机图像复制、子资源布局和推送描述符模板仍有缺口。
+
 ## 0.3.0-beta17 · Vulkan 映射和同步，2026-12-17
 
 WSL2 重编客体 ICD、VirGL 和两套 APK，保留此前的 Chromium 156。标准包和隔离包都通过签名、9 个可执行程序及镜像摘要校验。首轮标准构建与主机测试共用 Gradle 输出目录发生编译错误，串行重建通过。旧盘升级方法见 [UML 运行说明](uml-runtime.md)。

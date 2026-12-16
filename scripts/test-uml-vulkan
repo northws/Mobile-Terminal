@@ -35,6 +35,7 @@ cc=(cc -I. -I"$headers/include" -O2 -g -Wall -Wextra -Werror -Wno-clobbered)
 "${cc[@]}" "$source_dir/dispatch.c" -lvulkan -o dispatch
 "${cc[@]}" "$source_dir/triangle.c" -lvulkan -o triangle
 "${cc[@]}" "$source_dir/mapping.c" -pthread -lvulkan -o mapping
+python3 "$source_dir/test-entrypoints.py" "$headers/src/vulkan/registry/vk.xml" ./libvulkan_uml.so
 cp "$source_dir/"{uml.json,uml14.json} .
 export UML_TEST_SOCKET=$work/test.sock
 start() {
@@ -45,9 +46,9 @@ start() {
     return 1
 }
 start
-UML_VK_LEGACY_MAP=1 VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 15 ./dispatch
+UML_VK_SERIAL_CMDS=1 UML_VK_LEGACY_MAP=1 VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 15 ./dispatch
 wait "$worker"
-export UML_VK_MAP_STATS=1
+export UML_VK_MAP_STATS=1 UML_VK_COMMAND_STATS=1
 for test in dispatch triangle mapping; do
     start
     VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 15 "./$test"

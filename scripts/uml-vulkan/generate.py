@@ -375,7 +375,11 @@ class Generator:
                 body.append('drop_map(memory);')
             if cmd == 'vkCreateInstance':
                 body.append('if (guest_api() > VK_API_VERSION_1_1 && !negotiate_api()) { end_call(); return VK_ERROR_INCOMPATIBLE_DRIVER; }')
-            body.extend([*pre, f'call_host({op});'])
+            send = 'call_host'
+            if cmd.startswith('vkCmd'):
+                assert not result and not out
+                send = 'record_command'
+            body.extend([*pre, f'{send}({op});'])
             if result:
                 body.append('VkResult result; output(&result,sizeof(result));')
             body.extend(out)
