@@ -1,0 +1,63 @@
+--- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
++++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+@@ -6,6 +6,7 @@
+
+ #include <algorithm>
+ #include <array>
++#include <cstdlib>
+ #include <memory>
+ #include <optional>
+ #include <string_view>
+@@ -80,6 +81,18 @@
+
+ namespace {
+
++// A UML client cannot import the Android driver's dma-buf or sync_file FDs.
++// Pair GLES compositing with Vulkan compute, using the existing checked
++// Skia staging path for shared images. Keep Chromium's adapter policy intact.
++bool UseUmlStaging() {
++#if BUILDFLAG(IS_LINUX)
++  const char* mode = std::getenv("UML_DAWN_STAGING");
++  return mode && std::string_view(mode) == "1";
++#else
++  return false;
++#endif
++}
++
+ constexpr wgpu::TextureUsage kAllowedWritableMailboxTextureUsages =
+     wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::RenderAttachment |
+     wgpu::TextureUsage::StorageBinding;
+@@ -1754,7 +1767,8 @@
+ #elif BUILDFLAG(IS_APPLE)
+       backend_types = {wgpu::BackendType::Metal};
+ #elif BUILDFLAG(IS_LINUX)
+-      if (shared_context_state_->GrContextIsVulkan() ||
++      if ((UseUmlStaging() && shared_context_state_->GrContextIsGL()) ||
++          shared_context_state_->GrContextIsVulkan() ||
+           webgpu_on_vk_gl_interop_ ||
+           shared_context_state_->IsGraphiteDawnVulkan()) {
+         backend_types = {wgpu::BackendType::Vulkan};
+@@ -1820,7 +1834,11 @@
+     // SharedTextureMemory.
+     supports_external_textures = native_adapter.SupportsExternalImages();
+ #endif
+-    if (!(supports_external_textures || is_swiftshader)) {
++    const bool stage_vulkan = UseUmlStaging() &&
++        shared_context_state_->GrContextIsGL() &&
++        adapter_info.backendType == wgpu::BackendType::Vulkan &&
++        adapter_info.adapterType != wgpu::AdapterType::CPU;
++    if (!(supports_external_textures || is_swiftshader || stage_vulkan)) {
+       return false;
+     }
+
+@@ -2207,7 +2225,9 @@
+   std::unique_ptr<SharedImageRepresentationAndAccess> representation_and_access;
+   auto it = known_device_metadata_.find(device);
+   CHECK(it != known_device_metadata_.end());
+-  if (it->second.adapterType == wgpu::AdapterType::CPU) {
++  if (it->second.adapterType == wgpu::AdapterType::CPU ||
++      (UseUmlStaging() && shared_context_state_->GrContextIsGL() &&
++       it->second.backendType == wgpu::BackendType::Vulkan)) {
+     representation_and_access = AssociateMailboxUsingSkiaFallback(
+         mailbox, flags, device, usage, internal_usage, std::move(view_formats));
+   } else {

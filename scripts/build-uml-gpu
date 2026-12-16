@@ -151,7 +151,7 @@ bash "$root/scripts/build-uml-vk14"
 install -m644 "$icd/"{uml.json,uml14.json} guest/
 install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench} guest/
 install -m755 "$root/scripts/uml-webgpu" guest/
-install -m644 "$root/scripts/uml-webgpu.cjs" guest/
+install -m644 "$root/scripts/"{uml-webgpu.cjs,uml-chromium-video.cjs} "$root/graphics/"{webgpu.html,webgpu-verify.js,video.html} guest/
 install -m644 "$root/scripts/"{uml-gpu-electron.js,uml-electron-drain.cjs} "$root/graphics/webgl.html" guest/
 cat >guest/install.sh <<'INSTALL'
 #!/bin/bash
@@ -160,10 +160,10 @@ cd "$(dirname "$0")"
 dpkg -i ./*.deb
 install -d /usr/local/lib/uml-gpu/bin /usr/local/lib/uml-webgpu /usr/local/lib/uml-vk14
 install -m755 node /usr/local/lib/uml-webgpu/
-install -m644 dawn.node uml-webgpu.cjs Node-LICENSE Dawn-LICENSE /usr/local/lib/uml-webgpu/
+install -m644 dawn.node uml-webgpu.cjs webgpu-verify.js uml-chromium-video.cjs video.html Node-LICENSE Dawn-LICENSE /usr/local/lib/uml-webgpu/
 install -m644 libvulkan.so.1 Loader-LICENSE /usr/local/lib/uml-vk14/
 install -m644 libwayland-client.so.0 Wayland-COPYING libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst mesa-demos-COPYING \
-    uml.json uml14.json libvulkan_uml.so webgl.html uml-gpu-electron.js uml-electron-drain.cjs /usr/local/lib/uml-gpu/
+    uml.json uml14.json libvulkan_uml.so webgl.html webgpu.html webgpu-verify.js uml-gpu-electron.js uml-electron-drain.cjs /usr/local/lib/uml-gpu/
 install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
 install -m755 uml-webgpu uml-media uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
 INSTALL

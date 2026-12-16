@@ -102,13 +102,19 @@ static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info
 }
 /* Preserve the application's headers, unknown structures and order. */
 static void fill_chain(void *chain, const void *value, size_t bytes) {
-    const VkBaseOutStructure *header = value;
-    VkBaseOutStructure *p = chain;
-    for (int i = 0; p && i < 32; ++i, p = p->pNext) {
-        if (p->sType == header->sType) {
-            memcpy(p + 1, header + 1, bytes - sizeof(*p));
+    // Reading a concrete VkPhysicalDevice* as VkBaseOutStructure violates
+    // strict aliasing at -O2. Copy the common header and retain caller links.
+    VkStructureType type;
+    memcpy(&type, value, sizeof(type));
+    for (int i = 0; chain && i < 32; ++i) {
+        VkBaseOutStructure header;
+        memcpy(&header, chain, sizeof(header));
+        if (header.sType == type) {
+            memcpy((uint8_t *)chain + sizeof(header), (const uint8_t *)value + sizeof(header),
+                   bytes - sizeof(header));
             return;
         }
+        chain = header.pNext;
     }
 }
 static void read14(uint64_t id, uint32_t op, void *chain) {
@@ -117,6 +123,10 @@ static void read14(uint64_t id, uint32_t op, void *chain) {
     if (op == FEATURES_14) {
         struct feature14 f;
         output(&f, sizeof(f));
+        VkPhysicalDeviceDescriptorIndexingFeatures indexing = {
+            .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+        COPY_INDEX(indexing, f.v12, shaderInputAttachmentArrayDynamicIndexing, runtimeDescriptorArray);
+        fill_chain(chain, &indexing, sizeof(indexing));
         fill_chain(chain, &f.v12, sizeof(f.v12));
         fill_chain(chain, &f.v13, sizeof(f.v13));
         fill_chain(chain, &f.v14, sizeof(f.v14));
@@ -135,6 +145,10 @@ static void read14(uint64_t id, uint32_t op, void *chain) {
     } else {
         struct property14 p;
         output(&p, sizeof(p));
+        VkPhysicalDeviceDescriptorIndexingProperties indexing = {
+            .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
+        COPY_INDEX(indexing, p.v12, maxUpdateAfterBindDescriptorsInAllPools, maxDescriptorSetUpdateAfterBindInputAttachments);
+        fill_chain(chain, &indexing, sizeof(indexing));
         fill_chain(chain, &p.v12, sizeof(p.v12));
         fill_chain(chain, &p.v13, sizeof(p.v13));
         VkPhysicalDeviceVulkan14Properties *dst = (void *)find_next(chain, p.v14.sType);

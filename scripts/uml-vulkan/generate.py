@@ -249,8 +249,12 @@ class Generator:
             if not self.host and n == 'pCreateInfos' and cmd == 'vkCreateGraphicsPipelines':
                 pre.append('const VkGraphicsPipelineCreateInfo *original = pCreateInfos;')
             pre.append(self.field(p))
-        if cmd in ('vkCreateSemaphore', 'vkQueueSubmit', 'vkCreateGraphicsPipelines'):
+        if cmd in ('vkCreateSemaphore', 'vkQueueSubmit', 'vkCreateGraphicsPipelines',
+                   'vkCreateDescriptorSetLayout', 'vkGetDescriptorSetLayoutSupport', 'vkAllocateDescriptorSets'):
             tag, value, count_ = {
+                'vkCreateDescriptorSetLayout': ('binding_flags', 'pCreateInfo', '1'),
+                'vkGetDescriptorSetLayoutSupport': ('binding_flags', 'pCreateInfo', '1'),
+                'vkAllocateDescriptorSets': ('descriptor_counts', 'pAllocateInfo', '1'),
                 'vkCreateSemaphore': ('semaphore', 'pCreateInfo', '1'),
                 'vkCreateGraphicsPipelines': ('rendering', 'pCreateInfos', 'createInfoCount'),
                 'vkQueueSubmit': ('timeline', 'pSubmits', 'submitCount'),
@@ -287,8 +291,16 @@ class Generator:
                 pre.append('send_conversion(chain);')
         if cmd == 'vkGetDescriptorSetLayoutSupport':
             if self.host:
-                pre.append('pSupport->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT;')
-            out = ['output(&pSupport->supported, sizeof(pSupport->supported));']
+                pre += ['pSupport->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT;',
+                        'VkDescriptorSetVariableDescriptorCountLayoutSupport variable = {.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT};',
+                        'if (active_api >= VK_API_VERSION_1_2 && incoming.pos != incoming.len && present(false)) pSupport->pNext = &variable;']
+                extra = 'if (pSupport->pNext) output(&variable.maxVariableDescriptorCount, 4);'
+            else:
+                pre += ['VkDescriptorSetVariableDescriptorCountLayoutSupport *variable = NULL;',
+                        'if (guest_api() >= VK_API_VERSION_1_2) variable = (void *)find_next(pSupport->pNext, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT);',
+                        'if (variable) present(true);']
+                extra = 'if (variable) output(&variable->maxVariableDescriptorCount, 4);'
+            out = ['output(&pSupport->supported, sizeof(pSupport->supported));', extra]
         if self.host:
             body = [f'case {op}: {{', *pre, 'check_end();']
             if cmd == 'vkCreateInstance':

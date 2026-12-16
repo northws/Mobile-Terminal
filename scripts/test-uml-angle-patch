@@ -8,7 +8,7 @@ trap 'rm -rf -- "$work"' EXIT
 source_file=${1:-}
 if [[ -z $source_file ]]; then
     source_file="$work/source.cc"
-    curl -fsSL --retry 3 "https://raw.githubusercontent.com/chromium/chromium/9f3bdf990179fe1c34dbeb23fef51d8b854c6410/$path.cc" -o "$source_file"
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/chromium/chromium/$UML_CHROMIUM_REV/$path.cc" -o "$source_file"
 fi
 echo "099bc529d1d4538869e8955b34755772eec307745ed4ebe3a2474ef9377a62e6  $source_file" | sha256sum -c -
 install -D -m644 "$source_file" "$work/$path.cc"

@@ -89,6 +89,9 @@ for program in /usr/bin/{glxinfo,glxgears,es2_info,es2gears_x11,socat} /usr/loca
                /usr/local/lib/uml-gpu/bin/{glxgears,es2gears_x11}; do
     chroot "$guest" /lib/ld-linux-aarch64.so.1 --library-path /usr/local/lib/uml-gpu --list "$program" >/dev/null
 done
+for page in /usr/local/lib/uml-webgpu/{webgpu-verify.js,uml-chromium-video.cjs,video.html} /usr/local/lib/uml-gpu/{webgpu.html,webgpu-verify.js}; do
+    test -s "$guest$page" || { echo "Missing $page"; exit 1; }
+done
 install -m 755 "$root/scripts/uml-guest-init.sh" "$guest/umarm-init"
 install -m 755 "$root/scripts/uml-docker-start.sh" "$guest/usr/local/sbin/mobile-terminal-docker"
 install -m 755 "$root/scripts/uml-verify.sh" "$guest/usr/local/bin/mobile-terminal-verify"

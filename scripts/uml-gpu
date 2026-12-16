@@ -2,7 +2,7 @@
 # Restrict virpipe to the requested program. The normal desktop stays on software GL.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
@@ -49,7 +49,8 @@ if [[ $1 == --vulkan || $1 == --turnip || $1 == --vulkan14 || $1 == --turnip14 ]
     exec "$@"
 fi
 if [[ $1 == --vulkan-check ]]; then exec /usr/local/bin/uml-vk-check; fi
-if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ]]; then
+if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
+      $1 == --chromium-webgpu || $1 == --chromium-video || $1 == --chromium-uml ]]; then
     # Do not inherit root's profile. Re-enter after runuser has sanitized the
     # dynamic loader environment. Keep the renderer sandbox enabled.
     if (( EUID == 0 )); then
@@ -88,16 +89,44 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ]]; then
     else
         flags+=(--disable-features=Vulkan)
     fi
-    if [[ $browser == --chromium || $browser == --chromium-vulkan ]]; then
-        (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
+    if [[ $browser != --electron ]]; then
+        # The UML network and virtual IRQ threads share CPU 0. On large SMP
+        # guests Chromium's worker pool can starve frame and network delivery.
+        # Narrow only our own affinity, never override a restricted parent mask.
+        if [[ $platform == wayland && ${UML_CHROMIUM_AFFINITY:-auto} == auto &&
+              $(nproc) -gt 4 && -x /usr/bin/taskset ]]; then
+            allowed=$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)
+            if [[ $allowed =~ ^0-[0-9]+$ ]]; then
+                taskset -pc 1-3 $$ >/dev/null 2>&1 || true
+            fi
+        fi
         if [[ $platform == wayland ]]; then flags+=(--disable-background-mode); fi
         profile="$HOME/.config/uml-gpu-chromium"
+        if [[ $browser == --chromium-webgpu ]]; then
+            flags+=(--use-webgpu-adapter=opengles --force-webgpu-compat)
+            profile+=-webgpu
+            (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgpu.html
+        elif [[ $browser == --chromium-video ]]; then
+            (( $# == 4 )) || { echo 'Usage: uml-gpu --chromium-video W H FPS /absolute/path.h264' >&2; exit 2; }
+            flags+=(--no-first-run --disable-background-mode)
+            set -- /usr/local/lib/uml-webgpu/node /usr/local/lib/uml-webgpu/uml-chromium-video.cjs "$@" "${flags[@]}"
+        fi
+        (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
         if [[ $browser == --chromium-vulkan ]]; then
             # A running GLES browser would otherwise absorb the new URL.
             export LD_LIBRARY_PATH=/usr/local/lib/uml-gpu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
             exec chromium --user-data-dir="$profile-$UML_VK_DRIVER" --no-first-run "${flags[@]}" "$@"
         fi
-        set -- chromium --user-data-dir="$profile" --no-first-run "${flags[@]}" "$@"
+        if [[ $browser == --chromium-uml ]]; then
+            binary=/opt/chromium-uml/chrome
+            [[ -x $binary ]] || { echo 'Install the optional ARM64 Chromium build first.' >&2; exit 1; }
+            export UML_MEDIACODEC=1 UML_DAWN_STAGING=1 UML_VK_API=1.4 UML_VK_DRIVER=${UML_VK_DRIVER:-vulkan}
+            export LD_LIBRARY_PATH=/usr/local/lib/uml-vk14${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+            export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml14.json VK_ICD_FILENAMES=/usr/local/lib/uml-gpu/uml14.json
+            set -- "$binary" --user-data-dir="$profile-uml" --no-first-run "${flags[@]}" "$@"
+        elif [[ $browser != --chromium-video ]]; then
+            set -- chromium --user-data-dir="$profile" --no-first-run "${flags[@]}" "$@"
+        fi
     else
         if [[ $platform == wayland && ${UML_ELECTRON_DRAIN:-0} == 1 && $# -gt 0 ]]; then
             export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=/usr/local/lib/uml-gpu/uml-electron-drain.cjs"

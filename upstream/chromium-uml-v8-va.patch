@@ -1,0 +1,22 @@
+--- a/v8/include/v8-internal.h
++++ b/v8/include/v8-internal.h
+@@ -225,3 +225,4 @@
+ constexpr size_t kSandboxSizeLog2 = 37;  // 128 GB
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
++#elif defined(V8_TARGET_ARCH_ARM64) && \
++    (defined(V8_TARGET_OS_CHROMEOS) || defined(V8_TARGET_OS_LINUX))  // UML arm64: 39-bit userspace
+ // On ARM64 ChromeOS, kernel config is 39 bits of virtual address space for
+@@ -313,3 +314,4 @@
+ constexpr size_t kAdditionalTrailingGuardRegionSize = 0;
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
++#elif defined(V8_TARGET_ARCH_ARM64) && \
++    (defined(V8_TARGET_OS_CHROMEOS) || defined(V8_TARGET_OS_LINUX))  // UML arm64: 39-bit userspace
+ // On ARM64 ChromeOS, kernel configs 39 bits of virtual address space.
+--- a/v8/src/sandbox/sandbox.cc
++++ b/v8/src/sandbox/sandbox.cc
+@@ -285,3 +285,4 @@
+   hardware_virtual_address_bits = 40;
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
++#elif defined(V8_TARGET_ARCH_ARM64) && \
++    (defined(V8_TARGET_OS_CHROMEOS) || defined(V8_TARGET_OS_LINUX))  // UML arm64: 39-bit userspace
+   // On Arm64 ChromeOS kernel is configured to have a 40-bit virtual address

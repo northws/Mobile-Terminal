@@ -1,5 +1,45 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta13 · Chromium GPU、Vulkan 描述符索引和视频时间戳，2026-12-16
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Adreno 840），Android 17 / API 37，4 KiB 页，PC 模式，无线 ADB。真机仅安装 `dev.warpterminal.mobile.beta.vkqa`，versionCode 30。标准包与隔离包通过签名及资产校验，68 项 UML 资产和原生库逐项相同，设备上的 APK 摘要与隔离包一致。未使用 Android 模拟器。两种页大小的内核都重编了，未在 16 KiB Android 宿主上验证，未复测长期后台运行。
+
+| 产物 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| 标准 beta 调试 APK | 1131665308 | `8e5663e7f89e817ab186b1922c6ac349ee06ade2769c2bc917c90d381fcc62aa` |
+| 真机隔离 APK | 1131665320 | `f03e018bdf0fe2ebc38ca4170fe5c3f9dbdc9d7e4e491c40cd5a7a7c6c32c8c4` |
+| 16 GiB 离线磁盘压缩包 | 1007721662 | `39c56165bab127660d510f34055d94e59bea8800c58572651c55ecb925555f2b` |
+
+### Bing 加载和滚动
+
+最终 APK，8 核、3073 MiB，Chromium 156，原生 Wayland，989×600 CSS 像素，均报告 `compositing enabled` 和 `raster enabled_force`。用 [测试脚本](../scripts/benchmark-uml-chromium.cjs) 建立独立临时配置，打开 `www.bing.com` 和 `cn.bing.com`，检查站点、加载完成与搜索框，随后自动滚动三轮。每站按默认、关闭亲和性、恢复默认的顺序运行，六次均返回 0。下表时间单位为毫秒，P95 来自页面 `requestAnimationFrame` 间隔。最后一列是第三轮超过 100 ms 的回调间隔数。
+
+| 站点 | Chromium CPU | 加载 | 首字节 | 首轮 P95 | 第二轮 P95 | 第三轮 P95 | 第三轮长帧 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| www | 1–3 | 2963 | 363 | 983 | 217 | 67 | 0 |
+| www | 0–7 | 4893 | 610 | 1767 | 1233 | 267 | 11 |
+| www | 1–3 | 2085 | 392 | 750 | 267 | 100 | 5 |
+| cn | 1–3 | 2727 | 177 | 1000 | 150 | 67 | 2 |
+| cn | 0–7 | 4412 | 536 | 1717 | 3783 | 217 | 12 |
+| cn | 1–3 | 2693 | 198 | 1100 | 150 | 67 | 1 |
+
+默认两次加载均值分别为 2524 和 2710 ms。首次滚动仍可见 983–1117 ms 的最长帧。第三轮文档高度在 3891 至 9895 CSS 像素之间，首字节时间也有差异。样本较少，无法把所有差异归因于调度，也不能用页面回调数替代显示帧率。关闭亲和性时仍保留网络和内核修复。较早的直连 vtest、改分块、禁用 GPU 光栅化实验未显示稳定优势，未设为默认。
+
+旧内核测试曾记录 `vec0: Budget exhausted after napi rescheduled`。按 Linux `net/core/dev.c` 规定修正 UML 网卡的满预算处理后，上表六次运行结束时 `dmesg` 未再发现该警告、BUG 或 panic。早期 beta12 的一次客体退出码为 134，末尾有网络收包栈，重启时出现 ext4 recovery，另有一次连续启动超时。未确认这些现象有同一根因。窗口退出时偶见 `socat` 报 `Broken pipe`，本轮浏览器仍正常返回。
+
+### 浏览器、图形和媒体
+
+- Chromium 156 与 Electron 45.7.0 在原生 Wayland 窗口均报告 `ANGLE (Mesa/X.org, virgl (Adreno (TM) 840), OpenGL ES 3.2)`，WebGL 1/2 均读到蓝、绿两帧。Electron 报告 GPU 合成和强制光栅化已启用。旧盘 Chromium 窗口仍有恢复页面提示，本轮未主动恢复历史页面。
+- 系统 Adreno 840 和 Mesa Turnip 26.3.2 的 Vulkan 1.4 入口均返回 `descriptorIndexing=1 variableCount=1`，队列数分别为 2 和 1，可变数量布局上限分别为 4294967295 和 8388608。声明 4 项、实际分配 1 项，验证 `map2`、`bind2`、`push2`、`barrier2`、`submit2`、时间线值 3、`unmap2` 与 1024 个 SPIR-V 结果。两套驱动的独立 Dawn 都验证了 1024 个 WGSL 输出和 3790 个三角形像素。未跑 Vulkan CTS，仍缺设备地址、通用外部内存等能力。
+- 随包 Chromium 的 `--chromium-webgpu` 使用 OpenGL ES 兼容模式。最终包六次新配置冷启动，2 次返回非回退适配器并验证 1024 个计算结果和 3790 个画布像素，4 次 `AllocateRingBuffer()` 失败。早期测试还出现过 `TransferBuffer::Initialize()` 失败，刷新不能可靠恢复。默认 Vulkan 路径曾选到 SwiftShader，未计为硬件通过。浏览器 Vulkan WebGPU 尚待重编版验证。
+- `--chromium-video` 通过 `c2.qti.avc.decoder` 播放多切片 352×288 的 24 帧 H.264，页面显示最后一帧和 24 帧完成提示。`test-uml-media-pts.cjs` 向 UMV1 模式 4 发送带 B 帧的访问单元，24 帧 PTS 与 FFmpeg 一致，I420 SHA-256 为 `6860281a7cfc0da1a5211f6570d9bd3b1d219d4ee9abd3d74c9db0fb326f2707`。随包 Chromium 直接打开 H.264 MP4 时，DevTools 报告 `FFmpegVideoDecoder` 和 `platform false`，硬件验收脚本按预期返回失败。常规网页硬解尚未通过。
+- Debian Chromium 156.0.8078.149 的 Ozone 补丁通过独立属性选择测试。已按 [重编说明](uml-chromium.md) 验证源码解包、补丁、GN 参数及 ARM64 对象。ANGLE Vulkan 后端 63 个对象、Wayland EGL、Dawn 解码器、Mojo 媒体服务和媒体开关编译通过。V8 配置探针在平板预留 260 GiB 虚拟地址成功，沙箱 128 GiB，两侧保护区各 64 GiB，4 GiB 对齐，TypedArray 访问掩码开启。完整 Chromium 编译尚未结束，未验证此配置对浏览器的实际影响。上述 APK 使用 Debian 原版浏览器。
+
+### 启动、升级和主机回归
+
+- 新盘 8 核、3073 MiB 测试 78.813 秒通过，含文件交换、Adreno GLES、系统和 Turnip Vulkan 1.1、12 帧高通 AVC 编解码和关机。另一块新盘 4 核、2048 MiB 测试 102.848 秒通过，含 Docker 拉取、运行和 `hello-world` 容器输出，允许镜像源回退，未单独确认 Hub 直连。旧盘用两份离线工具包升级并保留 `/umarm-init.before-wayland-v13`，重启后检查 `wayland-gpu-v13` 和 8 核运行状态。
+- Linux 主机通过 Rust、PTY、Wayland、UMV1、Lavapipe Vulkan 1.1/1.4、两组 12 帧 FIFO、协议拒绝、同步文件、AHB 池与 Android 单元测试。umnetx 通过并发 DNS 乱序和错误 ID、静默 UDP 期间的 TCP、UDP 源端口复用与双回包、SYN MSS 1460、四个私有端口的 FIN 和空闲 CPU 检查。Windows Node 通过 Electron 关窗逻辑测试。
+
 ## 0.3.0-beta12 · Vulkan 1.4、Dawn WebGPU、BGRA 直显和 MediaCodec Surface，2026-12-16
 
 在荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 页、PC 模式和无线 ADB 下，隔离包 `dev.warpterminal.mobile.beta.vkqa` 实测。beta12 versionCode 为 29。最终隔离测试 APK SHA-256 为 `7ecd28af791ac8f17618f23c1280918bf201384ea1d85537564d7b0dc27ddfc9`，标准 beta APK SHA-256 为 `c1167f2e48525f643643437ea00a479ee92cf08c47c28a9bef922a453724a32a`。设备安装包哈希与隔离测试产物一致。标准 beta 包仅构建、验签和比对，两个包的 68 项 UML 资产及原生库哈希一致。未使用模拟器，未复测 16 KiB 宿主和长期后台稳定性。APK 通过签名和资产校验，离线 16 GiB UML 镜像摘要为 `ad32ea1f45f8d499a6b13c6f02e86acbc572e07aa251aaab991f90caf82bf80a`。

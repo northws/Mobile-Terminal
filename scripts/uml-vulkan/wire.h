@@ -96,6 +96,27 @@ static inline struct feature14 empty_features14(void) {
 static inline struct feature14 filter_features14(const struct feature14 *f) {
     struct feature14 out = empty_features14();
 #define KEEP(field) out.field = !!f->field
+    KEEP(v12.descriptorIndexing);
+    KEEP(v12.shaderInputAttachmentArrayDynamicIndexing);
+    KEEP(v12.shaderUniformTexelBufferArrayDynamicIndexing);
+    KEEP(v12.shaderStorageTexelBufferArrayDynamicIndexing);
+    KEEP(v12.shaderUniformBufferArrayNonUniformIndexing);
+    KEEP(v12.shaderSampledImageArrayNonUniformIndexing);
+    KEEP(v12.shaderStorageBufferArrayNonUniformIndexing);
+    KEEP(v12.shaderStorageImageArrayNonUniformIndexing);
+    KEEP(v12.shaderInputAttachmentArrayNonUniformIndexing);
+    KEEP(v12.shaderUniformTexelBufferArrayNonUniformIndexing);
+    KEEP(v12.shaderStorageTexelBufferArrayNonUniformIndexing);
+    KEEP(v12.descriptorBindingUniformBufferUpdateAfterBind);
+    KEEP(v12.descriptorBindingSampledImageUpdateAfterBind);
+    KEEP(v12.descriptorBindingStorageImageUpdateAfterBind);
+    KEEP(v12.descriptorBindingStorageBufferUpdateAfterBind);
+    KEEP(v12.descriptorBindingUniformTexelBufferUpdateAfterBind);
+    KEEP(v12.descriptorBindingStorageTexelBufferUpdateAfterBind);
+    KEEP(v12.descriptorBindingUpdateUnusedWhilePending);
+    KEEP(v12.descriptorBindingPartiallyBound);
+    KEEP(v12.descriptorBindingVariableDescriptorCount);
+    KEEP(v12.runtimeDescriptorArray);
     KEEP(v12.timelineSemaphore);
     KEEP(v12.drawIndirectCount);
     KEEP(v12.hostQueryReset);

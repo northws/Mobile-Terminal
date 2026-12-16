@@ -8,6 +8,25 @@ import sys
 source_path = Path(sys.argv[1])
 source = source_path.read_text(encoding="utf-8")
 replacements = (
+    # A SYN without an MSS option makes Linux use 536-byte IPv4 segments.
+    # Match the MTU of vec0, particularly for Chromium texture transfers.
+    (
+        '    size_t tcplen = TCP_HLEN_MIN + datalen;',
+        '    size_t header = TCP_HLEN_MIN + ((flags & TCP_SYN) ? 4 : 0);\n'
+        '    size_t tcplen = header + datalen;',
+    ),
+    (
+        '    t[12] = (uint8_t)((TCP_HLEN_MIN / 4) << 4);',
+        '    t[12] = (uint8_t)((header / 4) << 4);\n'
+        '    if (flags & TCP_SYN) {\n'
+        '        t[20] = 2; t[21] = 4;\n'
+        '        wr16(t + 22, MTU - IP_HLEN_MIN - TCP_HLEN_MIN);\n'
+        '    }',
+    ),
+    (
+        '        memcpy(t + TCP_HLEN_MIN, data, datalen);',
+        '        memcpy(t + header, data, datalen);',
+    ),
     # EOF is permanently readable and POLLHUP fires even with events=0. Leave
     # these sockets out of poll until the guest drains the queue or closes.
     (
@@ -81,4 +100,21 @@ for old, new in replacements:
     elif new not in source:
         raise SystemExit(f"expected umnetx source block is missing from {source_path}")
 
-source_path.write_text(source, encoding="utf-8", newline="")
+
+# Preserve the pinned upstream IPv4 and UDP checksum implementation.
+if 'struct UdpFlow {' not in source:
+    begin = source.index('/* Send one query to one server.')
+    checksum = source.index('    /* Rebuild the datagram', begin)
+    end = source.index('\n}', checksum)
+    udp = Path(__file__).with_name('umnetx-udp.inc').read_text(encoding='utf-8')
+    source = source[:begin] + udp.replace('    // UMNETX_UDP_CHECKSUM', source[checksum:end]) + source[end + 2:]
+    poll = '        int r = poll(pfds.data(), (nfds_t)pfds.size(), 200);'
+    service = '        /* ---- guest frames ---- */'
+    if source.count(poll) != 1 or source.count(service) != 1:
+        raise SystemExit('unexpected umnetx poll loop')
+    source = source.replace(poll, '''        size_t udp_base = pfds.size();
+        for (const auto &flow : udp_flows)
+            pfds.push_back({flow.fd, POLLIN, 0});
+''' + poll).replace(service, '        udp_poll(pfds, udp_base);\n' + service)
+
+source_path.write_text(source, encoding='utf-8', newline='')

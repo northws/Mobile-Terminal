@@ -1,0 +1,61 @@
+--- a/media/mojo/services/gpu_mojo_media_client_linux.cc
++++ b/media/mojo/services/gpu_mojo_media_client_linux.cc
+@@ -19,6 +19,8 @@
+ #include "media/gpu/chromeos/platform_video_frame_pool.h"
+ #include "media/gpu/chromeos/simple_video_frame_converter.h"
+ #include "media/gpu/chromeos/video_decoder_pipeline.h"
++
++#include "media/mojo/services/uml_video_decoder.h"
+
+ namespace media {
+
+@@ -166,6 +168,9 @@
+  protected:
+   std::unique_ptr<VideoDecoder> CreatePlatformVideoDecoder(
+       VideoDecoderTraits& traits) final {
++    if (UmlVideoDecoder::Enabled() && !traits.oop_video_decoder) {
++      return std::make_unique<UmlVideoDecoder>();
++    }
+     const auto decoder_type =
+         GetActualPlatformDecoderImplementation(gpu_preferences_, gpu_info_);
+     // The browser process guarantees this CHECK.
+@@ -203,6 +208,10 @@
+       mojo::PendingRemote<mojom::VideoDecoder> oop_video_decoder,
+       base::OnceCallback<void(mojo::PendingRemote<mojom::VideoDecoder>)> cb)
+       final {
++    if (UmlVideoDecoder::Enabled() && !oop_video_decoder) {
++      std::move(cb).Run(std::move(oop_video_decoder));
++      return;
++    }
+     switch (
+         GetActualPlatformDecoderImplementation(gpu_preferences_, gpu_info_)) {
+       case VideoDecoderType::kOutOfProcess:
+@@ -218,6 +227,9 @@
+
+   std::optional<SupportedVideoDecoderConfigs>
+   GetPlatformSupportedVideoDecoderConfigs() final {
++    if (UmlVideoDecoder::Enabled()) {
++      return SupportedVideoDecoderConfigs{UmlVideoDecoder::Supported()};
++    }
+     VideoDecoderType decoder_implementation =
+         GetActualPlatformDecoderImplementation(gpu_preferences_, gpu_info_);
+     base::UmaHistogramEnumeration("Media.VaapiLinux.SupportedVideoDecoder",
+@@ -237,6 +249,7 @@
+     // Determine the preferred decoder based purely on compile-time and run-time
+     // flags. This is not intended to determine whether the selected decoder can
+     // be successfully initialized or used to decode.
++    if (UmlVideoDecoder::Enabled()) return VideoDecoderType::kMediaCodec;
+     return GetPreferredLinuxDecoderImplementation();
+   }
+ };
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -1498,5 +1498,7 @@
+ BASE_FEATURE(kAcceleratedVideoDecodeLinux,
+              "AcceleratedVideoDecoder",
+-#if BUILDFLAG(USE_VAAPI)
++// The UML ARM64 build uses Debian's V4L2 configuration. The renderer must
++// request a decoder before the GPU service can probe UML_MEDIACODEC.
++#if BUILDFLAG(USE_VAAPI) || (BUILDFLAG(USE_V4L2_CODEC) && defined(ARCH_CPU_ARM64))
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ #else

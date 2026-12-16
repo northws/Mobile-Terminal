@@ -90,3 +90,26 @@ static void receive_rendering(VkGraphicsPipelineCreateInfo *infos, uint32_t coun
         infos[i].pNext = r;
     }
 }
+static void receive_binding_flags(VkDescriptorSetLayoutCreateInfo *info, uint32_t count) {
+    if (incoming.pos == incoming.len) return;
+    (void)count;
+    uint32_t n;
+    input(&n, 4);
+    if (!n) return;
+    if (n != info->bindingCount || !info->pBindings) fail();
+    VkDescriptorSetLayoutBindingFlagsCreateInfo *flags = alloc_zero(sizeof(*flags));
+    flags->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+    flags->bindingCount = n;
+    flags->pBindingFlags = pull(checked_size(n, 4));
+    info->pNext = flags;
+}
+static void receive_descriptor_counts(VkDescriptorSetAllocateInfo *info, uint32_t count) {
+    if (incoming.pos == incoming.len) return;
+    (void)count;
+    if (!info->descriptorSetCount || !info->pSetLayouts) fail();
+    VkDescriptorSetVariableDescriptorCountAllocateInfo *counts = alloc_zero(sizeof(*counts));
+    counts->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO;
+    counts->descriptorSetCount = info->descriptorSetCount;
+    counts->pDescriptorCounts = pull(checked_size(info->descriptorSetCount, 4));
+    info->pNext = counts;
+}

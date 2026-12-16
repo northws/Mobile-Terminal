@@ -68,7 +68,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
     private fun stream(peer: LocalSocket, input: DataInputStream, output: DataOutputStream) {
         require(input.readInt() == 0x554d5631) // UMV1, big endian
         val mode = input.readInt()
-        require(mode in 1..3)
+        require(mode in 1..4)
         val encode = mode == 1
         val play = mode == 3
         val width = input.readInt()
@@ -108,7 +108,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
             output.writeInt(id.size)
             output.write(id)
             output.flush()
-            pump(codec, input, output, encode, width, height, fps, video, rendered)
+            pump(codec, input, output, encode, width, height, fps, video, rendered, mode == 4)
         } finally {
             if (video != null && player.active === video) player.active = null
             codec.release()
@@ -117,7 +117,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
 
     private fun pump(codec: MediaCodec, input: DataInputStream, output: DataOutputStream,
                      encode: Boolean, w: Int, h: Int, fps: Int, video: UmlVideo?,
-                     rendered: java.util.concurrent.atomic.AtomicInteger) {
+                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean) {
         val frame = ByteArray(if (video == null) w * h * 3 / 2 else 0)
         var nextFrame = 0L
         var submitted = 0
@@ -129,6 +129,9 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
             val size = input.readInt()
             val end = size == 0
             require(end || if (encode) size == frame.size else size in 1..packet.size)
+            // UMV1 mode 4 carries a signed microsecond PTS after each nonempty
+            // length, in both directions. The decoder may reorder pictures.
+            val pts = if (timed && !end) input.readLong() else index++ * 1_000_000L / fps
             val data = if (encode) frame else packet
             input.readFully(data, 0, size)
             var queued = false
@@ -140,7 +143,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                         if (!end && encode) {
                             checkNotNull(codec.getInputImage(slot)).use { transfer(it, frame, w, h, true) }
                         } else if (!end) checkNotNull(codec.getInputBuffer(slot)).put(data, 0, size)
-                        codec.queueInputBuffer(slot, 0, size, index++ * 1_000_000L / fps,
+                        codec.queueInputBuffer(slot, 0, size, pts,
                             if (end) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
                         queued = true
                     }
@@ -175,6 +178,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                         } else {
                             checkNotNull(codec.getOutputImage(slot)).use { transfer(it, frame, w, h, false) }
                             output.writeInt(frame.size)
+                            if (timed) output.writeLong(info.presentationTimeUs)
                             output.write(frame)
                         }
                     }

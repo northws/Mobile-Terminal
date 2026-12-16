@@ -27,7 +27,7 @@ for stage in vert frag; do
 done
 wayland-scanner client-header "$root/scripts/uml-scanout.xml" uml-scanout.h
 wayland-scanner private-code "$root/scripts/uml-scanout.xml" uml-scanout.inc
-cc=(cc -I. -I"$headers/include" -g -Wall -Wextra -Werror)
+cc=(cc -I. -I"$headers/include" -O2 -g -Wall -Wextra -Werror -Wno-clobbered)
 "${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -fPIC -shared "$source_dir/client.c" -I"$source_dir" -lwayland-client -pthread -o libvulkan_uml.so
 "${cc[@]}" "$source_dir/server.c" "$source_dir/test-server.c" -lvulkan -ldl -o server
 "${cc[@]}" "$source_dir/dispatch.c" -lvulkan -o dispatch

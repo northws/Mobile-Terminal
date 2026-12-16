@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UML WebGPU</title>
+<style>
+body { background:#0b1a24;color:#e8eff6;font:18px/1.55 system-ui;max-width:44rem;margin:5vh auto;padding:1rem }
+h1 {font-size:1.6em} pre {white-space:pre-wrap;overflow-wrap:anywhere} canvas {width:min(45vw,18rem);image-rendering:pixelated}
+</style>
+<h1>Chromium · WebGPU</h1>
+<pre id="o" role="status">Requesting hardware adapter…</pre>
+<canvas width="64" height="64"></canvas>
+<script src="webgpu-verify.js"></script>
+<script>
+'use strict';
+const statusLine = document.querySelector('#o');
+async function run() {
+    if (!navigator.gpu) throw Error('navigator.gpu is unavailable');
+    const adapter = await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+    if (!adapter || adapter.info.isFallbackAdapter !== false) throw Error('Hardware WebGPU adapter required');
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+    const renderer = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : 'unavailable';
+    statusLine.textContent = `WebGL2 renderer: ${renderer}\nWebGPU fallback: ${adapter.info.isFallbackAdapter}\n`;
+    const device = await adapter.requestDevice();
+    device.pushErrorScope('validation');
+    const result = await verify(device, document.querySelector('canvas'));
+    const error = await device.popErrorScope();
+    if (error) throw Error(error.message);
+    statusLine.textContent += result;
+    document.title = 'WebGPU OK';
+}
+run().catch(error => {
+    statusLine.textContent += `\nerror: ${error.message}`;
+    document.title = 'WebGPU failed';
+});
+</script>

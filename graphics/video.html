@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>UML · MediaCodec</title>
+<style>
+body {margin:0; background:#071a22; color:#e3f5f3; font:16px system-ui; display:grid; place-items:center; height:100vh}
+canvas {width:100vw; height:calc(100vh - 4rem); object-fit:contain; background:#000}
+p {margin:0}
+</style>
+<canvas></canvas><p role="status">正在连接 Android MediaCodec…</p>
+<script>
+'use strict';
+const [width, height, fps] = [WIDTH, HEIGHT, FPS];
+const canvas = document.querySelector('canvas');
+const info = document.querySelector('p');
+canvas.width = width;
+canvas.height = height;
+const ctx = canvas.getContext('2d', {alpha:false});
+async function play() {
+    const response = await fetch('frames');
+    if (!response.ok) throw Error('请从终端重新打开视频');
+    const stream = response.body.getReader();
+    const frame = new Uint8Array(width * height * 3 / 2);
+    let filled = 0, count = 0, start;
+    for (;;) {
+        const {value, done} = await stream.read();
+        if (done) break;
+        for (let offset = 0; offset < value.length;) {
+            const n = Math.min(frame.length - filled, value.length - offset);
+            frame.set(value.subarray(offset, offset + n), filled);
+            filled += n;
+            offset += n;
+            if (filled !== frame.length) continue;
+            start ??= performance.now();
+            const time = count * 1000 / fps;
+            const delay = start + time - performance.now();
+            if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+            const picture = new VideoFrame(frame, {format:'I420', codedWidth:width,
+                codedHeight:height, timestamp:Math.round(time * 1000)});
+            try { ctx.drawImage(picture, 0, 0); } finally { picture.close(); }
+            filled = 0;
+            if (count++ % fps === 0) info.textContent = `MediaCodec · AVC · ${width} × ${height} · ${count} 帧`;
+        }
+    }
+    if (filled || !count) throw Error('解码未完成');
+    info.textContent = `MediaCodec · 播放完毕 · ${count} 帧`;
+    document.title = `MediaCodec OK ${count}`;
+}
+play().catch(error => { info.textContent = `播放失败 · ${error.message}`; });
+</script>

@@ -24,6 +24,10 @@
 18. 用 FFmpeg 生成已知帧数的 Annex B 视频，核对 MediaCodec 提交数、渲染回调数、播放耗时和客体像素字节数。中途停止后应能再次编解码。浏览器内嵌播放需要单独验证。
 19. 在平板分辨率下验证 RGBA8 直接导入和 BGRA8 宿主 GPU 转换。核对两种格式的颜色、网络字节和同步日志。Chromium 的 ANGLE Vulkan 窗口合成需要在重编的浏览器上同时验证 GPU 合成、光栅化、WebGL 双版本和实际直显。
 
+20. 用锁定的 Debian Chromium ARM64 和 ANGLE 源码构建浏览器。逐项核对沙箱、两个后端的 WebGL、`navigator.gpu` 非回退适配器、WGSL 与画布像素。记录冷启动成功率，将独立 Dawn、浏览器 GLES 兼容模式和浏览器 Vulkan 分列。
+21. 在两个 Vulkan 1.4 驱动上查询描述符索引特性与布局上限，创建 4 项布局、分配 1 项并提交计算。回归旧版 ICD 和优化编译下的 `pNext` 链。带 B 帧的 H.264 应还原正确的 PTS 和 I420 摘要。分别验证独立播放器、Chromium 本地文件窗口和网页 `<video>` 的硬件解码器、跳转与退出。
+22. 在同一台多核 UML 平板使用临时配置对照 Bing 加载和连续三轮滚动。记录 GPU 合成、光栅化、首字节时间、长帧和页面高度。模拟无响应 UDP 并检查私有 TCP 仍能收发。关闭浏览器和客体后核对进程回收。
+
 ## 图形标签扩展
 
 Android 会话服务持有 TAWC 合成器和每个 Linux 主窗口的标签状态。Bash 与应用列表共用 tawcroot 的 Wayland 和 X11 套接字绑定。Android 端只为当前图形标签绑定 `SurfaceView`。TAWC 保留窗口与弹窗，并通过原生回调通知 Android 新建、更新和移除标签。

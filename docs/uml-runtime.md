@@ -43,6 +43,8 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 [umnetx](https://github.com/AAQWQ11/umnetx/tree/b8a0db56d827bd21f776cb5ef1835383bfcf1d9b) 先在私有目录建立 `AF_UNIX/SOCK_SEQPACKET` 监听。UML 的 `vec0:transport=bess` 通过该连接交付以太网帧。客体使用 `10.0.2.15/24`、MAC `02:00:00:00:00:01`、网关 `10.0.2.2` 和 DNS `10.0.2.3`。辅助进程负责 ARP、DNS、TCP 和 UDP，使用 Android 普通网络套接字，无需宿主 TAP 或管理宿主 iptables。IPv6 未转发。ICMP 回应由辅助程序合成，不能用 ping 判断互联网可用性。
 
+Beta13 的 `scripts/patch-umnetx.py` 引入 `umnetx-udp.inc`。网络线程用同一个 `poll` 等待 UDP、TCP、Waypipe、VirGL 和媒体流。DNS 请求逐个尝试配置的上游，每次最多等待约 3 秒，核对响应标记和事务 ID。普通 UDP 按四元组复用，空闲 30 秒回收。总计最多保留 128 条，超过上限丢弃新请求。UDP 不再同步等回包，避免拖住并行的 TCP 和图形流。平板连续滚动 Bing 时曾触发 `vec0: Budget exhausted after napi rescheduled`。`upstream/uml-vector-napi.patch` 修复 UML 驱动的轮询预算处理。零预算时只处理发送，收满预算时将重新轮询交给网络核心，避免驱动同时完成并重新调度。两个页大小的内核共用此补丁。虚拟网卡 MTU 为 1500，SYN 应答声明 MSS 1460，减少客体使用 536 字节保守分段的开销。
+
 构建脚本合并上游 Docker 配置，显式检查 namespaces、cgroup BPF、overlayfs、veth、bridge、iptables 和 nftables 等选项。Docker 的网络规则作用在客体内核。首次点击 Docker 或执行 `mobile-terminal-docker` 时，脚本取得启动锁，先等待 containerd 套接字出现，再通过 `--containerd` 启动 dockerd，轮询本地 Unix API。服务就绪后可执行以下命令。
 
 ```sh
@@ -84,7 +86,7 @@ Beta10 在客体提供 `uml-docker-hello`，按需启动 Docker 并直接从 Doc
 
 ### 原生 Wayland 的 VirGL 呈现
 
-Beta12 保留早期的兼容标记。更新 PID 1 和两份工具包并重启后，控制目录会出现 `wayland-gpu-v12`。「VirGL 加速」先做离屏 Adreno 检测，再启动 480×320 的 EGL/GLES 窗口。检查上红下蓝、绿色标记横向移动。打开 GPU 入口后，可在控制台运行以下命令。
+Beta13 保留早期的兼容标记。更新 PID 1 和两份工具包并重启后，控制目录会出现 `wayland-gpu-v13`。「VirGL 加速」先做离屏 Adreno 检测，再启动 480×320 的 EGL/GLES 窗口。检查上红下蓝、绿色标记横向移动。打开 GPU 入口后，可在控制台运行以下命令。
 
 ```sh
 uml-wayland uml-gpu uml-egl-window 120
@@ -99,7 +101,7 @@ uml-gpu-bench
 
 ### 旧盘启用原生 Wayland
 
-先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta11 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
+先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
 在 UML 控制台执行以下命令。它为当前 PID 1 脚本保留硬链接，以新文件原子替换启动路径，下一次开机才使用新脚本。已有备份时会停止。
 
@@ -110,19 +112,19 @@ uml-gpu-bench
     dir=$(mktemp -d /tmp/wayland.XXXXXXXX)
     cd "$dir"
     cp /mnt/mobile-terminal-control/{wayland,virgl}-guest.tar .
-    echo '3f55c72ee4aabd49e6381624e2af987d98c5da9d6cfc608e82d3c2d05fa862d8  virgl-guest.tar' | sha256sum -c -
-    echo '866838068b23008f1752aa64c98bc7d448c31cd85a60320fc460a9cf362237a2  wayland-guest.tar' | sha256sum -c -
+    echo '6f3e924588b5890bad45305847c363e7f6d998cd185ee5fcc9148c3e4991eec1  virgl-guest.tar' | sha256sum -c -
+    echo '01c2cf9857194095d696104b8af092e2e9af00559f777195c562591dc2140511  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v12
+    test ! -e /umarm-init.before-wayland-v13
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v12
+    ln /umarm-init /umarm-init.before-wayland-v13
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -173,11 +175,13 @@ uml-wayland uml-gpu --chromium-vulkan turnip
 
 省略驱动名时使用系统驱动，末尾可以追加网址。两个驱动的配置目录分别以 `-vulkan` 和 `-turnip` 结尾。验收时检查默认页面是否显示 `WebGL OK`、`Vulkan 1.1` 和对应的 Adreno 名称，两个 WebGL 版本都应读到 `[0,0,255,255]` 和 `[0,255,0,255]`。这条兼容入口选择 `--use-angle=vulkan`，保留渲染进程沙箱，关闭软件 WebGL 后备。Chromium 156 尝试在该配置下创建硬件合成窗口时会在进入 ICD 的 Wayland surface 创建之前退出，因此启动器禁用 GPU 合成和光栅化。`chrome://gpu` 中独立的 Vulkan 项指浏览器自身的 Vulkan 功能，可能显示 Disabled。用页面渲染器和像素确认 ANGLE 后端。要使用硬件窗口合成，请选择程序坞「Chromium GPU」。
 
+Beta13 的原生 Wayland Chromium GPU 在 `nproc` 大于 4 且父进程允许从 CPU 0 连续使用多个 CPU 时，以 `taskset` 将浏览器进程及其子进程放到 CPU 1–3。可在命令前通过 `uml-wayland env UML_CHROMIUM_AFFINITY=off` 关闭。先正常退出相同配置目录的浏览器，避免复用已运行的实例。Electron、普通软件入口、Docker 及其他客体进程保留原有调度。参见 [Bing 对照测试、WebGPU、硬件视频和可选浏览器](uml-chromium.md)。
+
 #### Chromium 156 的 ANGLE Wayland 实验补丁
 
 [Chromium 156.0.8078.149 的 Ozone 实现](https://github.com/chromium/chromium/blob/9f3bdf990179fe1c34dbeb23fef51d8b854c6410/ui/ozone/platform/wayland/gpu/wayland_gl_egl_utility.cc#L49-L68) 在 `WAYLAND_GBM` 下设置 `EGL_PLATFORM_GBM_KHR`。ANGLE 的 [Vulkan 平台选择](https://github.com/google/angle/blob/250a40ec4842c7e9cad8b3693bd34e1814aad112/src/libANGLE/Display.cpp#L740-L760) 区分 GBM 和 Wayland。`upstream/chromium-uml-angle-wayland.patch` 仅在显式设置 `UML_ANGLE_VK_WAYLAND=1` 时为 Vulkan 选择 `EGL_PLATFORM_WAYLAND_EXT`，保留 GLES 和 SwiftShader 的路径。
 
-`bash scripts/test-uml-angle-patch` 下载锁定文件，校验摘要，独立编译并验证属性选择。可传入原始 `wayland_gl_egl_utility.cc` 的路径离线执行。完整浏览器需在上述 Chromium 源码根目录用 `patch --fuzz=0 -p1` 应用该补丁，再构建开启 Wayland 的 ARM64 Chromium。保留 Chromium 的 BSD 许可证。APK 中 Debian 浏览器仍为上游预编译版，单独设置此环境变量对它无效。
+`bash scripts/test-uml-angle-patch` 下载锁定文件，校验摘要，独立编译并验证属性选择。可传入原始 `wayland_gl_egl_utility.cc` 的路径离线执行。`scripts/build-uml-chromium` 在锁定版本上应用此补丁、Dawn、MediaCodec 和 V8 补丁，构建开启 Wayland 的 ARM64 浏览器。保留 Chromium 的 BSD 许可证。APK 中 Debian 浏览器仍为上游预编译版，单独设置此环境变量对它无效。
 
 以下命令仅用于已重编的浏览器。`--in-process-gpu` 让 Ozone 能够传递实际的 `wl_display` 与 `wl_egl_window`。ANGLE Vulkan 与 Chromium 自身的 Vulkan 合成器是两个不同入口。检查 `chrome://gpu` 的 Compositing、Rasterization、WebGL 和 Android 日志的 `bgra=1`，确认窗口关闭后 GPU 连接正常释放。
 
@@ -211,7 +215,7 @@ ffmpeg -f lavfi -i testsrc2=size=640x360:rate=24 -t 12 -c:v libx264 -bf 0 -pix_f
 uml-media play 640 360 24 < /host/Downloads/clip.h264
 ```
 
-umnetx 把客体 `10.0.2.2:4052` 转发到本应用私有 `media.sock`，宿主核对连接端 UID，不对外开放 TCP。`UmlMediaBridge` 只选择系统报告为硬件加速的 AVC 编解码器。`encode` 和 `decode` 还要求灵活 YUV420，按裁剪范围、行距和像素步长转换 Android Image。流末尾发送 EOS 并排空缓冲区，失败或断开时释放编解码器。只有 `encode` 和 `decode` 传输 I420。
+umnetx 把客体 `10.0.2.2:4052` 转发到本应用私有 `media.sock`，宿主核对连接端 UID，不对外开放 TCP。`UmlMediaBridge` 只选择系统报告为硬件加速的 AVC 编解码器。`encode` 和 `decode` 还要求灵活 YUV420，按裁剪范围、行距和像素步长转换 Android Image。流末尾发送 EOS 并排空缓冲区，失败或断开时释放编解码器。UMV1 模式 1、2 分别接收、发送 I420，模式 3 直接送入 Android Surface。Beta13 新增模式 4，输入为按解码顺序排列的 Annex B 访问单元，输出为 I420。双向非空包在 32 位大端长度后插入 64 位大端有符号微秒 PTS，长度只计算负载。零长度输入表示 EOS，零长度输出结束本轮，可有零帧或多帧。Chromium 适配器使用实际输出时间戳处理 B 帧。详见[视频验收](uml-chromium.md#视频验收)。
 
 ### Chromium 和 Electron 关窗
 
@@ -250,6 +254,7 @@ uml-wayland env UML_VK_BGRA=1 uml-gpu --turnip14 uml-vk-window 90 2964 2061
 
 - `--vulkan14` 和 `--turnip14` 只为目标进程选择 Vulkan-Loader 1.4.328 和 `uml14.json`。ICD 创建实例前协商宿主版本，物理设备版本受驱动限制。普通命令继续使用 Debian 加载器和 `uml.json`。1.4 入口每个连接同时使用一个实例。版本号表示本实验允许的最高 API，尚未覆盖全部核心功能，不能据此认定通过 CTS。
 - 从 Mesa 26.3.2 的 `vk.xml` 追加 48 个命令，并为 `vkMapMemory2`、`vkUnmapMemory2` 处理客体映射。`vkCmdBindDescriptorSets2` 和 `vkCmdPushConstants2` 向计算管线输入存储缓冲区与常量，`vkCmdPipelineBarrier2` 和 `vkQueueSubmit2` 配合时间线信号量和 fence 完成同步。`VkPhysicalDeviceVulkan12/13/14Features` 仅公开已接入的特性。拒绝请求不支持的聚合特性，包括设备地址。外部内存、host image copy 和任意扩展链仍有限制。封送代码覆盖动态渲染和复制命令，未逐项验收。
+- Beta13 的两套 1.4 驱动支持 `VkPhysicalDeviceDescriptorIndexingFeatures`、`VkPhysicalDeviceDescriptorIndexingProperties` 及聚合结构。20 个细分特性按宿主能力过滤。布局创建与查询转发 `VkDescriptorSetLayoutBindingFlagsCreateInfo`，布局支持返回 `VkDescriptorSetVariableDescriptorCountLayoutSupport`，分配时转发 `VkDescriptorSetVariableDescriptorCountAllocateInfo`。数量必须和所属数组匹配。兼容旧客体没有附加数据的请求。布局上限还受实际资源、池大小与设备限制约束。
 - `uml-webgpu` 以 `desktop` 身份运行独立 Node 22.22.0 与 Dawn `webgpu` 0.6.2。`vulkan` 和 `turnip` 参数用于复测兼容入口。脚本拒绝软件适配器，读取并校验 1,024 个 WGSL 结果和 64×64 三角形的非边缘像素。仅此测试显式读回结果。浏览器 `navigator.gpu` 还需要 Chromium GPU 服务和外部图像互操作，单独记录。
 - `scripts/build-uml-vk14` 交叉编译加载器，提取已锁定摘要的 ARM64 依赖和许可证，无需在平板上运行 npm。编译需要 CMake、Ninja 和 AArch64 GCC/G++。离线升级包额外包含约 135 MiB 未压缩的 Node 与 Dawn。
 
@@ -310,7 +315,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '3f55c72ee4aabd49e6381624e2af987d98c5da9d6cfc608e82d3c2d05fa862d8  virgl-guest.tar' | sha256sum -c -
+    echo '6f3e924588b5890bad45305847c363e7f6d998cd185ee5fcc9148c3e4991eec1  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

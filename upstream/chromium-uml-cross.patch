@@ -1,0 +1,9 @@
+--- a/third_party/libphonenumber/gen_compressed_metadata.py
++++ b/third_party/libphonenumber/gen_compressed_metadata.py
+@@ -62,4 +62,5 @@
+   brotli = os.path.abspath(args.brotli)
++  wrapper = os.environ.get('HOST_EXEC_WRAPPER', '').split()
+   compressed = subprocess.run(
+-      [brotli, '-', '-f', '-q', '11'],
++      wrapper + [brotli, '-', '-f', '-q', '11'],
+       input=raw, stdout=subprocess.PIPE, check=True).stdout

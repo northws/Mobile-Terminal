@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Optional Linux ARM64 browser. Use a disposable amd64 Bookworm build root,
+# e.g. a container with the checkout mounted read-only and a persistent /src.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/upstream/revisions.env"
+work=${WARP_CHROMIUM_WORK:-/src}
+UML_CHROMIUM_DSC_SHA256=0ae920e027124f06a6b30d371682f1a7d8d8902b2c6b284dc2201de83595294d
+jobs=${WARP_JOBS:-8}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || exit 2
+base=chromium_$UML_CHROMIUM_VERSION
+version=$base-$UML_CHROMIUM_DEBIAN
+url=https://deb.debian.org/debian-security/pool/updates/main/c/chromium
+cache=${WARP_CHROMIUM_CACHE:-/var/cache/uml-chromium}
+[[ $work == /* && $cache == /* ]] || { echo 'Use absolute source and cache paths.' >&2; exit 2; }
+fetch() {
+    local file=$cache/$1 sha=$2
+    mkdir -p "$cache"
+    if ! echo "$sha  $file" | sha256sum -c --status; then
+        curl -fLSs --retry 3 "$url/$1" -o "$file.part"
+        echo "$sha  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+}
+if [[ ${1:-} == --deps ]]; then
+    # Never do this implicitly on a developer's host.
+    source /etc/os-release
+    [[ $VERSION_CODENAME == bookworm && $(dpkg --print-architecture) == amd64 && $EUID == 0 ]]
+    export DEBIAN_FRONTEND=noninteractive
+    dpkg --add-architecture arm64
+    apt-get update
+    apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev clang-22 lld-22 \
+        ninja-build python3 git curl ca-certificates python3-setuptools
+    fetch "$version.dsc" "$UML_CHROMIUM_DSC_SHA256"
+    # Bookworm lacks cross-exe-wrapper. Use qemu-aarch64 directly. Rollup's
+    # terser plugin is architecture-independent and installed separately.
+    sed 's/ golang,/ golang:native,/;s/ node-rollup-plugin-terser:native,//;s/cross-exe-wrapper <cross>/qemu-user:native, g++-aarch64-linux-gnu:native/;s/ pkgconf,/ pkgconf:native,/;s/ valgrind,/ valgrind:native,/' \
+        "$cache/$version.dsc" >"$cache/cross.dsc"
+    (cd "$cache" && apt-get -y --no-install-recommends build-dep --host-architecture=arm64 -Pcross ./cross.dsc)
+    apt-get install -y --no-install-recommends node-rollup-plugin-terser
+    exit 0
+fi
+case ${1:-} in ''|--objects|--prepare) ;; *) echo 'Use --deps, --prepare, --objects or no argument for chrome' >&2; exit 2;; esac
+mkdir -p "$work"
+cd "$work"
+inputs=$(sha256sum "$root"/upstream/chromium-uml-*.patch "$root/scripts/uml_video_decoder.h" | cut -d' ' -f1)
+key=$(printf '%s\n' "$version" "$inputs" | sha256sum | cut -d' ' -f1)
+if [[ ! -e .uml-source ]]; then
+    [[ -z $(ls -A) ]] || { echo 'Use an empty directory for the initial source extraction.' >&2; exit 1; }
+    fetch "$base.orig.tar.xz" "$UML_CHROMIUM_SHA256"
+    fetch "$base.orig-pre-gen.tar.xz" "$UML_CHROMIUM_PREGEN_SHA256"
+    fetch "$version.debian.tar.xz" "$UML_CHROMIUM_DEBIAN_SHA256"
+    tar xf "$cache/$base.orig.tar.xz" --strip-components=1
+    mkdir -p pre-gen
+    tar xf "$cache/$base.orig-pre-gen.tar.xz" -C pre-gen --strip-components=1
+    tar xf "$cache/$version.debian.tar.xz"
+    while read -r name _; do
+        [[ -n $name && ${name:0:1} != '#' ]] || continue
+        patch --batch -p1 <"debian/patches/$name"
+    done <debian/patches/series
+    for name in cross angle-wayland dawn mediacodec v8-va; do
+        patch --batch --fuzz=0 -p1 <"$root/upstream/chromium-uml-$name.patch"
+    done
+    install -m644 "$root/scripts/uml_video_decoder.h" media/mojo/services/
+    echo "$key" >.uml-source
+fi
+[[ $(<.uml-source) == "$key" ]] || { echo 'Source or patches changed. Select a new WARP_CHROMIUM_WORK.' >&2; exit 1; }
+[[ ${1:-} != --prepare ]] || exit 0
+export DEB_BUILD_PROFILES=cross DEB_BUILD_OPTIONS="parallel=$jobs terse"
+export HOST_EXEC_WRAPPER=qemu-aarch64
+if [[ ! -x out/Release/gn ]]; then
+    CC=clang-22 CXX=clang++-22 CXXFLAGS='-O2 -Wno-deprecated-declarations' \
+        ./tools/gn/bootstrap/bootstrap.py --skip-generate-buildfiles -j"$jobs"
+fi
+if [[ ! -e .uml-configured ]]; then
+    dpkg-architecture -aarm64 -c 'make -f debian/rules override_dh_auto_configure'
+    touch .uml-configured
+fi
+if [[ ! -e .uml-generated ]]; then
+    cat >rules-uml <<'MAKE'
+include debian/rules
+export CPPFLAGS+=--target=aarch64-linux-gnu
+export LDFLAGS+=--target=aarch64-linux-gnu
+export CFLAGS+=--target=aarch64-linux-gnu
+export HOST_EXEC_WRAPPER=qemu-aarch64
+uml-gen:
+	./out/Release/gn gen out/Release --args="$(defines) concurrent_links=1"
+	python3 debian/deb_pre_gen.py -C out/Release add-ninja-hooks
+MAKE
+    dpkg-architecture -aarm64 -c 'make -f rules-uml uml-gen'
+    touch .uml-generated
+fi
+# Compile the VA smoke test with the same target definitions as V8.
+read -ra v8flags < <(sed -n '1s/^defines = //p' out/Release/obj/v8/v8_base_without_compiler.ninja)
+clang++-22 --target=aarch64-linux-gnu -std=c++23 -I. -Iv8/include "${v8flags[@]}" \
+    -O2 -static "$root/scripts/uml-chromium-va.cc" -o uml-chromium-va
+build() { ninja -C out/Release -j"$jobs" "$@"; }
+angle=phony/third_party/angle/src/libANGLE/renderer/vulkan/angle_vulkan_backend
+build "$angle" libEGL.so libGLESv2.so
+build obj/media/base/base/media_switches.o obj/ui/ozone/platform/wayland/wayland/wayland_gl_egl_utility.o \
+    obj/gpu/command_buffer/service/gles2_sources/webgpu_decoder_impl.o \
+    obj/media/mojo/services/services/gpu_mojo_media_client_linux.o
+[[ ${1:-} != --objects ]] || exit 0
+build chrome chrome_sandbox chrome_crashpad_handler
+# ANGLE is statically linked into chrome. Keep the matching resource packs,
+# snapshot, sandbox and libraries together. Never overwrite Debian's browser.
+cd out/Release
+stage=$(mktemp -d "$work/uml-package.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+install -m644 ../../LICENSE "$stage/Chromium-LICENSE"
+install -m644 ../../third_party/angle/LICENSE "$stage/ANGLE-LICENSE"
+install -m644 ../../debian/copyright "$stage/Debian-copyright"
+for f in chrome chrome_sandbox chrome_crashpad_handler libEGL.so libGLESv2.so libvulkan.so.1 libvk_swiftshader.so; do
+    LC_ALL=C readelf -h "$f" | grep -q AArch64
+    aarch64-linux-gnu-strip --strip-unneeded -o "$stage/${f/chrome_sandbox/chrome-sandbox}" "$f"
+done
+chmod 755 "$stage/"{chrome,chrome-sandbox,chrome_crashpad_handler}
+install -d -m755 "$stage/locales"
+install -m644 locales/*.pak "$stage/locales/"
+install -m644 icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak vk_swiftshader_icd.json "$stage/"
+for f in snapshot_blob.bin v8_context_snapshot.bin; do
+    if [[ -e $f ]]; then install -m644 "$f" "$stage/"; fi
+done
+[[ -s $stage/snapshot_blob.bin || -s $stage/v8_context_snapshot.bin ]]
+(cd "$stage" && tar --owner=0 --group=0 -cf "$work/chromium-uml.tar.next" ./*)
+mv "$work/chromium-uml.tar.next" "$work/chromium-uml.tar"
+sha256sum "$work/chromium-uml.tar"

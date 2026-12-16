@@ -68,6 +68,17 @@ int main(void)
       vkGetPhysicalDeviceProperties2(gpu, &props);
       VkPhysicalDeviceFeatures2 f = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext=&v12};
       vkGetPhysicalDeviceFeatures2(gpu, &f);
+      VkPhysicalDeviceDescriptorIndexingFeatures indexing = {
+         .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+      VkPhysicalDeviceDescriptorIndexingProperties limits12 = {
+         .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
+      f.pNext = &indexing;
+      props.pNext = &limits12;
+      vkGetPhysicalDeviceFeatures2(gpu, &f);
+      vkGetPhysicalDeviceProperties2(gpu, &props);
+      if (indexing.runtimeDescriptorArray != v12.runtimeDescriptorArray ||
+          indexing.descriptorBindingVariableDescriptorCount != v12.descriptorBindingVariableDescriptorCount ||
+          limits12.maxUpdateAfterBindDescriptorsInAllPools != p12.maxUpdateAfterBindDescriptorsInAllPools) goto done;
       printf("driver=%s timeline=%u sync2=%u maintenance6=%u pushLimit=%u\n", p12.driverName,
              v12.timelineSemaphore, v13.synchronization2, v14.maintenance6, p14.maxPushDescriptors);
       if (p12.pNext != &p13 || p13.pNext != &p14 || !p12.driverName[0] || !p13.maxSubgroupSize ||
@@ -236,15 +247,27 @@ int main(void)
    status = 4;
    VkDescriptorSetLayoutBinding binding = {.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+   VkDescriptorBindingFlags bindingFlags = v12.descriptorBindingVariableDescriptorCount ?
+      VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT : 0;
+   VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo = {
+      .sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+      .bindingCount=1, .pBindingFlags=&bindingFlags};
+   if (bindingFlags) binding.descriptorCount = 4;
    VkDescriptorSetLayoutCreateInfo lc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
       .bindingCount = 1, .pBindings = &binding};
    PFN_vkGetDescriptorSetLayoutSupportKHR support = (PFN_vkGetDescriptorSetLayoutSupportKHR)
       vkGetDeviceProcAddr(device, "vkGetDescriptorSetLayoutSupportKHR");
    if (!support) goto done;
    VkDescriptorSetLayoutSupport layoutSupport = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+   VkDescriptorSetVariableDescriptorCountLayoutSupport variable = {
+      .sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT};
+   if (bindingFlags) { lc.pNext = &flagsInfo; layoutSupport.pNext = &variable; }
    support(device, &lc, &layoutSupport);
+   if (bindingFlags && (variable.maxVariableDescriptorCount < 4 || layoutSupport.pNext != &variable)) goto done;
+   printf("descriptorIndexing=%u variableCount=%u layoutLimit=%u\n", v12.descriptorIndexing,
+          !!bindingFlags, variable.maxVariableDescriptorCount);
    if (layoutSupport.supported != VK_TRUE || layoutSupport.sType != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT ||
-       layoutSupport.pNext) goto done;
+       (!bindingFlags && layoutSupport.pNext)) goto done;
    printf("maintenance3=ok storage16=%u variablePointers=%u\n", storage.storageBuffer16BitAccess, pointers.variablePointers);
    CHECK(vkCreateDescriptorSetLayout(device, &lc, NULL, &bindings));
    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
@@ -253,6 +276,11 @@ int main(void)
    CHECK(vkCreateDescriptorPool(device, &pc, NULL, &pool));
    VkDescriptorSetAllocateInfo sa = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
       .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &bindings};
+   uint32_t actual = 1;
+   VkDescriptorSetVariableDescriptorCountAllocateInfo counts = {
+      .sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO,
+      .descriptorSetCount=1, .pDescriptorCounts=&actual};
+   if (bindingFlags) sa.pNext = &counts;
    VkDescriptorSet set;
    CHECK(vkAllocateDescriptorSets(device, &sa, &set));
    VkDescriptorBufferInfo bi = {buffer, 0, sizeof(items)};

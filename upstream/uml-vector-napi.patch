@@ -1,0 +1,21 @@
+--- a/arch/um/drivers/vector_kern.c
++++ b/arch/um/drivers/vector_kern.c
+@@ -1165,2 +1165,5 @@
+ 		tx_enqueued = (vector_send(vp->tx_queue) > 0);
++	/* A zero budget is for TX completions only. */
++	if (!budget)
++		return 0;
+ 	spin_lock(&vp->rx_queue->head_lock);
+@@ -1177,6 +1180,10 @@
+
++	/* At full budget the core owns the poll list and will repoll us.
++	 * Completing and rescheduling here can race the next CPU's poll.
++	 */
++	if (work_done == budget)
++		return budget;
+ 	if (tx_enqueued || err > 0)
+ 		napi_schedule(napi);
+-	if (work_done <= budget)
+-		napi_complete_done(napi, work_done);
++	napi_complete_done(napi, work_done);
+ 	return work_done;
