@@ -1,5 +1,36 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta12 · Vulkan 1.4、Dawn WebGPU、BGRA 直显和 MediaCodec Surface，2026-12-16
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 页、PC 模式和无线 ADB 下，隔离包 `dev.warpterminal.mobile.beta.vkqa` 实测。beta12 versionCode 为 29。最终隔离测试 APK SHA-256 为 `7ecd28af791ac8f17618f23c1280918bf201384ea1d85537564d7b0dc27ddfc9`，标准 beta APK SHA-256 为 `c1167f2e48525f643643437ea00a479ee92cf08c47c28a9bef922a453724a32a`。设备安装包哈希与隔离测试产物一致。标准 beta 包仅构建、验签和比对，两个包的 68 项 UML 资产及原生库哈希一致。未使用模拟器，未复测 16 KiB 宿主和长期后台稳定性。APK 通过签名和资产校验，离线 16 GiB UML 镜像摘要为 `ad32ea1f45f8d499a6b13c6f02e86acbc572e07aa251aaab991f90caf82bf80a`。
+
+### Vulkan 1.4 和 WebGPU
+
+- 系统 Adreno 和 Mesa Turnip 均通过 `uml-gpu --vulkan14`、`--turnip14`。真实驱动报告 Vulkan 1.4、timeline=1、sync2=1、maintenance6=1。客体实际执行 `vkMapMemory2`、`vkUnmapMemory2`、`vkCmdBindDescriptorSets2`、`vkCmdPushConstants2`、`vkCmdPipelineBarrier2`、`vkQueueSubmit2` 和时间线信号量，1,024 项 SPIR-V 结果全部正确。
+- 随盘 Node 22.22.0 和 Dawn 0.6.2 的独立测试在两套驱动上均通过。WGSL 计算 1,024 项，64×64 三角形验证 3,790 个非边缘像素。浏览器 `navigator.gpu` 仍失败，Chromium GPU 服务报告 `Failed to create WebGPU Context Provider`，因此没有把浏览器 WebGPU 作为通过项。
+- 原生 Wayland 2964×2061 窗口在 Adreno 和 Turnip 上分别以 RGBA8、BGRA8 运行 90 帧。四种组合均显示蓝底红三角形，日志显示 AHB 或 dma-buf、syncfd=1、`surfaces_shm=0`。Turnip 对齐了实际 AHardwareBuffer 高度，避免了平板原始高度下的分配失败。最初 Turnip 需要 24,834,048 字节，gralloc 仅分配 24,801,280 字节，导入检查拒绝该格式（-11）。对齐到 2064 行后，客户端仍使用 2061 行。四组测试的中心与边缘颜色一致。
+- Chromium 156 ANGLE 的 Wayland 属性补丁通过独立 C++ 选择测试。系统驱动和 Turnip 的 `--chromium-vulkan` 兼容入口都报告 Vulkan 1.1，两者 WebGL 1/2 像素校验通过。Turnip 的 `chrome://gpu` 仍显示软件合成、软件光栅化、软件视频编解码。程序坞 Chromium 和 Electron 的 VirGL GLES 路径均通过双版本 WebGL，Electron 45.7.0 报告 GPU 合成与强制光栅化启用。完整 Chromium 尚未重编，APK 中的 Chromium 仍使用原始 GBM 配置，因此 Chromium Vulkan 窗口合成、GPU 光栅化和浏览器 WebGPU 仍待重编后确认。
+
+以下流量取自空闲客体 `vec0`，包含协议开销。测试程序每帧主动等待 80 ms，不能据此推算最高帧率。每组使用三个交换链图像，每个图像均记录 `slot=30 syncfd=1 sent=1`。`socat` 在窗口退出时报告末尾写入 `Broken pipe`，四个绘制程序均正常返回 0。未执行 Vulkan CTS。
+
+| Vulkan 1.4 驱动 | 格式 | 接收字节 | 发送字节 | Android 呈现 |
+| --- | --- | ---: | ---: | --- |
+| Turnip | BGRA8 | 140036 | 184900 | GPU 转换后采样 dma-buf |
+| Turnip | RGBA8 | 140156 | 185008 | 直接采样 dma-buf |
+| 系统 | BGRA8 | 139652 | 184808 | GPU 转换后采样 AHB |
+| 系统 | RGBA8 | 140276 | 184738 | 直接采样 AHB |
+
+### MediaCodec
+
+- `uml-media play 640 360 24` 使用 Android `c2.qti.avc.decoder` 直接向 SurfaceView 输出，FFmpeg 生成的 12 秒测试流用时 12.040 秒，提交和渲染回调均为 288，客体像素字节为 0。停止播放后命令退出，再次 `--check` 的硬件 AVC 编解码 12 帧误差测试通过。
+- 旧的 `encode` 和 `decode` 路径保留 I420 传输。播放模式不支持音频、浏览器接管或 Wayland 窗口嵌入。
+
+### 设备和主机回归
+
+- 在隔离包的 Beta11 旧盘验证两份工具包的摘要并原位更新，正常重启后出现 `wayland-gpu-v12`，保留原有磁盘。另在新临时盘运行 8 核、3073 MiB 仪器测试，68.225 秒通过，客体在线 8 核，`MemTotal` 为 3,079,860 KiB，Android 测试结果 `OK (1 test)`。主机 Bash、Docker hello-world、媒体分片协议、Vulkan Lavapipe 1.1/1.4、协议拒绝、Electron 生命周期和 ANGLE 属性测试通过。
+- 另一块临时盘请求 4 核、2048 MiB，客体在线 4 核，`MemTotal` 为 2,050,200 KiB。允许镜像站回退的 `uml-docker-hello` 完成拉取、摘要及架构检查并运行 `hello-world`，仪器测试用时 91.999 秒。日志未区分最终使用的仓库。
+- 前台常亮保持 1,800,000 ms 系统超时，停止图形应用并正常关机后 UML、Waypipe 和媒体线程释放。Chromium 156 的 GPU 页面仍有 `ReadPixels` stall 诊断日志，这是浏览器页面验证的限制。
+
 ## 0.3.0-beta11 · Vulkan 1.1 客体设备、Chromium ANGLE Vulkan 和 MediaCodec，2026-12-16
 
 在荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 页、PC 模式下通过无线 ADB 安装隔离测试包 `dev.warpterminal.mobile.beta.vkqa` 和测试 APK。版本号 28，设备安装包 SHA-256 与构建产物一致。标准 beta 只构建、验签和比对。两包的 68 个 UML 资产及原生库逐项哈希一致。未使用模拟器，未复测 16 KiB 宿主及长时间后台运行。

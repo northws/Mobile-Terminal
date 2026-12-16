@@ -11,6 +11,9 @@ static const uint32_t kernel[] =
 
 int main(void)
 {
+   int modern = getenv("UML_VK_API") && !strcmp(getenv("UML_VK_API"), "1.4");
+   uint32_t maskValue = 0x31415926u;
+   VkSemaphore timeline = VK_NULL_HANDLE;
    uint32_t items[COUNT], initial[COUNT];
    if (getrandom(initial, sizeof(initial), 0) != sizeof(initial)) return 1;
    memcpy(items, initial, sizeof(items));
@@ -28,7 +31,7 @@ int main(void)
    VkFence fence = VK_NULL_HANDLE;
    void *map = NULL;
 #define CHECK(call) do { VkResult result = (call); if (result != VK_SUCCESS) { fprintf(stderr, "%s failed (%d)\n", #call, result); goto done; } } while (0)
-   VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
+   VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = modern ? VK_API_VERSION_1_4 : VK_API_VERSION_1_1};
    VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
    CHECK(vkCreateInstance(&ic, NULL, &instance));
    uint32_t n = 0;
@@ -53,7 +56,23 @@ int main(void)
    if (!props.properties.vendorID || !subgroup.subgroupSize || props.pNext != &id || id.pNext != &subgroup ||
        subgroup.pNext != &limits || subgroup.sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES ||
        !limits.maxPerSetDescriptors || !limits.maxMemoryAllocationSize || limits.pNext) goto done;
-   if (props.properties.apiVersion < VK_API_VERSION_1_1) goto done;
+   if (props.properties.apiVersion < app.apiVersion) return 77;
+   VkPhysicalDeviceVulkan14Features v14 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+   VkPhysicalDeviceVulkan13Features v13 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext=&v14};
+   VkPhysicalDeviceVulkan12Features v12 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext=&v13};
+   if (modern) {
+      VkPhysicalDeviceVulkan14Properties p14 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES};
+      VkPhysicalDeviceVulkan13Properties p13 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, .pNext=&p14};
+      VkPhysicalDeviceVulkan12Properties p12 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, .pNext=&p13};
+      props.pNext = &p12;
+      vkGetPhysicalDeviceProperties2(gpu, &props);
+      VkPhysicalDeviceFeatures2 f = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext=&v12};
+      vkGetPhysicalDeviceFeatures2(gpu, &f);
+      printf("driver=%s timeline=%u sync2=%u maintenance6=%u pushLimit=%u\n", p12.driverName,
+             v12.timelineSemaphore, v13.synchronization2, v14.maintenance6, p14.maxPushDescriptors);
+      if (p12.pNext != &p13 || p13.pNext != &p14 || !p12.driverName[0] || !p13.maxSubgroupSize ||
+          !v12.timelineSemaphore || !v13.synchronization2 || !v14.maintenance6) goto done;
+   }
    VkExtensionProperties available[64];
    n = 64;
    CHECK(vkEnumerateDeviceExtensionProperties(gpu, NULL, &n, available));
@@ -76,6 +95,7 @@ int main(void)
    if (features.pNext != &storage || storage.pNext != &pointers || pointers.pNext != &draw || draw.pNext != &ycbcr || !draw.shaderDrawParameters || storage.storageBuffer16BitAccess > 1 ||
        pointers.variablePointersStorageBuffer > 1 || pointers.variablePointers > 1) goto done;
    features.features = (VkPhysicalDeviceFeatures){0};
+   if (modern) { v14.pNext = features.pNext; features.pNext = &v12; }
    status = 2;
    VkQueueFamilyProperties families[32];
    n = 32;
@@ -97,7 +117,24 @@ int main(void)
    VkDeviceCreateInfo dc = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qc,
       .enabledExtensionCount = extension_count, .ppEnabledExtensionNames = extensions};
+   if (modern) {
+      // A device address is not a transferable UML handle. Reject the request.
+      v12.bufferDeviceAddress = VK_TRUE;
+      if (vkCreateDevice(gpu, &dc, NULL, &device) != VK_ERROR_FEATURE_NOT_PRESENT) goto done;
+      v12.bufferDeviceAddress = VK_FALSE;
+   }
    CHECK(vkCreateDevice(gpu, &dc, NULL, &device));
+#define LOAD(name) PFN_##name call_##name = (PFN_##name)vkGetDeviceProcAddr(device, #name); \
+   if (modern && !call_##name) { fprintf(stderr, "Missing %s\n", #name); goto done; }
+   LOAD(vkMapMemory2);
+   LOAD(vkUnmapMemory2);
+   LOAD(vkCmdBindDescriptorSets2);
+   LOAD(vkCmdPushConstants2);
+   LOAD(vkCmdPipelineBarrier2);
+   LOAD(vkQueueSubmit2);
+   LOAD(vkWaitSemaphores);
+   LOAD(vkGetSemaphoreCounterValue);
+#undef LOAD
    if (lists) {
       VkFormat formats[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB};
       VkImageFormatListCreateInfo list = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
@@ -190,8 +227,11 @@ int main(void)
    CHECK(vkAllocateMemory(device, &alloc, NULL, &memory));
    VkBindBufferMemoryInfo binding2 = {.sType = VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, .buffer = buffer, .memory = memory};
    CHECK(bind(device, 1, &binding2));
-   printf("Instance 1.1 subgroup=%u queues=%u dedicated=ok\n", subgroup.subgroupSize, queues);
-   CHECK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &map));
+   printf("Instance 1.%u subgroup=%u queues=%u dedicated=ok\n", VK_VERSION_MINOR(app.apiVersion), subgroup.subgroupSize, queues);
+   if (modern) {
+      VkMemoryMapInfo mi = {.sType=VK_STRUCTURE_TYPE_MEMORY_MAP_INFO, .memory=memory, .size=VK_WHOLE_SIZE};
+      CHECK(call_vkMapMemory2(device, &mi, &map));
+   } else CHECK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &map));
    memcpy(map, items, sizeof(items));
    status = 4;
    VkDescriptorSetLayoutBinding binding = {.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -228,7 +268,8 @@ int main(void)
    VkShaderModuleCreateInfo sc = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
       .codeSize = sizeof(kernel), .pCode = kernel};
    CHECK(vkCreateShaderModule(device, &sc, NULL, &shader));
-   VkPipelineLayoutCreateInfo pl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+   VkPushConstantRange range = {.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .size=4};
+   VkPipelineLayoutCreateInfo pl = {.pushConstantRangeCount=1, .pPushConstantRanges=&range, .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
       .setLayoutCount = 1, .pSetLayouts = &bindings};
    CHECK(vkCreatePipelineLayout(device, &pl, NULL, &layout));
    VkComputePipelineCreateInfo cp = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -246,19 +287,51 @@ int main(void)
    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
    CHECK(vkBeginCommandBuffer(cmd, &begin));
    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+   if (modern) {
+      VkBindDescriptorSetsInfo db = {.sType=VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO,
+         .stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .layout=layout, .descriptorSetCount=1, .pDescriptorSets=&set};
+      VkPushConstantsInfo push = {.sType=VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO,
+         .stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .layout=layout, .size=4, .pValues=&maskValue};
+      call_vkCmdBindDescriptorSets2(cmd, &db);
+      call_vkCmdPushConstants2(cmd, &push);
+   } else {
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+      vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &maskValue);
+   }
    vkCmdSetDeviceMask(cmd, 1);
    vkCmdDispatchBase(cmd, 0, 0, 0, COUNT / 64, 1, 1);
    VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
       .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
-   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+   if (modern) {
+      VkMemoryBarrier2 b = {.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+         .srcStageMask=VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .srcAccessMask=VK_ACCESS_2_SHADER_WRITE_BIT,
+         .dstStageMask=VK_PIPELINE_STAGE_2_HOST_BIT, .dstAccessMask=VK_ACCESS_2_HOST_READ_BIT};
+      VkDependencyInfo dep = {.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount=1, .pMemoryBarriers=&b};
+      call_vkCmdPipelineBarrier2(cmd, &dep);
+   } else vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                         0, 1, &barrier, 0, NULL, 0, NULL);
    CHECK(vkEndCommandBuffer(cmd));
    VkFenceCreateInfo fc = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
    CHECK(vkCreateFence(device, &fc, NULL, &fence));
    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
       .commandBufferCount = 1, .pCommandBuffers = &cmd};
-   CHECK(vkQueueSubmit(queue, 1, &submit, fence));
+   if (modern) {
+      VkSemaphoreTypeCreateInfo type = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+         .semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE, .initialValue=2};
+      VkSemaphoreCreateInfo sem = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext=&type};
+      CHECK(vkCreateSemaphore(device, &sem, NULL, &timeline));
+      VkSemaphoreSubmitInfo signal = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+         .semaphore=timeline, .value=3, .stageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+      VkCommandBufferSubmitInfo cb = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer=cmd};
+      VkSubmitInfo2 job = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount=1, .pCommandBufferInfos=&cb,
+         .signalSemaphoreInfoCount=1, .pSignalSemaphoreInfos=&signal};
+      CHECK(call_vkQueueSubmit2(queue, 1, &job, fence));
+      VkSemaphoreWaitInfo wait = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount=1,
+         .pSemaphores=&timeline, .pValues=&signal.value};
+      if (call_vkWaitSemaphores(device, &wait, 5000000000ULL) != VK_SUCCESS) return 6;
+      uint64_t counter = 0;
+      if (call_vkGetSemaphoreCounterValue(device, timeline, &counter) != VK_SUCCESS || counter != 3) return 6;
+   } else CHECK(vkQueueSubmit(queue, 1, &submit, fence));
    // On timeout, let the one-shot child exit without destroying objects still in use.
    if (vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL) != VK_SUCCESS) return 6;
    memcpy(items, map, sizeof(items));
@@ -267,10 +340,17 @@ int main(void)
          fprintf(stderr, "SPIR-V mismatch at %u\n", i);
          goto done;
       }
+   if (modern) {
+      VkMemoryUnmapInfo u = {.sType=VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO, .memory=memory};
+      CHECK(call_vkUnmapMemory2(device, &u));
+      map = NULL;
+      puts("map2, bind2, push2, barrier2, submit2, timeline=3, unmap2 verified");
+   }
    printf("Guest SPIR-V: %u results verified.\n", COUNT);
    status = 0;
 done:
    if (device) {
+      if (timeline) vkDestroySemaphore(device, timeline, NULL);
       vkDestroyFence(device, fence, NULL);
       vkDestroyCommandPool(device, commands, NULL);
       vkDestroyPipeline(device, pipeline, NULL);

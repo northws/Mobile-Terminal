@@ -69,7 +69,7 @@ static VkResult wrap_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice 
                                                               VkSurfaceCapabilitiesKHR *caps) {
     *caps = (VkSurfaceCapabilitiesKHR){
         .minImageCount = 2, .maxImageCount = WSI_SLOTS, .currentExtent = {UINT32_MAX, UINT32_MAX},
-        .minImageExtent = {1, 1}, .maxImageExtent = {2048, 2047}, .maxImageArrayLayers = 1,
+        .minImageExtent = {1, 1}, .maxImageExtent = {4096, 4096}, .maxImageArrayLayers = 1,
         .supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         .currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         .supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
@@ -93,7 +93,7 @@ static VkResult wrap_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice 
 static void wsi_global(void *data, struct wl_registry *reg, uint32_t id, const char *name, uint32_t version) {
     struct wsi_chain *c = data;
     const char *mode = getenv("UML_GPU_PRESENT");
-    if (!strcmp(name, uml_scanout_v1_interface.name) && !c->scanout && c->rgba &&
+    if (!strcmp(name, uml_scanout_v1_interface.name) && !c->scanout &&
         (!mode || !strcmp(mode, "wayland")))
         c->scanout = wl_registry_bind(reg, id, &uml_scanout_v1_interface, 1);
     if (!strcmp(name, "wl_shm") && !c->shm) c->shm = wl_registry_bind(reg, id, &wl_shm_interface, 1);
@@ -129,9 +129,9 @@ static VkResult wsi_scan(struct wsi_chain *c, struct wsi_slot *s, uint32_t op, V
     end_call();
     if (!reply.status) {
         if (key) memcpy(key, reply.key, sizeof(reply.key));
-        if (op == SCAN_ALLOC || op == SCAN_FREE) {
+        if (op == SCAN_ALLOC || op == SCAN_ALLOC_BGRA || op == SCAN_FREE) {
             s->image = (VkImage)(uintptr_t)reply.image;
-            s->direct = op == SCAN_ALLOC;
+            s->direct = op != SCAN_FREE;
         }
     }
     return reply.status;
@@ -203,8 +203,8 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
         !wrap_vkGetPhysicalDeviceWaylandPresentationSupportKHR(d.gpu, d.family, surface->display))
         return VK_ERROR_INITIALIZATION_FAILED;
     if (info->flags || info->minImageCount < 2 || info->minImageCount > WSI_SLOTS ||
-        !info->imageExtent.width || info->imageExtent.width > 2048 ||
-        !info->imageExtent.height || info->imageExtent.height > 2047 || info->imageArrayLayers != 1 ||
+        !info->imageExtent.width || info->imageExtent.width > 4096 ||
+        !info->imageExtent.height || info->imageExtent.height > 4096 || info->imageArrayLayers != 1 ||
         info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || info->imageUsage & ~WSI_USAGE ||
         (info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM && info->imageFormat != VK_FORMAT_R8G8B8A8_UNORM) ||
         info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
@@ -241,7 +241,7 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
             .height = c->extent.height, .usage = info->imageUsage};
         uint32_t i = 0;
         for (; i < c->count; ++i) {
-            r = wsi_scan(c, c->slots+i, SCAN_ALLOC, NULL, request, NULL, NULL);
+            r = wsi_scan(c, c->slots+i, c->rgba ? SCAN_ALLOC : SCAN_ALLOC_BGRA, NULL, request, NULL, NULL);
             if (r) break;
         }
         if (i == c->count) { *out = (VkSwapchainKHR)c; return VK_SUCCESS; }
@@ -250,6 +250,8 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
             if (r) goto error;
         }
     }
+    // SHM uses a single bounded mapping. Larger surfaces require scanout.
+    if (c->bytes > MAX_MAPPING) { r = VK_ERROR_FORMAT_NOT_SUPPORTED; goto error; }
     VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     r = wrap_vkCreateFence(device, &fence, NULL, &c->copied);
     if (r) goto error;

@@ -4,14 +4,6 @@ source "$(dirname "$0")/common"
 ndk=${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 source_dir="mesa-$UML_TURNIP_VERSION"
-archive="$cache/virgl/$source_dir.tar.xz"
-if [[ ! -f $archive ]]; then
-    curl -fsSL --retry 3 "https://archive.mesa3d.org/$source_dir.tar.xz" -o "$archive.part"
-    echo "$UML_TURNIP_SHA256  $archive.part" | sha256sum -c -
-    mv "$archive.part" "$archive"
-fi
-echo "$UML_TURNIP_SHA256  $archive" | sha256sum -c -
-tar xf "$archive"
 patch --batch --fuzz=0 -d "$source_dir" -p1 <"$root/upstream/turnip-uml.patch"
 # Do not pick up host pkg-config files or the renderer's XCB libraries.
 sed '/^pkg_config_libdir/,$d' ndk.ini >tu.ini

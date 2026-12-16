@@ -29,8 +29,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name_beta"
         minSdk = 29
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.3.0-beta11"
+        versionCode = 29
+        versionName = "0.3.0-beta12"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")

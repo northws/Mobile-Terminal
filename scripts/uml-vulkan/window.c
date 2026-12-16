@@ -13,7 +13,9 @@
 #endif
 static void render(struct wl_display *display, struct wl_surface *surface, int count) {
     const char *extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME};
-    VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .apiVersion = getenv("UML_VK_API") ? VK_API_VERSION_1_4 : VK_API_VERSION_1_1};
+    VkInstanceCreateInfo ic = {.pApplicationInfo = &application, .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .enabledExtensionCount = 2, .ppEnabledExtensionNames = extensions};
     VkInstance instance;
     CHECK(vkCreateInstance(&ic, NULL, &instance));
@@ -27,6 +29,7 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
     REQUIRE(n == 1);
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu, &props);
+    REQUIRE(props.apiVersion >= application.apiVersion);
     printf("Wayland Vulkan GPU %s\n", props.deviceName);
     fflush(stdout);
     VkBool32 support = VK_FALSE;
@@ -44,6 +47,12 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
     CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, window, &n, formats));
     REQUIRE(n >= 1);
     VkSurfaceFormatKHR format = formats[0];
+    if (getenv("UML_VK_BGRA")) {
+        uint32_t i = 0;
+        while (i < n && formats[i].format != VK_FORMAT_B8G8R8A8_UNORM) ++i;
+        REQUIRE(i < n);
+        format = formats[i];
+    }
     n = 1;
     VkPresentModeKHR mode;
     CHECK(vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, window, &n, &mode));

@@ -1,0 +1,92 @@
+/* Explicit opt-in precedes vkCreateInstance. Never upgrade an existing 1.1 stream. */
+static void negotiate_api(void) {
+    check_end();
+    uint32_t version = 0;
+    PFN_vkEnumerateInstanceVersion enumerate = (PFN_vkEnumerateInstanceVersion)
+        (turnip ? turnip : vkGetInstanceProcAddr)(NULL, "vkEnumerateInstanceVersion");
+    if ((!active_instance || active_api == VK_API_VERSION_1_4) && enumerate &&
+        enumerate(&version) == VK_SUCCESS && version >= VK_API_VERSION_1_4) {
+        active_api = VK_API_VERSION_1_4;
+    }
+    output(&active_api, sizeof(active_api));
+}
+static void query14(uint32_t op) {
+    if (active_api < VK_API_VERSION_1_4) fail();
+    uint64_t id;
+    input(&id, 8);
+    check_end();
+    VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(id, T_VkPhysicalDevice)->handle;
+    VkPhysicalDeviceProperties base;
+    DRIVER(vkGetPhysicalDeviceProperties)(gpu, &base);
+    if (op == FEATURES_14) {
+        struct feature14 f = empty_features14();
+        f.v12.pNext = &f.v13;
+        f.v13.pNext = &f.v14;
+        VkPhysicalDeviceFeatures2 info = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext=&f.v12};
+        if (base.apiVersion >= VK_API_VERSION_1_4) DRIVER(vkGetPhysicalDeviceFeatures2)(gpu, &info);
+        struct feature14 supported = filter_features14(&f);
+        output(&supported, sizeof(supported));
+    } else {
+        struct property14 p = {.v12.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
+            .v13.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
+            .v14.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES};
+        p.v12.pNext = &p.v13;
+        p.v13.pNext = &p.v14;
+        VkPhysicalDeviceProperties2 info = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext=&p.v12};
+        if (base.apiVersion >= VK_API_VERSION_1_4) DRIVER(vkGetPhysicalDeviceProperties2)(gpu, &info);
+        p.v12.pNext = p.v13.pNext = p.v14.pNext = NULL;
+        p.v14.pCopySrcLayouts = p.v14.pCopyDstLayouts = NULL;
+        p.v14.copySrcLayoutCount = p.v14.copyDstLayoutCount = 0;
+        output(&p, sizeof(p));
+    }
+}
+static void receive_features14(VkDeviceCreateInfo *ci) {
+    struct feature14 *f = alloc_zero(sizeof(*f));
+    struct feature14 raw;
+    input(&raw, sizeof(raw));
+    *f = filter_features14(&raw);
+    f->v12.pNext = &f->v13;
+    f->v13.pNext = &f->v14;
+    f->v14.pNext = (void *)ci->pNext;
+    ci->pNext = &f->v12;
+}
+static void receive_semaphore(VkSemaphoreCreateInfo *info, uint32_t count) {
+    (void)count;
+    if (incoming.pos == incoming.len) return;
+    VkSemaphoreTypeCreateInfo *s = alloc_zero(sizeof(*s));
+    s->sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+    input(&s->semaphoreType, 4);
+    input(&s->initialValue, 8);
+    if ((unsigned)s->semaphoreType > 1) fail();
+    info->pNext = s;
+}
+static void receive_timeline(VkSubmitInfo *infos, uint32_t count) {
+    while (incoming.pos != incoming.len) {
+        uint32_t i;
+        input(&i, 4);
+        if (i >= count || infos[i].pNext) fail();
+        VkTimelineSemaphoreSubmitInfo *s = alloc_zero(sizeof(*s));
+        s->sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+        input(&s->waitSemaphoreValueCount, 4);
+        input(&s->signalSemaphoreValueCount, 4);
+        if ((s->waitSemaphoreValueCount && s->waitSemaphoreValueCount != infos[i].waitSemaphoreCount) ||
+            (s->signalSemaphoreValueCount && s->signalSemaphoreValueCount != infos[i].signalSemaphoreCount)) fail();
+        if (s->waitSemaphoreValueCount) s->pWaitSemaphoreValues = pull(checked_size(s->waitSemaphoreValueCount, 8));
+        if (s->signalSemaphoreValueCount) s->pSignalSemaphoreValues = pull(checked_size(s->signalSemaphoreValueCount, 8));
+        infos[i].pNext = s;
+    }
+}
+static void receive_rendering(VkGraphicsPipelineCreateInfo *infos, uint32_t count) {
+    for (uint32_t i=0; i<count; ++i) {
+        if (!present(false)) continue;
+        if (infos[i].renderPass) fail();
+        VkPipelineRenderingCreateInfo *r = alloc_zero(sizeof(*r));
+        r->sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        input(&r->viewMask, 4);
+        input(&r->depthAttachmentFormat, 4);
+        input(&r->stencilAttachmentFormat, 4);
+        input(&r->colorAttachmentCount, 4);
+        if (r->colorAttachmentCount) r->pColorAttachmentFormats = pull(checked_size(r->colorAttachmentCount, 4));
+        infos[i].pNext = r;
+    }
+}

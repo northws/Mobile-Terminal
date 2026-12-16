@@ -9,13 +9,13 @@
 #define MAX_MAPPING (MAX_PACKET - 4096)
 #define MAX_OBJECTS 65536u
 /* Additive opcodes keep the original 1.0 stream usable on existing disks. */
-enum { QUERY_11 = 800, DEDICATED_ALLOC, IMAGE_FORMAT_2 };
+enum { QUERY_11 = 800, DEDICATED_ALLOC, IMAGE_FORMAT_2, NEGOTIATE_API, PROPERTIES_14, FEATURES_14 };
 struct query_request {
     uint64_t id, object;
     uint32_t type;
 };
 enum { QUERY_PROPERTIES, QUERY_BUFFER, QUERY_IMAGE, QUERY_FEATURES, QUERY_MAINTENANCE_3, QUERY_FEATURES_11, QUERY_PROPERTIES_11, QUERY_EXTENSIONS };
-enum { MAP = 1000, UNMAP, UPLOAD, DOWNLOAD, SCAN_ALLOC, SCAN_ACQUIRE, SCAN_PRESENT, SCAN_FREE };
+enum { MAP = 1000, UNMAP, UPLOAD, DOWNLOAD, SCAN_ALLOC, SCAN_ACQUIRE, SCAN_PRESENT, SCAN_FREE, SCAN_ALLOC_BGRA };
 #define MAX_WAITS 64u
 struct scan_request {
     uint64_t device, queue, image, signal, fence, timeout;

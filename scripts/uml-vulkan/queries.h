@@ -1,6 +1,6 @@
-/* Virtual 1.1 device. No host fds are exposed to Linux clients. */
+/* Compatibility and modern device profiles. No host fds are exposed to Linux clients. */
 static VkResult wrap_vkEnumerateInstanceVersion(uint32_t *version) {
-    *version = VK_API_VERSION_1_1;
+    *version = guest_api();
     return VK_SUCCESS;
 }
 static uint32_t wsi_family(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info) {
@@ -111,6 +111,41 @@ static void fill_chain(void *chain, const void *value, size_t bytes) {
         }
     }
 }
+static void read14(uint64_t id, uint32_t op, void *chain) {
+    input(&id, 8);
+    call_host(op);
+    if (op == FEATURES_14) {
+        struct feature14 f;
+        output(&f, sizeof(f));
+        fill_chain(chain, &f.v12, sizeof(f.v12));
+        fill_chain(chain, &f.v13, sizeof(f.v13));
+        fill_chain(chain, &f.v14, sizeof(f.v14));
+        VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+            .timelineSemaphore=f.v12.timelineSemaphore};
+        VkPhysicalDeviceSynchronization2Features sync = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES,
+            .synchronization2=f.v13.synchronization2};
+        VkPhysicalDeviceDynamicRenderingFeatures render = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
+            .dynamicRendering=f.v13.dynamicRendering};
+        VkPhysicalDeviceMaintenance6Features maintenance = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES,
+            .maintenance6=f.v14.maintenance6};
+        fill_chain(chain, &timeline, sizeof(timeline));
+        fill_chain(chain, &sync, sizeof(sync));
+        fill_chain(chain, &render, sizeof(render));
+        fill_chain(chain, &maintenance, sizeof(maintenance));
+    } else {
+        struct property14 p;
+        output(&p, sizeof(p));
+        fill_chain(chain, &p.v12, sizeof(p.v12));
+        fill_chain(chain, &p.v13, sizeof(p.v13));
+        VkPhysicalDeviceVulkan14Properties *dst = (void *)find_next(chain, p.v14.sType);
+        if (dst) {
+            // Host image copy is unavailable. Preserve application-owned arrays.
+            p.v14.pCopySrcLayouts = dst->pCopySrcLayouts;
+            p.v14.pCopyDstLayouts = dst->pCopyDstLayouts;
+            fill_chain(chain, &p.v14, sizeof(p.v14));
+        }
+    }
+}
 static void fill_provoking(struct query_request q, void *chain, VkStructureType type) {
     if (!find_next(chain, type)) return;
     q.type = QUERY_EXTENSIONS;
@@ -140,6 +175,7 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
         fill_chain(props->pNext, &extra.clipping, sizeof(extra.clipping));
     }
     fill_provoking(q, props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
+    if (guest_api() >= VK_API_VERSION_1_2 && props->pNext) read14(q.id, PROPERTIES_14, props->pNext);
     VkBaseOutStructure *p = props->pNext;
     for (int i = 0; p && i < 32; ++i, p = p->pNext) {
         if (p->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES) continue;
@@ -187,6 +223,7 @@ static void wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDe
     fill_chain(features->pNext, &extra.views, sizeof(extra.views));
     fill_chain(features->pNext, &chain.storage, sizeof(chain.storage));
     fill_chain(features->pNext, &chain.pointers, sizeof(chain.pointers));
+    if (guest_api() >= VK_API_VERSION_1_2) read14(q.id, FEATURES_14, features->pNext);
     end_call();
 }
 static void wrap_vkGetPhysicalDeviceMemoryProperties2(VkPhysicalDevice gpu, VkPhysicalDeviceMemoryProperties2 *props) {

@@ -83,6 +83,7 @@ static void enable_shader_features(struct driver_extensions *ext, VkDeviceCreate
     chain->pointers.variablePointers = (bits >> 5) & 1;
     chain->storage.pNext = &chain->pointers;
     ci->pNext = &chain->storage;
+    if (active_api >= VK_API_VERSION_1_2) receive_features14(ci);
 }
 static void query_11(void) {
     struct query_request q;

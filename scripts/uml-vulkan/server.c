@@ -12,6 +12,14 @@ static _Noreturn void fail(void) { _exit(0); }
  * Turnip was requested, including when an entry point is missing. */
 static PFN_vkGetInstanceProcAddr turnip;
 static VkInstance active_instance;
+static uint32_t active_api = VK_API_VERSION_1_1;
+// Android's loader may be newer than the NDK target used to link this binary.
+static PFN_vkVoidFunction modern(const char *name) {
+    PFN_vkVoidFunction fn = (turnip ? turnip : vkGetInstanceProcAddr)(active_instance, name);
+    if (!fn || active_api < VK_API_VERSION_1_2) fail();
+    return fn;
+}
+#define MODERN(name) ((PFN_##name)modern(#name))
 static PFN_vkVoidFunction resolve(const char *name) {
     PFN_vkVoidFunction fn = turnip(active_instance, name);
     if (!fn) fail();
@@ -19,7 +27,7 @@ static PFN_vkVoidFunction resolve(const char *name) {
 }
 #define DRIVER(name) (turnip ? (PFN_##name)resolve(#name) : name)
 static void limit_properties(VkPhysicalDeviceProperties *props) {
-    if (props->apiVersion > VK_API_VERSION_1_1) props->apiVersion = VK_API_VERSION_1_1;
+    if (props->apiVersion > active_api) props->apiVersion = active_api;
     if (turnip) {
         char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
         memcpy(name, props->deviceName, sizeof(name));
@@ -50,10 +58,12 @@ static void *alloc_zero(size_t n) {
     return memset(scratch + pos, 0, n);
 }
 static bool scan_enabled, sync_enabled;
+static VkPhysicalDevice scan_gpu;
 struct object {
     uintptr_t handle;
     unsigned type, family;
     bool scan, sync_fd;
+    VkPhysicalDevice gpu;
     uint64_t allocation, mapped, owner;
     uint8_t *ptr;
 };
@@ -84,6 +94,7 @@ static uintptr_t store(uintptr_t handle, unsigned type) {
             if (table[i].handle == handle && table[i].type == type) return i;
     if (next >= MAX_OBJECTS) fail();
     table[next] = (struct object){ .handle=handle, .type=type,
+        .gpu=type == T_VkDevice ? scan_gpu : NULL,
         .scan=type == T_VkDevice && scan_enabled, .sync_fd=type == T_VkDevice && sync_enabled };
     return next++;
 }
@@ -121,6 +132,8 @@ static void mapping(uint32_t op) {
         if (!r.size || r.size > left) fail();
         void *ptr = NULL;
         VkResult status = r.size > MAX_MAPPING ? VK_ERROR_MEMORY_MAP_FAILED :
+            active_api == VK_API_VERSION_1_4 ? MODERN(vkMapMemory2)(device, &(VkMemoryMapInfo){
+                .sType=VK_STRUCTURE_TYPE_MEMORY_MAP_INFO, .memory=memory, .offset=r.offset, .size=r.size}, &ptr) :
             DRIVER(vkMapMemory)(device, memory, r.offset, r.size, 0, &ptr);
         output(&status, sizeof(status));
         if (status == VK_SUCCESS) {
@@ -136,12 +149,16 @@ static void mapping(uint32_t op) {
     if (op == UPLOAD) input(obj->ptr+r.offset, r.size);
     else if (op == DOWNLOAD) output(obj->ptr+r.offset, r.size);
     else if (op == UNMAP) {
-        DRIVER(vkUnmapMemory)(device, memory);
+        if (active_api == VK_API_VERSION_1_4) {
+            VkMemoryUnmapInfo info = {.sType=VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO, .memory=memory};
+            if (MODERN(vkUnmapMemory2)(device, &info) != VK_SUCCESS) fail();
+        } else DRIVER(vkUnmapMemory)(device, memory);
         obj->ptr = NULL;
         obj->mapped = 0;
     } else fail();
     check_end();
 }
+#include "host14.h"
 #include "query-host.h"
 #ifdef __ANDROID__
 #include "scanout.h"
@@ -150,7 +167,7 @@ static void mapping(uint32_t op) {
 static void scanout(uint32_t op) {
     struct scan_request r;
     input(&r, sizeof(r));
-    if (op != SCAN_ALLOC) fail();
+    if (op != SCAN_ALLOC && op != SCAN_ALLOC_BGRA) fail();
     check_end();
     struct scan_reply reply = {.status = VK_ERROR_FEATURE_NOT_PRESENT};
     output(&reply, sizeof(reply));
@@ -172,6 +189,8 @@ void uml_icd_serve(int fd, uint32_t driver) {
         used = outgoing.len = 0;
         if (op >= SCAN_ALLOC) scanout(op);
         else if (op >= MAP) mapping(op);
+        else if (op == NEGOTIATE_API) negotiate_api();
+        else if (op == PROPERTIES_14 || op == FEATURES_14) query14(op);
         else if (op == IMAGE_FORMAT_2) image_format_2();
         else if (op == QUERY_11) query_11();
         else if (op == DEDICATED_ALLOC) dedicated_allocate();

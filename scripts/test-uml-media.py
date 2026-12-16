@@ -54,7 +54,7 @@ def run(mode, data, inputs, outputs, *, invalid=False, oversized=False):
         try:
             with host:
                 header = struct.unpack('!6I', read_exact(host, 24))
-                assert header == (0x554d5631, 1 if mode == 'encode' else 2, 64, 64, 25,
+                assert header == (0x554d5631, {'encode': 1, 'decode': 2, 'play': 3}[mode], 64, 64, 25,
                                   800000 if mode == 'encode' else 1000000)
                 for b in packet(b'test-avc'):
                     host.sendall(bytes([b]))
@@ -69,7 +69,7 @@ def run(mode, data, inputs, outputs, *, invalid=False, oversized=False):
                         host.sendall(b''.join(map(packet, outputs)) + packet(b''))
                 out, err = proc.communicate(timeout=4)
                 assert (proc.returncode == 0) == (not invalid and not oversized), err
-                assert out == b''.join(outputs)
+                assert out == (b'' if mode == 'play' else b''.join(outputs))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory() as tmp:
     second = bytes.fromhex('0000000109f0 000001060503 000001418011')
     run('decode', first + second, [first, second], [picture, picture])
     run('encode', picture * 2, [picture, picture], [first, second])
+    run('play', first + second, [first, second], [struct.pack('!II', 2, 2)])
+    run('play', first, [first], [], oversized=True)
     run('decode', first, [first], [], oversized=True)
     run('decode', b'not Annex B', [], [], invalid=True)
     run('encode', picture[:-1], [], [], invalid=True)

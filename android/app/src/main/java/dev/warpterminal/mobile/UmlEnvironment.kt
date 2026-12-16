@@ -53,6 +53,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     private val wayMutex = Mutex()
     private var waypipe: Process? = null
     private val mediaSocket = File(runtimeDir, "media.sock")
+    internal val videoPlayer = UmlVideoPlayer()
     private var mediaBridge: UmlMediaBridge? = null
     private val gpuSocket = File(runtimeDir, "gpu.sock")
     private val gpuMutex = Mutex()
@@ -167,7 +168,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         check(!active)
         prepareRunner()
         val markers = UmlAction.entries.map { "req-${it.request}" } +
-            listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11",
+            listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12",
                 "draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
@@ -314,7 +315,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                 check(guest === session && session.isAlive && renderer === process) { "UML 已关闭" }
                 if (mediaBridge == null) {
                     // Codec failure must not disable the graphics renderer.
-                    mediaBridge = runCatching { UmlMediaBridge(mediaSocket) }.getOrNull()
+                    mediaBridge = runCatching { UmlMediaBridge(mediaSocket, videoPlayer) }.getOrNull()
                 }
                 File(control, "virgl-ready").createNewFile()
             }
@@ -361,7 +362,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     fun booted() = guest?.isAlive == true
-    fun hasCurrentGpuTools() = File(control, "wayland-gpu-v11").isFile
+    fun hasCurrentGpuTools() = File(control, "wayland-gpu-v12").isFile
     fun hasWaylandGpu() = File(control, "wayland-gpu-v7").isFile
 
     suspend fun offerWaylandGpu() {

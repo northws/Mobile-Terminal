@@ -74,3 +74,49 @@ static void receive_packet(void) {
     incoming.pos = 0;
     transfer(incoming.data, incoming.len, false);
 }
+
+/* Explicit 1.4 profile. No host addresses or exportable memory handles. */
+struct feature14 {
+    VkPhysicalDeviceVulkan12Features v12;
+    VkPhysicalDeviceVulkan13Features v13;
+    VkPhysicalDeviceVulkan14Features v14;
+};
+struct property14 {
+    VkPhysicalDeviceVulkan12Properties v12;
+    VkPhysicalDeviceVulkan13Properties v13;
+    VkPhysicalDeviceVulkan14Properties v14;
+};
+static inline struct feature14 empty_features14(void) {
+    return (struct feature14){
+        .v12.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .v13.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+        .v14.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+}
+/* Do not advertise address, external-memory or host-image-copy features. */
+static inline struct feature14 filter_features14(const struct feature14 *f) {
+    struct feature14 out = empty_features14();
+#define KEEP(field) out.field = !!f->field
+    KEEP(v12.timelineSemaphore);
+    KEEP(v12.drawIndirectCount);
+    KEEP(v12.hostQueryReset);
+    KEEP(v12.shaderFloat16);
+    KEEP(v12.shaderInt8);
+    KEEP(v12.storageBuffer8BitAccess);
+    KEEP(v12.uniformAndStorageBuffer8BitAccess);
+    KEEP(v12.storagePushConstant8);
+    KEEP(v12.scalarBlockLayout);
+    KEEP(v12.uniformBufferStandardLayout);
+    KEEP(v13.synchronization2);
+    KEEP(v13.dynamicRendering);
+    KEEP(v13.shaderDemoteToHelperInvocation);
+    KEEP(v13.shaderTerminateInvocation);
+    KEEP(v13.shaderIntegerDotProduct);
+    KEEP(v14.maintenance5);
+    KEEP(v14.maintenance6);
+    KEEP(v14.pushDescriptor);
+    KEEP(v14.dynamicRenderingLocalRead);
+    KEEP(v14.shaderExpectAssume);
+    KEEP(v14.shaderFloatControls2);
+#undef KEEP
+    return out;
+}

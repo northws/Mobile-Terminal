@@ -1,0 +1,19 @@
+--- a/ui/ozone/platform/wayland/gpu/wayland_gl_egl_utility.cc
++++ b/ui/ozone/platform/wayland/gpu/wayland_gl_egl_utility.cc
+@@ -7 +7,3 @@
+-#include <algorithm>
++#include <algorithm>
++#include <cstdlib>
++#include <string_view>
+@@ -62,3 +64,10 @@
+   display_attributes->push_back(EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE);
+-  display_attributes->push_back(EGL_PLATFORM_GBM_KHR);
++  // With in-process GPU, Ozone supplies wl_display and wl_egl_window.
++  // ANGLE's Vulkan GBM backend cannot create a Wayland window surface.
++  constexpr EGLenum kAngleVulkan = 0x3450;  // EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE
++  constexpr EGLAttrib kWayland = 0x31D8;    // EGL_PLATFORM_WAYLAND_EXT
++  const char* opt_in = std::getenv("UML_ANGLE_VK_WAYLAND");
++  const bool use_wayland = platform_type == kAngleVulkan && opt_in &&
++                           std::string_view(opt_in) == "1";
++  display_attributes->push_back(use_wayland ? kWayland : EGL_PLATFORM_GBM_KHR);
+ #endif  // defined(WAYLAND_GBM)

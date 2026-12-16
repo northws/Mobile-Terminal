@@ -159,6 +159,7 @@ pub struct Frame {
 }
 struct Request {
     header: [u32; 4],
+    texture_height: u32,
     token: Option<[u32; 4]>,
     buffer: Buffer,
     fence: Option<OwnedFd>,
@@ -246,7 +247,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
             || w > 4096
             || h > 4096
             || w * h > 8388608
-            || !matches!(depth, 24 | 32 | 0x574c0000..=0x574c0001 | 0x574c0004..=0x574c0007)
+            || !matches!(depth, 24 | 32 | 0x574c0000..=0x574c0001 | 0x574c0004..=0x574c0007 | 0x574c000c | 0x574c000e)
         {
             return Ok(());
         }
@@ -275,13 +276,21 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         let buffer = Buffer(raw);
         let mut desc = unsafe { std::mem::zeroed() };
         unsafe { ndk_sys::AHardwareBuffer_describe(raw, &mut desc) };
-        if (desc.width, desc.height, desc.layers, desc.format) != (w, h, 1, 1) {
+        // Only a synchronized, opaque Turnip scanout can carry padded rows.
+        // Smithay samples the wl_buffer's visible source in the full texture.
+        let texture_height = if matches!(depth, 0x574c000c | 0x574c000e) {
+            (h + 15) & !15
+        } else {
+            h
+        };
+        if (desc.width, desc.height, desc.layers, desc.format) != (w, texture_height, 1, 1) {
             return Ok(());
         }
         let (release, done) = mpsc::sync_channel(1);
         if send
             .send(Request {
                 header: words,
+                texture_height,
                 token,
                 buffer,
                 retired,
@@ -340,17 +349,19 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<Ow
                 log::info!("UML-WL texture reuse count={}", n);
             }
             tex
-        } else if let Ok(tex) =
-            render
-                .importer
-                .import_ahb(renderer, **display, req.buffer.0, size.0, size.1)
-        {
+        } else if let Ok(tex) = render.importer.import_ahb(
+            renderer,
+            **display,
+            req.buffer.0,
+            size.0,
+            req.texture_height as i32,
+        ) {
             tex
         } else {
             return false;
         };
         if let Some(id) = id {
-            let bytes = w as usize * h as usize * 4;
+            let bytes = w as usize * req.texture_height as usize * 4;
             while pool.len() >= 8 || pool.iter().map(|e| e.3).sum::<usize>() + bytes > 64 << 20 {
                 pool.pop_front();
             }

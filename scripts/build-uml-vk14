@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Called from the private build-uml-gpu directory. No npm install hooks.
+source "$(dirname "$0")/common"
+work=$PWD
+dep() {
+    local file="$cache/virgl/$1"
+    if [[ ! -f $file ]]; then
+        curl -fsSL --retry 3 "$2" -o "$file.part"
+        echo "$3  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+    echo "$3  $file" | sha256sum -c -
+    ln -s "$file" "$1"
+}
+loader=Vulkan-Loader-$UML_VK_LOADER_VERSION
+dep "$loader.tar.gz" "https://codeload.github.com/KhronosGroup/Vulkan-Loader/tar.gz/refs/tags/v$UML_VK_LOADER_VERSION" "$UML_VK_LOADER_SHA256"
+dep "webgpu-$UML_DAWN_VERSION.tgz" "https://registry.npmjs.org/webgpu/-/webgpu-$UML_DAWN_VERSION.tgz" "$UML_DAWN_SHA256"
+dep "node-$UML_NODE_VERSION.tgz" "https://registry.npmjs.org/node-linux-arm64/-/node-linux-arm64-$UML_NODE_VERSION.tgz" "$UML_NODE_SHA256"
+tar xf "$loader.tar.gz"
+tar xf "webgpu-$UML_DAWN_VERSION.tgz" package/dist/linux-arm64/dawn.node package/LICENSE.md
+tar xf "node-$UML_NODE_VERSION.tgz" package/bin/node package/LICENSE
+cat >vkh.cmake <<EOT
+if(NOT TARGET Vulkan::Headers)
+  add_library(Vulkan::Headers INTERFACE IMPORTED GLOBAL)
+  set_target_properties(Vulkan::Headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "$work/mesa-$UML_TURNIP_VERSION/include")
+endif()
+EOT
+cmake -G Ninja -S "$loader" -B load -DCMAKE_PROJECT_INCLUDE="$work/vkh.cmake" \
+    -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS="-include $work/bookworm.h" -DBUILD_WSI_XCB_SUPPORT=OFF -DBUILD_WSI_XLIB_SUPPORT=OFF \
+    -DBUILD_WSI_XLIB_XRANDR_SUPPORT=OFF -DBUILD_WSI_WAYLAND_SUPPORT=ON -DBUILD_TESTS=OFF \
+    -DUPDATE_DEPS=OFF -DLOADER_ENABLE_WERROR=OFF
+cmake --build load --parallel "${WARP_JOBS:-8}" --target vulkan
+install -m644 load/loader/libvulkan.so.1 guest/libvulkan.so.1
+install -m644 "$loader/LICENSE.txt" guest/Loader-LICENSE
+install -m755 package/bin/node guest/node
+install -m644 package/LICENSE guest/Node-LICENSE
+install -m644 package/LICENSE.md guest/Dawn-LICENSE
+install -m644 package/dist/linux-arm64/dawn.node guest/dawn.node

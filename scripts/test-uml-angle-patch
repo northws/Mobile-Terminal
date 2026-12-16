@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Validate the Ozone platform selection against an unmodified Chromium source file.
+# Use a minimal declaration of the class so this test needs no Chromium build tree.
+source "$(dirname "$0")/common"
+path=ui/ozone/platform/wayland/gpu/wayland_gl_egl_utility
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+source_file=${1:-}
+if [[ -z $source_file ]]; then
+    source_file="$work/source.cc"
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/chromium/chromium/9f3bdf990179fe1c34dbeb23fef51d8b854c6410/$path.cc" -o "$source_file"
+fi
+echo "099bc529d1d4538869e8955b34755772eec307745ed4ebe3a2474ef9377a62e6  $source_file" | sha256sum -c -
+install -D -m644 "$source_file" "$work/$path.cc"
+cd "$work"
+patch --fuzz=0 -p1 <"$root/upstream/chromium-uml-angle-wayland.patch"
+cat >"$path.h" <<'CPP'
+#include <cstdint>
+#include <vector>
+using EGLAttrib = intptr_t;
+using EGLenum = unsigned;
+using EGLint = int;
+namespace ui {
+class WaylandGLEGLUtility {
+ public:
+  WaylandGLEGLUtility();
+  ~WaylandGLEGLUtility();
+  void GetAdditionalEGLAttributes(EGLenum, std::vector<EGLAttrib>*);
+  void ChooseEGLAlphaAndBufferSize(EGLint*, EGLint*);
+  bool HasVisualManager();
+};
+}
+CPP
+cat >check.cc <<CPP
+#include "$path.cc"
+#include <cassert>
+int main() {
+    ui::WaylandGLEGLUtility util;
+    auto platform = [&](EGLenum type, EGLAttrib device = 0) {
+        std::vector<EGLAttrib> attrs = {0x3203, type, 0x3209, device};
+        util.GetAdditionalEGLAttributes(type, &attrs);
+        assert(attrs.at(4) == EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE);
+        return attrs.at(5);
+    };
+    unsetenv("UML_ANGLE_VK_WAYLAND");
+    assert(platform(0x3450) == EGL_PLATFORM_GBM_KHR);
+    setenv("UML_ANGLE_VK_WAYLAND", "1", 1);
+    assert(platform(0x3450) == 0x31D8);
+    assert(platform(0x320E) == EGL_PLATFORM_GBM_KHR);
+    assert(platform(0x3450, 0x3487) == EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE);
+}
+CPP
+c++ -std=c++23 -I. -DWAYLAND_GBM -Wall -Werror check.cc -o check
+./check
+echo 'Ozone attribute selection passed (Vulkan, GLES, SwiftShader).'

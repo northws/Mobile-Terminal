@@ -3,22 +3,22 @@
 # Requires the verified source and package cache populated by build-uml-gpu.
 source "$(dirname "$0")/common"
 compiler="${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}/shader-tools/linux-x86_64/glslc"
-mesa="$cache/virgl/mesa_$UML_MESA_VERSION.orig.tar.gz"
+mesa="$cache/virgl/mesa-$UML_TURNIP_VERSION.tar.xz"
 read -r sha path < <(grep '/libvulkan1_' "$root/upstream/uml-gpu-debs.sha256")
 loader="$cache/virgl/${path##*/}"
 echo "$sha  $loader" | sha256sum -c -
-echo "$UML_MESA_SHA256  $mesa" | sha256sum -c -
+echo "$UML_TURNIP_SHA256  $mesa" | sha256sum -c -
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-tar xf "$mesa" "mesa-$UML_MESA_VERSION/include"
+tar xf "$mesa" "mesa-$UML_TURNIP_VERSION/include"
 dpkg-deb -x "$loader" loader
 src="$root/scripts/uml-vulkan"
 for stage in vert frag; do
     "$compiler" --target-env=vulkan1.0 -O -mfmt=c "$src/triangle.$stage" -o "$stage.inc"
 done
 mkdir -p "$artifacts"
-cc=(aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I. -I"mesa-$UML_MESA_VERSION/include"
+cc=(aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I. -I"mesa-$UML_TURNIP_VERSION/include"
     -include "$root/scripts/uml-bookworm.h" -Lloader/usr/lib/aarch64-linux-gnu)
 case ${1:-} in
     '')

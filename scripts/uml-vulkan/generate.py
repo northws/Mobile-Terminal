@@ -17,6 +17,39 @@ api += ['vkBindBufferMemory2', 'vkBindImageMemory2', 'vkTrimCommandPool', 'vkGet
 # Append only: existing guest disks use the original numeric opcodes.
 api += ['vkCmdSetDeviceMask', 'vkCmdDispatchBase', 'vkGetDeviceGroupPeerMemoryFeatures',
         'vkCreateSamplerYcbcrConversion', 'vkDestroySamplerYcbcrConversion']
+# Keep the 1.0/1.1 opcode list and type definitions stable for existing
+# images. Only use the newer pinned registry for the additional commands.
+registry = ET.parse(sys.argv[3])
+for parent in registry.iter():
+    for item in list(parent):
+        if 'vulkan' not in item.get('api', 'vulkan').split(','):
+            parent.remove(item)
+for node in registry.findall('types/type'):
+    types.setdefault(node.findtext('name', node.get('name')), node)
+# Freeze opcode order independently of XML section order. Only commands
+# whose parameter graphs are supported by this serializer are included.
+modern = ['vk' + n for n in """
+ResetQueryPool GetSemaphoreCounterValue WaitSemaphores
+SignalSemaphore CmdDrawIndirectCount CmdDrawIndexedIndirectCount
+CreateRenderPass2 CmdBeginRenderPass2 CmdNextSubpass2
+CmdEndRenderPass2 CmdPipelineBarrier2 CmdWriteTimestamp2
+QueueSubmit2 CmdCopyBuffer2 CmdCopyImage2
+CmdCopyBufferToImage2 CmdCopyImageToBuffer2 CmdSetEvent2
+CmdResetEvent2 CmdWaitEvents2 CmdBlitImage2
+CmdResolveImage2 CmdBeginRendering CmdEndRendering
+CmdSetCullMode CmdSetFrontFace CmdSetPrimitiveTopology
+CmdSetViewportWithCount CmdSetScissorWithCount CmdBindVertexBuffers2
+CmdSetDepthTestEnable CmdSetDepthWriteEnable CmdSetDepthCompareOp
+CmdSetDepthBoundsTestEnable CmdSetStencilTestEnable CmdSetStencilOp
+CmdSetRasterizerDiscardEnable CmdSetDepthBiasEnable CmdSetPrimitiveRestartEnable
+CmdPushDescriptorSet CmdBindDescriptorSets2 CmdPushConstants2
+CmdPushDescriptorSet2 CmdSetLineStipple CmdBindIndexBuffer2
+GetRenderingAreaGranularity CmdSetRenderingAttachmentLocations CmdSetRenderingInputAttachmentIndices
+""".split()]
+for node in registry.findall('commands/command'):
+    if node.findtext('proto/name') in modern:
+        commands[node.findtext('proto/name')] = node
+api.extend(modern)
 handles = sorted(t for t, n in types.items() if n.get('category') == 'handle')
 custom = {'vkGetInstanceProcAddr', 'vkGetDeviceProcAddr', 'vkMapMemory', 'vkUnmapMemory',
           'vkEnumerateInstanceExtensionProperties', 'vkEnumerateDeviceExtensionProperties',
@@ -63,6 +96,20 @@ def active(n):
     return {'pImageInfo': 'v->descriptorType <= 3 || v->descriptorType == 10',
             'pBufferInfo': 'v->descriptorType >= 6 && v->descriptorType <= 9',
             'pTexelBufferView': 'v->descriptorType == 4 || v->descriptorType == 5'}.get(n)
+
+
+def validate_features():
+    # Compare only declared VkBool32 fields, never padding or application pointers.
+    checks = []
+    for version in (12, 13, 14):
+        t = types[f'VkPhysicalDeviceVulkan{version}Features']
+        for p in t.findall('member'):
+            if typename(p) == 'VkBool32':
+                field = f'v{version}.{name(p)}'
+                checks.append(f'    if (requested.{field} && !supported.{field}) return false;')
+    return '\n'.join(['static bool valid_features14(struct feature14 requested) {',
+                      '    struct feature14 supported = filter_features14(&requested);',
+                      *checks, '    return true;', '}\n'])
 
 
 class Generator:
@@ -132,7 +179,7 @@ class Generator:
             if not self.host and typename(p) == 'VkImageLayout':
                 body.append(f'if (v->{name(p)} == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) v->{name(p)} = VK_IMAGE_LAYOUT_GENERAL;')
             if t == 'VkApplicationInfo' and name(p) == 'apiVersion':
-                body.append('v->apiVersion = VK_API_VERSION_1_1;')
+                body.append('v->apiVersion = active_api;' if self.host else 'v->apiVersion = guest_api();')
             if t == 'VkShaderModuleCreateInfo' and name(p) == 'codeSize':
                 body.append('if (!v->codeSize || (v->codeSize & 3)) fail();')
             if '[' in declaration(p):
@@ -202,11 +249,23 @@ class Generator:
             if not self.host and n == 'pCreateInfos' and cmd == 'vkCreateGraphicsPipelines':
                 pre.append('const VkGraphicsPipelineCreateInfo *original = pCreateInfos;')
             pre.append(self.field(p))
+        if cmd in ('vkCreateSemaphore', 'vkQueueSubmit', 'vkCreateGraphicsPipelines'):
+            tag, value, count_ = {
+                'vkCreateSemaphore': ('semaphore', 'pCreateInfo', '1'),
+                'vkCreateGraphicsPipelines': ('rendering', 'pCreateInfos', 'createInfoCount'),
+                'vkQueueSubmit': ('timeline', 'pSubmits', 'submitCount'),
+            }[cmd]
+            if self.host:
+                pre.append(f'if (active_api >= VK_API_VERSION_1_2) receive_{tag}({value}, {count_});')
+            else:
+                pre.insert(0, f'const __typeof__(*{value}) *source_info = {value};')
+                pre.append(f'if (guest_api() >= VK_API_VERSION_1_2) send_{tag}(source_info, {count_});')
         if cmd == 'vkCreateDevice':
             if self.host:
                 pre += ['struct shader_features chain = shader_chain();', 'struct features_11 extra = {0};', 'struct driver_extensions ext = {0};', 'enable_shader_features(&ext, pCreateInfo, &chain, &extra);']
             else:
-                pre.append('if (bits) input(&bits, sizeof(bits));')
+                pre.append('if (bits || guest_api() >= VK_API_VERSION_1_2) input(&bits, sizeof(bits));')
+                pre.append('if (guest_api() >= VK_API_VERSION_1_2) input(&requested, sizeof(requested));')
         if cmd == 'vkCreateRenderPass':
             if self.host:
                 pre += ['VkRenderPassMultiviewCreateInfo views = {0};', 'receive_multiview(pCreateInfo, &views);']
@@ -219,6 +278,7 @@ class Generator:
                 pre.append('send_formats(chain);')
         if cmd == 'vkCreateGraphicsPipelines':
             pre.append('receive_raster(pCreateInfos, createInfoCount);' if self.host else 'send_raster(original, createInfoCount);')
+
         if cmd in ('vkCreateSampler', 'vkCreateImageView'):
             if self.host:
                 pre += ['VkSamplerYcbcrConversionInfo conv = {.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO};',
@@ -232,15 +292,17 @@ class Generator:
         if self.host:
             body = [f'case {op}: {{', *pre, 'check_end();']
             if cmd == 'vkCreateInstance':
-                body.append('VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion=VK_API_VERSION_1_1};')
+                body.append('VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion=active_api};')
                 body.append('if (!pCreateInfo->pApplicationInfo) pCreateInfo->pApplicationInfo = &app;')
-                post.append('if (turnip && result == VK_SUCCESS) active_instance = *pInstance;')
+                post.append('if (result == VK_SUCCESS) active_instance = *pInstance;')
             if cmd == 'vkDestroyInstance':
                 post.append('active_instance = VK_NULL_HANDLE;')
             call = f'create_device({args})' if cmd == 'vkCreateDevice' else f'DRIVER({cmd})({args})'
             if cmd == 'vkCreateInstance':
                 # An optional Dawn probe must not tear down ANGLE's live device.
-                call = 'turnip && active_instance ? VK_ERROR_INCOMPATIBLE_DRIVER : ' + call
+                call = '(turnip || active_api >= VK_API_VERSION_1_2) && active_instance ? VK_ERROR_INCOMPATIBLE_DRIVER : ' + call
+            if cmd in modern:
+                call = f'MODERN({cmd})({args})'
             body.append(('VkResult result = ' if result else '') + call + ';')
             if cmd == 'vkGetPhysicalDeviceProperties':
                 body.append('limit_properties(pProperties);')
@@ -254,13 +316,17 @@ class Generator:
             body = [f'static {ret} wrap_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
+                body.insert(1, 'struct feature14 requested = empty_features14();')
+                body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (!valid_features14(requested)) return VK_ERROR_FEATURE_NOT_PRESENT; }')
                 body.insert(1, 'VkDeviceCreateInfo ci = *pCreateInfo; uint32_t bits = device_features(&ci); pCreateInfo = &ci;')
             if cmd == 'vkAllocateMemory':
                 body.insert(1, 'if (pAllocateInfo->pNext) return allocate_chain(device, pAllocateInfo, pMemory);')
-            if cmd in ('vkQueueSubmit','vkQueueBindSparse','vkFlushMappedMemoryRanges'):
+            if cmd in ('vkQueueSubmit','vkQueueSubmit2','vkQueueBindSparse','vkFlushMappedMemoryRanges'):
                 body.append('sync_mappings(true);')
             if cmd == 'vkFreeMemory':
                 body.append('drop_map(memory);')
+            if cmd == 'vkCreateInstance':
+                body.append('if (guest_api() > VK_API_VERSION_1_1 && !negotiate_api()) { end_call(); return VK_ERROR_INCOMPATIBLE_DRIVER; }')
             body.extend([*pre, f'call_host({op});'])
             if result:
                 body.append('VkResult result; output(&result,sizeof(result));')
@@ -269,7 +335,7 @@ class Generator:
                 body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family);')
             if cmd == 'vkGetDeviceQueue':
                 body.append('if (*pQueue) queues[(VK_LOADER_DATA *)*pQueue - handles] = (struct wsi_queue){device,queueFamilyIndex,queueIndex};')
-            if cmd in ('vkWaitForFences','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus','vkInvalidateMappedMemoryRanges'):
+            if cmd in ('vkWaitForFences','vkWaitSemaphores','vkGetSemaphoreCounterValue','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus','vkInvalidateMappedMemoryRanges'):
                 body.append('if (result == VK_SUCCESS) sync_mappings(false);')
             body += ['end_call();', 'return result;' if result else '', '}']
         self.calls.append('\n    '.join(body))
@@ -287,10 +353,19 @@ for host in (True, False):
     if host:
         calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
+        calls = validate_features() + calls
         calls += '\n#include "queries.h"\n#include "wsi.h"\n#include "device11.h"\n'
         calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
         for cmd in api:
-            calls += f'    ENTRY({cmd});\n'
+            if cmd not in modern:
+                calls += f'    ENTRY({cmd});\n'
+        calls += '    if (guest_api() >= VK_API_VERSION_1_2) {\n'
+        for cmd in modern:
+            calls += f'        ENTRY({cmd});\n'
+        for alias in registry.findall('commands/command[@alias]'):
+            if alias.get('alias') in modern:
+                calls += f'        if (!strcmp(name, "{alias.get("name")}")) return (PFN_vkVoidFunction)wrap_{alias.get("alias")};\n'
+        calls += '        ENTRY(vkMapMemory2); ENTRY(vkUnmapMemory2);\n    }\n'
         calls += '    PFN_vkVoidFunction extra = lookup_device11(name); if (extra) return extra;\n'
         for cmd in ('CreateWaylandSurface', 'DestroySurface', 'GetPhysicalDeviceWaylandPresentationSupport',
                     'GetPhysicalDeviceSurfaceSupport', 'GetPhysicalDeviceSurfaceCapabilities',

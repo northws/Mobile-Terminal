@@ -9,8 +9,8 @@
 #define SCAN_SLOTS 16
 struct scan_slot {
     VkDevice device;
-    VkImage image;
-    VkDeviceMemory memory;
+    VkImage image, bgra;
+    VkDeviceMemory memory, bgra_memory;
     AHardwareBuffer *buffer;
     VkCommandPool pool;
     VkCommandBuffer acquire, release;
@@ -65,6 +65,7 @@ static VkResult create_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
         r = DRIVER(vkCreateDevice)(gpu, info, allocator, out);
     }
     // The normal dispatch path records these bits on the new device ID.
+    scan_gpu = gpu;
     scan_enabled = !r && n;
     sync_enabled = scan_enabled && sync;
     return r;
@@ -77,6 +78,8 @@ static void free_scan(struct scan_slot *s) {
     if (s->ready) DRIVER(vkDestroySemaphore)(d, s->ready, NULL);
     if (s->submitted) DRIVER(vkDestroyFence)(d, s->submitted, NULL);
     if (s->pool) DRIVER(vkDestroyCommandPool)(d, s->pool, NULL);
+    if (s->bgra) DRIVER(vkDestroyImage)(d, s->bgra, NULL);
+    if (s->bgra_memory) DRIVER(vkFreeMemory)(d, s->bgra_memory, NULL);
     if (s->image) DRIVER(vkDestroyImage)(d, s->image, NULL);
     if (s->memory) DRIVER(vkFreeMemory)(d, s->memory, NULL);
     if (s->buffer) AHardwareBuffer_release(s->buffer);
@@ -92,7 +95,12 @@ static VkResult bind_scan(struct scan_slot *s, uint32_t usage) {
     AHardwareBuffer_Desc desc = {.width = s->w, .height = s->h, .layers = 1,
         .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
         .usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE};
-    if (turnip) desc.usage |= AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
+    if (turnip) {
+        // Linear gralloc can allocate only the visible rows. KGSL requires
+        // the final slice's padded storage even with an explicit row pitch.
+        desc.height = (s->h + 15u) & ~15u;
+        desc.usage |= AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
+    }
     if (AHardwareBuffer_allocate(&desc, &s->buffer)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     AHardwareBuffer_describe(s->buffer, &desc);
     // Gralloc and Turnip can use different alignment for the same width.
@@ -155,6 +163,55 @@ static VkResult bind_scan(struct scan_slot *s, uint32_t usage) {
     return r ? r : DRIVER(vkBindImageMemory)(d, s->image, s->memory, 0);
 }
 
+/* ANGLE Wayland uses BGRA. Keep the application image in that format and
+ * blit into the imported RGBA AHB in the existing release submission. */
+static VkResult bind_bgra(struct scan_slot *s, VkPhysicalDevice gpu, uint32_t usage) {
+    VkFormatProperties src, dst;
+    DRIVER(vkGetPhysicalDeviceFormatProperties)(gpu, VK_FORMAT_B8G8R8A8_UNORM, &src);
+    DRIVER(vkGetPhysicalDeviceFormatProperties)(gpu, VK_FORMAT_R8G8B8A8_UNORM, &dst);
+    if (!(src.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+        !((turnip ? dst.linearTilingFeatures : dst.optimalTilingFeatures) & VK_FORMAT_FEATURE_BLIT_DST_BIT))
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    VkImageCreateInfo image = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_UNORM, .extent = {s->w, s->h, 1},
+        .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+    VkResult r = DRIVER(vkCreateImage)(s->device, &image, NULL, &s->bgra);
+    if (r) return r;
+    VkMemoryRequirements req;
+    DRIVER(vkGetImageMemoryRequirements)(s->device, s->bgra, &req);
+    VkPhysicalDeviceMemoryProperties memory;
+    DRIVER(vkGetPhysicalDeviceMemoryProperties)(gpu, &memory);
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+        if (!(req.memoryTypeBits & (1u << i)) || !(memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) continue;
+        VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .memoryTypeIndex = i,
+            .allocationSize = req.size};
+        r = DRIVER(vkAllocateMemory)(s->device, &alloc, NULL, &s->bgra_memory);
+        return r ? r : DRIVER(vkBindImageMemory)(s->device, s->bgra, s->bgra_memory, 0);
+    }
+    return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+static VkImage app_image(struct scan_slot *s) { return s->bgra ? s->bgra : s->image; }
+static void blit_bgra(struct scan_slot *s, VkCommandBuffer cmd) {
+    VkImageMemoryBarrier barriers[2] = {{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, .image = s->bgra,
+        .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT}};
+    barriers[1] = barriers[0];
+    barriers[1].image = s->image;
+    barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barriers[1].srcAccessMask = 0;
+    barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    DRIVER(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, NULL, 0, NULL, 2, barriers);
+    VkImageBlit region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets[1] = {(int32_t)s->w, (int32_t)s->h, 1}};
+    region.dstSubresource = region.srcSubresource;
+    region.dstOffsets[1] = region.srcOffsets[1];
+    DRIVER(vkCmdBlitImage)(cmd, s->bgra, VK_IMAGE_LAYOUT_GENERAL, s->image, VK_IMAGE_LAYOUT_GENERAL,
+                           1, &region, VK_FILTER_NEAREST);
+}
 static VkResult ownership(struct scan_slot *s, bool acquire) {
     VkCommandBuffer *cmd = acquire ? &s->acquire : &s->release;
     VkCommandBufferAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -163,6 +220,7 @@ static VkResult ownership(struct scan_slot *s, bool acquire) {
     if (r) return r;
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     if ((r = DRIVER(vkBeginCommandBuffer)(*cmd, &begin))) return r;
+    if (!acquire && s->bgra) blit_bgra(s, *cmd);
     VkImageMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .image = s->image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
         .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -174,8 +232,9 @@ static VkResult ownership(struct scan_slot *s, bool acquire) {
                                 0, 0, NULL, 0, NULL, 1, &barrier);
     return DRIVER(vkEndCommandBuffer)(*cmd);
 }
-static VkResult init_scan(struct scan_slot *s, uint32_t usage, bool sync_fd) {
-    VkResult r = bind_scan(s, usage);
+static VkResult init_scan(struct scan_slot *s, uint32_t usage, bool sync_fd, VkPhysicalDevice bgra_gpu) {
+    VkResult r = bind_scan(s, bgra_gpu ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : usage);
+    if (!r && bgra_gpu) r = bind_bgra(s, bgra_gpu, usage);
     if (r) return r;
     VkCommandPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = s->family};
     if ((r = DRIVER(vkCreateCommandPool)(s->device, &pool, NULL, &s->pool)) ||
@@ -238,12 +297,15 @@ static VkResult present_scan(struct scan_slot *s, VkQueue queue, uint32_t n, VkS
     if (getrandom(key, 16, 0) != 16) fail();
     key[0] |= 1;
     uint32_t header[] = {key[0], s->w, s->h, 0x574c0000u, key[1], key[2], key[3]};
+    // The Wayland source rectangle stays at the visible height. Only the
+    // Android importer needs the physical texture height to normalize UVs.
+    if (turnip && (s->h & 15u)) header[3] |= 8u;
     bool sent = uml_send_buffer(s->buffer, header, sizeof(header), &s->retired, fd);
     if (fd >= 0) close(fd);
     ++s->frames;
     if (!sent || s->frames == 1 || s->frames % 30 == 0)
-        fprintf(stderr, "UML-DISPLAY vk %s %ux%u slot=%u syncfd=%d sent=%d\n",
-                turnip ? "dma" : "AHB", s->w, s->h, s->frames, fd >= 0, sent);
+        fprintf(stderr, "UML-DISPLAY vk %s %ux%u slot=%u syncfd=%d sent=%d bgra=%d\n",
+                turnip ? "dma" : "AHB", s->w, s->h, s->frames, fd >= 0, sent, !!s->bgra);
     return sent ? VK_SUCCESS : VK_ERROR_SURFACE_LOST_KHR;
 }
 static void scanout(uint32_t op) {
@@ -256,17 +318,22 @@ static void scanout(uint32_t op) {
     struct object *device = lookup(r.device, T_VkDevice);
     VkDevice d = (VkDevice)device->handle;
     struct scan_reply reply = {.status = VK_ERROR_FEATURE_NOT_PRESENT};
-    if (op == SCAN_ALLOC) {
-        if (!r.width || r.width > 2048 || !r.height || r.height > 2047 || r.family >= 32 ||
+    if (op == SCAN_ALLOC || op == SCAN_ALLOC_BGRA) {
+        if (!r.width || r.width > 4096 || !r.height || r.height > 4096 || r.family >= 32 ||
             (r.usage & ~(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) fail();
+        if (r.width * r.height > 8388608u) {
+            reply.status = VK_ERROR_FORMAT_NOT_SUPPORTED;
+            output(&reply, sizeof(reply));
+            return;
+        }
         for (unsigned i = 0; i < SCAN_SLOTS && device->scan; ++i) {
             struct scan_slot *s = slots + i;
             if (s->device) continue;
             *s = (struct scan_slot){.device = d, .family = r.family, .w = r.width, .h = r.height, .retired = -1};
-            reply.status = init_scan(s, r.usage, device->sync_fd);
+            reply.status = init_scan(s, r.usage, device->sync_fd, op == SCAN_ALLOC_BGRA ? device->gpu : NULL);
             if (reply.status) free_scan(s);
-            else reply.image = store((uintptr_t)s->image, T_VkImage);
+            else reply.image = store((uintptr_t)app_image(s), T_VkImage);
             break;
         }
         if (reply.status) fprintf(stderr, "UML-DISPLAY vk %s shm fallback=%d\n", turnip ? "dma" : "AHB", reply.status);
@@ -274,7 +341,7 @@ static void scanout(uint32_t op) {
         VkImage image = (VkImage)lookup(r.image, T_VkImage)->handle;
         struct scan_slot *s = NULL;
         for (unsigned i = 0; i < SCAN_SLOTS; ++i)
-            if (slots[i].device == d && slots[i].image == image) s = slots + i;
+            if (slots[i].device == d && app_image(slots+i) == image) s = slots + i;
         if (!s) fail();
         if (op == SCAN_FREE) {
             free_scan(s);

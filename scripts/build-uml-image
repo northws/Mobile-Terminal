@@ -84,7 +84,7 @@ chroot "$guest" /bin/bash "${gpu_stage#"$guest"}/install.sh"
 rm -rf -- "$gpu_stage"
 chroot "$guest" dpkg --audit >"$out/dpkg-audit.txt"
 [[ ! -s "$out/dpkg-audit.txt" ]] || { cat "$out/dpkg-audit.txt"; exit 1; }
-for program in /usr/bin/{glxinfo,glxgears,es2_info,es2gears_x11,socat} /usr/local/bin/{uml-media,uml-waypipe,uml-egl-window,uml-vk-window,uml-gpu-probe,uml-vk-check,uml-vk-dispatch} /usr/bin/vulkaninfo \
+for program in /usr/bin/{glxinfo,glxgears,es2_info,es2gears_x11,socat} /usr/local/lib/uml-webgpu/{node,dawn.node} /usr/local/lib/uml-vk14/libvulkan.so.1 /usr/local/bin/{uml-media,uml-waypipe,uml-egl-window,uml-vk-window,uml-gpu-probe,uml-vk-check,uml-vk-dispatch} /usr/bin/vulkaninfo \
                /usr/local/lib/uml-gpu/{libvulkan_uml.so,libGL.so.1,libEGL.so.1,libGLESv2.so.2,swrast_dri.so} \
                /usr/local/lib/uml-gpu/bin/{glxgears,es2gears_x11}; do
     chroot "$guest" /lib/ld-linux-aarch64.so.1 --library-path /usr/local/lib/uml-gpu --list "$program" >/dev/null
@@ -93,7 +93,7 @@ install -m 755 "$root/scripts/uml-guest-init.sh" "$guest/umarm-init"
 install -m 755 "$root/scripts/uml-docker-start.sh" "$guest/usr/local/sbin/mobile-terminal-docker"
 install -m 755 "$root/scripts/uml-verify.sh" "$guest/usr/local/bin/mobile-terminal-verify"
 for bin in /usr/bin/{bash,docker,xeyes,mousepad,chromium,setsid,dbus-run-session} /usr/sbin/{dockerd,ip,runuser} \
-           /opt/electron/electron /usr/local/bin/uml-wayland /usr/local/bin/uml-docker-hello /umarm-init /usr/local/sbin/mobile-terminal-docker; do
+           /opt/electron/electron /usr/local/bin/uml-webgpu /usr/local/bin/uml-wayland /usr/local/bin/uml-docker-hello /umarm-init /usr/local/sbin/mobile-terminal-docker; do
     chroot "$guest" test -x "$bin" || { echo "Missing $bin"; exit 1; }
 done
 for program in /usr/bin/{mousepad,xeyes} /usr/lib/chromium/chromium /opt/electron/electron; do

@@ -41,11 +41,22 @@ tar xf "mesa_$UML_MESA_VERSION.orig.tar.gz"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-icd.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-scanout.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-pool.patch"
+source_dir="mesa-$UML_TURNIP_VERSION"
+archive="$cache/virgl/$source_dir.tar.xz"
+if [[ ! -f $archive ]]; then
+    curl -fsSL --retry 3 "https://archive.mesa3d.org/$source_dir.tar.xz" -o "$archive.part"
+    echo "$UML_TURNIP_SHA256  $archive.part" | sha256sum -c -
+    mv "$archive.part" "$archive"
+fi
+echo "$UML_TURNIP_SHA256  $archive" | sha256sum -c -
+tar xf "$archive"
+# Use the same pinned Vulkan registry for the NDK renderer and guest ICD.
+cp -r "$source_dir/include/"{vulkan,vk_video} "$virgl/vtest/"
 icd="$root/scripts/uml-vulkan"
 wire="$virgl/vtest/uml-icd"
 mkdir "$wire"
-cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h} "$wire/"
-python3 "$icd/generate.py" "mesa-$UML_MESA_VERSION/src/vulkan/registry/vk.xml" "$wire"
+cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h,host14.h} "$wire/"
+python3 "$icd/generate.py" "mesa-$UML_MESA_VERSION/src/vulkan/registry/vk.xml" "$wire" "$source_dir/src/vulkan/registry/vk.xml"
 cp "$root/scripts/uml-ahb.c" "$virgl/src/vrend/"
 cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c,uml-send-frame.c} "$virgl/vtest/"
 "$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.0 -O -mfmt=c \
@@ -123,7 +134,7 @@ dpkg-deb -x guest/libvulkan1_*.deb loader
 "$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.0 -O -mfmt=c \
     "$icd/dispatch.comp" -o "$wire/dispatch.inc"
 vkcc=(aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h"
-      -I"mesa-$UML_MESA_VERSION/include" -I"$wire")
+      -I"$source_dir/include" -I"$wire")
 wayland-scanner client-header "$root/scripts/uml-scanout.xml" "$wire/uml-scanout.h"
 wayland-scanner private-code "$root/scripts/uml-scanout.xml" "$wire/uml-scanout.inc"
 "${vkcc[@]}" -Wno-unused-parameter -Wno-clobbered -D_GNU_SOURCE -fPIC -shared "$icd/client.c" -I"$icd" -lwayland-client -pthread -o guest/libvulkan_uml.so
@@ -136,18 +147,24 @@ aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h" -I. 
 "${vkcc[@]}" -I. "$icd/window.c" xdg-shell.c -Lloader/usr/lib/aarch64-linux-gnu \
     -l:libvulkan.so.1 -lwayland-client -o guest/uml-vk-window
 "${vkcc[@]}" "$root/scripts/uml-media.c" -o guest/uml-media
-install -m644 "$icd/uml.json" guest/
+bash "$root/scripts/build-uml-vk14"
+install -m644 "$icd/"{uml.json,uml14.json} guest/
 install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench} guest/
+install -m755 "$root/scripts/uml-webgpu" guest/
+install -m644 "$root/scripts/uml-webgpu.cjs" guest/
 install -m644 "$root/scripts/"{uml-gpu-electron.js,uml-electron-drain.cjs} "$root/graphics/webgl.html" guest/
 cat >guest/install.sh <<'INSTALL'
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
 dpkg -i ./*.deb
-install -d /usr/local/lib/uml-gpu/bin
+install -d /usr/local/lib/uml-gpu/bin /usr/local/lib/uml-webgpu /usr/local/lib/uml-vk14
+install -m755 node /usr/local/lib/uml-webgpu/
+install -m644 dawn.node uml-webgpu.cjs Node-LICENSE Dawn-LICENSE /usr/local/lib/uml-webgpu/
+install -m644 libvulkan.so.1 Loader-LICENSE /usr/local/lib/uml-vk14/
 install -m644 libwayland-client.so.0 Wayland-COPYING libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst mesa-demos-COPYING \
-    uml.json libvulkan_uml.so webgl.html uml-gpu-electron.js uml-electron-drain.cjs /usr/local/lib/uml-gpu/
+    uml.json uml14.json libvulkan_uml.so webgl.html uml-gpu-electron.js uml-electron-drain.cjs /usr/local/lib/uml-gpu/
 install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
-install -m755 uml-media uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
+install -m755 uml-webgpu uml-media uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
 INSTALL
 tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$assets/virgl-guest.tar" -C guest .

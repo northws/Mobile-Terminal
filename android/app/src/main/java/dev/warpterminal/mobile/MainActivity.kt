@@ -144,6 +144,7 @@ abstract class SessionActivity : ComponentActivity() {
                                 CircularProgressIndicator()
                             }
                         } else {
+                            UmlVideoDialog(service.uml.videoPlayer)
                             SessionContent(service, bars, appearance, changeAppearance = { next ->
                                 appearance = next
                                 prefs.edit().putString("palette", next.palette.name).putString("size", next.size.name)

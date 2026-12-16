@@ -44,9 +44,14 @@ static void finish(void *data, struct xdg_toplevel *top) {
 }
 static const struct xdg_toplevel_listener events = {.configure = resize, .close = finish};
 
-enum { WIDTH = 480, HEIGHT = 320 };
+static unsigned WIDTH = 480, HEIGHT = 320;
 static void render(struct wl_display *, struct wl_surface *, int);
 int main(int argc, char **argv) {
+    if (argc == 4) {
+        WIDTH = atoi(argv[2]);
+        HEIGHT = atoi(argv[3]);
+        REQUIRE(WIDTH > 0 && WIDTH <= 4096 && HEIGHT > 0 && HEIGHT <= 4096);
+    }
     struct wl_display *display = wl_display_connect(NULL);
     REQUIRE(display && !getenv("DISPLAY"));
     struct wl_registry *registry = wl_display_get_registry(display);

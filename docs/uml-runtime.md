@@ -84,7 +84,7 @@ Beta10 在客体提供 `uml-docker-hello`，按需启动 Docker 并直接从 Doc
 
 ### 原生 Wayland 的 VirGL 呈现
 
-Beta11 保留早期的兼容标记。更新 PID 1 和两份工具包并重启后，控制目录会出现 `wayland-gpu-v11`。「VirGL 加速」先做离屏 Adreno 检测，再启动 480×320 的 EGL/GLES 窗口。检查上红下蓝、绿色标记横向移动。打开 GPU 入口后，可在控制台运行以下命令。
+Beta12 保留早期的兼容标记。更新 PID 1 和两份工具包并重启后，控制目录会出现 `wayland-gpu-v12`。「VirGL 加速」先做离屏 Adreno 检测，再启动 480×320 的 EGL/GLES 窗口。检查上红下蓝、绿色标记横向移动。打开 GPU 入口后，可在控制台运行以下命令。
 
 ```sh
 uml-wayland uml-gpu uml-egl-window 120
@@ -99,7 +99,7 @@ uml-gpu-bench
 
 ### 旧盘启用原生 Wayland
 
-先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta10 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
+先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta11 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
 在 UML 控制台执行以下命令。它为当前 PID 1 脚本保留硬链接，以新文件原子替换启动路径，下一次开机才使用新脚本。已有备份时会停止。
 
@@ -110,19 +110,19 @@ uml-gpu-bench
     dir=$(mktemp -d /tmp/wayland.XXXXXXXX)
     cd "$dir"
     cp /mnt/mobile-terminal-control/{wayland,virgl}-guest.tar .
-    echo '470affe920d528d4c04b36d6637cd2adb523d2d39f371a10d380870c5a0b99a9  virgl-guest.tar' | sha256sum -c -
-    echo 'dae2542c5ec8c9033ba00a309eed56a4acd0b7928f07952c16f8aa08f8335ba8  wayland-guest.tar' | sha256sum -c -
+    echo '3f55c72ee4aabd49e6381624e2af987d98c5da9d6cfc608e82d3c2d05fa862d8  virgl-guest.tar' | sha256sum -c -
+    echo '866838068b23008f1752aa64c98bc7d448c31cd85a60320fc460a9cf362237a2  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v11
+    test ! -e /umarm-init.before-wayland-v12
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v11
+    ln /umarm-init /umarm-init.before-wayland-v12
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -171,7 +171,24 @@ uml-wayland uml-gpu --chromium-vulkan vulkan
 uml-wayland uml-gpu --chromium-vulkan turnip
 ```
 
-省略驱动名时使用系统驱动，末尾可以追加网址。两个驱动的配置目录分别以 `-vulkan` 和 `-turnip` 结尾。验收时检查默认页面是否显示 `WebGL OK`、`Vulkan 1.1` 和对应的 Adreno 名称，两个 WebGL 版本都应读到 `[0,0,255,255]` 和 `[0,255,0,255]`。这条入口选择 `--use-angle=vulkan`，保留渲染进程沙箱，关闭软件 WebGL 后备。Chromium 156 尝试在该配置下创建硬件合成窗口时会在进入 ICD 的 Wayland surface 创建之前退出，因此启动器禁用 GPU 合成和光栅化。`chrome://gpu` 中独立的 Vulkan 项指浏览器自身的 Vulkan 功能，可能显示 Disabled。用页面渲染器和像素确认 ANGLE 后端。要使用硬件窗口合成，请选择程序坞「Chromium GPU」。
+省略驱动名时使用系统驱动，末尾可以追加网址。两个驱动的配置目录分别以 `-vulkan` 和 `-turnip` 结尾。验收时检查默认页面是否显示 `WebGL OK`、`Vulkan 1.1` 和对应的 Adreno 名称，两个 WebGL 版本都应读到 `[0,0,255,255]` 和 `[0,255,0,255]`。这条兼容入口选择 `--use-angle=vulkan`，保留渲染进程沙箱，关闭软件 WebGL 后备。Chromium 156 尝试在该配置下创建硬件合成窗口时会在进入 ICD 的 Wayland surface 创建之前退出，因此启动器禁用 GPU 合成和光栅化。`chrome://gpu` 中独立的 Vulkan 项指浏览器自身的 Vulkan 功能，可能显示 Disabled。用页面渲染器和像素确认 ANGLE 后端。要使用硬件窗口合成，请选择程序坞「Chromium GPU」。
+
+#### Chromium 156 的 ANGLE Wayland 实验补丁
+
+[Chromium 156.0.8078.149 的 Ozone 实现](https://github.com/chromium/chromium/blob/9f3bdf990179fe1c34dbeb23fef51d8b854c6410/ui/ozone/platform/wayland/gpu/wayland_gl_egl_utility.cc#L49-L68) 在 `WAYLAND_GBM` 下设置 `EGL_PLATFORM_GBM_KHR`。ANGLE 的 [Vulkan 平台选择](https://github.com/google/angle/blob/250a40ec4842c7e9cad8b3693bd34e1814aad112/src/libANGLE/Display.cpp#L740-L760) 区分 GBM 和 Wayland。`upstream/chromium-uml-angle-wayland.patch` 仅在显式设置 `UML_ANGLE_VK_WAYLAND=1` 时为 Vulkan 选择 `EGL_PLATFORM_WAYLAND_EXT`，保留 GLES 和 SwiftShader 的路径。
+
+`bash scripts/test-uml-angle-patch` 下载锁定文件，校验摘要，独立编译并验证属性选择。可传入原始 `wayland_gl_egl_utility.cc` 的路径离线执行。完整浏览器需在上述 Chromium 源码根目录用 `patch --fuzz=0 -p1` 应用该补丁，再构建开启 Wayland 的 ARM64 Chromium。保留 Chromium 的 BSD 许可证。APK 中 Debian 浏览器仍为上游预编译版，单独设置此环境变量对它无效。
+
+以下命令仅用于已重编的浏览器。`--in-process-gpu` 让 Ozone 能够传递实际的 `wl_display` 与 `wl_egl_window`。ANGLE Vulkan 与 Chromium 自身的 Vulkan 合成器是两个不同入口。检查 `chrome://gpu` 的 Compositing、Rasterization、WebGL 和 Android 日志的 `bgra=1`，确认窗口关闭后 GPU 连接正常释放。
+
+```sh
+uml-wayland env UML_ANGLE_VK_WAYLAND=1 uml-gpu --vulkan /opt/chromium-uml/chrome \
+    --ozone-platform=wayland --in-process-gpu --use-gl=angle --use-angle=vulkan \
+    --disable-features=Vulkan,WaylandFractionalScaleV1 --enable-gpu-rasterization \
+    --disable-software-rasterizer --ignore-gpu-blocklist --disable-background-mode \
+    --user-data-dir=/home/desktop/.config/uml-angle-wayland --no-first-run \
+    file:///usr/local/lib/uml-gpu/webgl.html
+```
 
 ### MediaCodec 硬件编解码
 
@@ -181,11 +198,20 @@ uml-wayland uml-gpu --chromium-vulkan turnip
 uml-media --check
 uml-media encode 352 288 24 1000000 < input.i420 > encoded.h264
 uml-media decode 352 288 24 < encoded.h264 > decoded.i420
+uml-media play 352 288 24 < encoded.h264
 ```
 
 宽高必须为偶数，范围 64×64 至 1920×1080，帧率 1 至 60，编码比特率 64,000 至 20,000,000 bit/s。解码要求尺寸一致的逐行 Annex B H.264 裸流，按首个宏块识别普通 I/P 图像和后续切片，不处理 MP4、交错扫描、分辨率切换或时间戳重排。单个访问单元最多 4 MiB。可用分辨率和帧率还取决于设备。当前支持单路执行，先完成编码再执行解码。
 
-umnetx 把客体 `10.0.2.2:4052` 转发到本应用私有 `media.sock`，宿主核对连接端 UID，不对外开放 TCP。`UmlMediaBridge` 只选择系统报告为硬件加速、支持灵活 YUV420 的 AVC 编解码器，按裁剪范围、行距和像素步长转换 Android Image。流末尾发送 EOS 并排空缓冲区，失败或断开时释放编解码器。该实现通过 CPU 传输 I420 与压缩字节，不提供视频零拷贝、实时性能保证或 Chromium 视频解码接管。
+`play` 模式只传压缩流。MediaCodec 直接输出到 Android `SurfaceView`，不获取解码后的 Image。界面等待上限为 5 秒，通过 `releaseOutputBuffer` 的纳秒时间戳控制帧率。结束时返回提交数和渲染回调数，标准输出应为 0 字节。回调可能比提交少，需同时核对画面。点击「停止播放」、关闭窗口或销毁 Surface 将终止当前流，客体命令返回非零。当前只显示视频，不处理音频、Wayland 窗口嵌入或浏览器解码。可在有 FFmpeg 的机器生成测试文件，再用系统文件选择器导入。FFmpeg 负责封装转换或生成码流，无需修改解码库。
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=640x360:rate=24 -t 12 -c:v libx264 -bf 0 -pix_fmt yuv420p -f h264 clip.h264
+# 在 UML 内运行
+uml-media play 640 360 24 < /host/Downloads/clip.h264
+```
+
+umnetx 把客体 `10.0.2.2:4052` 转发到本应用私有 `media.sock`，宿主核对连接端 UID，不对外开放 TCP。`UmlMediaBridge` 只选择系统报告为硬件加速的 AVC 编解码器。`encode` 和 `decode` 还要求灵活 YUV420，按裁剪范围、行距和像素步长转换 Android Image。流末尾发送 EOS 并排空缓冲区，失败或断开时释放编解码器。只有 `encode` 和 `decode` 传输 I420。
 
 ### Chromium 和 Electron 关窗
 
@@ -211,6 +237,22 @@ Beta10 的 `uml-gpu` 在没有 `/dev/dri/renderD128` 的 Wayland 客体中使用
 
 ### Vulkan 和 Turnip 的范围
 
+Beta12 在兼容入口之外提供独立的 1.4 实验入口。先启用客体 ICD 并启动 VirGL，选择以下命令。
+
+```sh
+uml-gpu --vulkan14 uml-vk-dispatch
+uml-gpu --turnip14 uml-vk-dispatch
+uml-webgpu vulkan14
+uml-webgpu turnip14
+uml-wayland uml-gpu --vulkan14 uml-vk-window 90 2964 2061
+uml-wayland env UML_VK_BGRA=1 uml-gpu --turnip14 uml-vk-window 90 2964 2061
+```
+
+- `--vulkan14` 和 `--turnip14` 只为目标进程选择 Vulkan-Loader 1.4.328 和 `uml14.json`。ICD 创建实例前协商宿主版本，物理设备版本受驱动限制。普通命令继续使用 Debian 加载器和 `uml.json`。1.4 入口每个连接同时使用一个实例。版本号表示本实验允许的最高 API，尚未覆盖全部核心功能，不能据此认定通过 CTS。
+- 从 Mesa 26.3.2 的 `vk.xml` 追加 48 个命令，并为 `vkMapMemory2`、`vkUnmapMemory2` 处理客体映射。`vkCmdBindDescriptorSets2` 和 `vkCmdPushConstants2` 向计算管线输入存储缓冲区与常量，`vkCmdPipelineBarrier2` 和 `vkQueueSubmit2` 配合时间线信号量和 fence 完成同步。`VkPhysicalDeviceVulkan12/13/14Features` 仅公开已接入的特性。拒绝请求不支持的聚合特性，包括设备地址。外部内存、host image copy 和任意扩展链仍有限制。封送代码覆盖动态渲染和复制命令，未逐项验收。
+- `uml-webgpu` 以 `desktop` 身份运行独立 Node 22.22.0 与 Dawn `webgpu` 0.6.2。`vulkan` 和 `turnip` 参数用于复测兼容入口。脚本拒绝软件适配器，读取并校验 1,024 个 WGSL 结果和 64×64 三角形的非边缘像素。仅此测试显式读回结果。浏览器 `navigator.gpu` 还需要 Chromium GPU 服务和外部图像互操作，单独记录。
+- `scripts/build-uml-vk14` 交叉编译加载器，提取已锁定摘要的 ARM64 依赖和许可证，无需在平板上运行 npm。编译需要 CMake、Ninja 和 AArch64 GCC/G++。离线升级包额外包含约 135 MiB 未压缩的 Node 与 Dawn。
+
 先正常关闭 UML，在「设置 → 硬件加速」启用「客体 Vulkan ICD」，再从程序坞启动「VirGL 加速」。只在可信环境使用。此选项允许客体内能接触 GPU 通道的进程向宿主驱动发出命令并提交着色器。协议检查包长、对象类型和映射边界，不能替代 Vulkan 有效用法检查或隔离恶意程序。关闭开关后，渲染器仍提供原有 GL 和固定计算探针。
 
 ```sh
@@ -225,11 +267,11 @@ uml-wayland uml-gpu --turnip uml-vk-window 90
 
 - 客体 Debian 的 `libvulkan.so.1` 按进程读取 `/usr/local/lib/uml-gpu/uml.json`。`libvulkan_uml.so` 用 Mesa 22.3.6 自带的 `vk.xml` 生成 Vulkan 1.0 及部分 1.1 调用的封送代码。宿主解析长度受限的数据包，重建嵌套结构，用本连接的整数 ID 查找对象。每条连接独占一个 Android 子进程。程序退出时回收该进程和驱动对象。
 - `--vulkan` 调用系统 Vulkan。`--turnip` 在 Android 子进程中直接加载 APK 的 `libvulkan_freedreno.so`，通过 `vk_icdGetInstanceProcAddr` 调用 Mesa 26.3.2 Turnip。Turnip 直接访问 Android KGSL，加载或识别失败时不改用系统驱动。设备名添加 `Turnip` 前缀用于区分后端。UML 不需要 `/dev/kgsl*` 或 DRM 节点。当前字节流无法传递 Venus 所需的共享映射和文件描述符。
-- 客体 ICD 本地提供 `VK_KHR_surface`、`VK_KHR_wayland_surface` 和 `VK_KHR_swapchain`。只支持独占、FIFO、2 至 4 张图像，最大 2048×2047。选取第一个已申请的图形队列族，队列 0 提交 acquire 信号，可用同族的其他已申请队列 present。客体用私有 Wayland 队列处理帧回调和 `wl_buffer.release`。`wl_display`、`wl_surface` 及所有文件描述符始终留在各自内核。
+- 客体 ICD 本地提供 `VK_KHR_surface`、`VK_KHR_wayland_surface` 和 `VK_KHR_swapchain`。只支持独占、FIFO、2 至 4 张图像，直显的宽高各不超过 4096，且可见区域总计不超过 8,388,608 像素，实际受分配和格式支持限制。Turnip 的 AHB 存储高度向上对齐到 16 行，合成器按原始 `wl_buffer` 尺寸取样。选取第一个已申请的图形队列族，队列 0 提交 acquire 信号，可用同族的其他已申请队列 present。客体用私有 Wayland 队列处理帧回调和 `wl_buffer.release`。`wl_display`、`wl_surface` 及所有文件描述符始终留在各自内核。
 - 优先选择 `R8G8B8A8_UNORM`。系统驱动通过 `VK_ANDROID_external_memory_android_hardware_buffer` 和专用内存导入 AHB。Turnip 仅在宿主用 `VK_EXT_external_memory_dma_buf`、`VK_EXT_image_drm_format_modifier` 和显式线性行距导入本地 AHB 的存储，检查偏移、行距、大小和内存类型。该路径依赖高通设备的 gralloc 布局。两者让交换链 `VkImage` 和合成器采样同一块存储，省去 `vkCmdCopyImageToBuffer`、映射与整帧像素传输。
 - `vkQueuePresentKHR` 消耗应用提供的等待信号量，释放图像到 `VK_QUEUE_FAMILY_FOREIGN_EXT`，将二进制 semaphore 导出为 sync_file。不可导出时等本槽的 fence。TAWC 接受图像后才用 `uml_scanout_v1` 一次性标识提交窗口。复用时检查消费端通知和本槽的完成 fence，再取回所有权。直显每个连接最多 16 个槽，每次最多等待 64 个信号量。连接丢失或帧提交被拒绝会返回表面错误，应用需重建。
-- `B8G8R8A8_UNORM`、关闭直显或创建时不兼容的交换链使用 `wl_shm`。回退路径等单次复制的 fence，使用暂存区回读。`uml-gpu-bench --vulkan` 与 `uml-gpu-bench --turnip` 分别运行 90 帧回退与直显测试。用 `UmlDisplay` 的 `vk AHB` 或 `vk dma`、`syncfd`、`sent` 及 `UmlWayland` 的 `surfaces_shm` 核对实际路径。
-- 实例与设备上限均为 Vulkan 1.1，按物理设备能力报告。Beta11 增加单设备组、`vkGetDeviceQueue2`、设备掩码、带基址的计算调度、multiview、YCbCr 采样器转换和描述符更新模板。模板在客体按偏移与步长展开为有类型的描述符写入。非细分图形管线忽略 ANGLE 留空的细分状态。`pNext` 仅处理指定类型，包括 `VkPhysicalDeviceFeatures2`、ID、子组属性和专用内存需求。属性回填保留原链及未知节点。Beta10 还提供 `VK_KHR_maintenance3`、`VK_KHR_storage_buffer_storage_class`、`VK_KHR_16bit_storage` 和 `VK_KHR_variable_pointers`。16 位存储和可变指针的 6 个能力位从物理设备读取，创建设备时按请求在宿主重建特性链。维护扩展提供描述符集布局支持查询与分配上限查询。旧版客体仍可发送原格式的创建设备请求。这是一条实验路径，尚未通过 CTS。多物理设备组、任意外部内存 fd、跨内核同步对象和未列出的扩展链仍不支持。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多分配 65,535 个对象 ID，Turnip 每连接一次只用一个实例。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，单个映射最多 16 MiB 减 4 KiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，跨队列族并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。应用显式映射内存仍会传输数据。
+- `B8G8R8A8_UNORM` 先在宿主创建 BGRA8 图像，释放提交时通过 `vkCmdBlitImage` 在 GPU 内转换到 RGBA8 AHB。日志的 `bgra=1` 表示这一次 GPU 复制。关闭直显或创建时不兼容时，像素大小不超过 16 MiB 减 4 KiB 的窗口可回退到 `wl_shm`，更大的窗口返回格式不支持。回退路径等单次复制的 fence，使用暂存区回读。`uml-gpu-bench --vulkan` 与 `uml-gpu-bench --turnip` 分别运行 90 帧回退与直显测试。用 `UmlDisplay` 的 `vk AHB` 或 `vk dma`、`syncfd`、`sent` 及 `UmlWayland` 的 `surfaces_shm` 核对实际路径。
+- 兼容入口的实例与设备上限均为 Vulkan 1.1，按物理设备能力报告。Beta11 增加单设备组、`vkGetDeviceQueue2`、设备掩码、带基址的计算调度、multiview、YCbCr 采样器转换和描述符更新模板。模板在客体按偏移与步长展开为有类型的描述符写入。非细分图形管线忽略 ANGLE 留空的细分状态。`pNext` 仅处理指定类型，包括 `VkPhysicalDeviceFeatures2`、ID、子组属性和专用内存需求。属性回填保留原链及未知节点。Beta10 还提供 `VK_KHR_maintenance3`、`VK_KHR_storage_buffer_storage_class`、`VK_KHR_16bit_storage` 和 `VK_KHR_variable_pointers`。16 位存储和可变指针的 6 个能力位从物理设备读取，创建设备时按请求在宿主重建特性链。维护扩展提供描述符集布局支持查询与分配上限查询。旧版客体仍可发送原格式的创建设备请求。这是一条实验路径，尚未通过 CTS。多物理设备组、任意外部内存 fd、跨内核同步对象和未列出的扩展链仍不支持。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多分配 65,535 个对象 ID，Turnip 每连接一次只用一个实例。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，单个映射最多 16 MiB 减 4 KiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，跨队列族并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。应用显式映射内存仍会传输数据。
 - `uml-vk-dispatch` 是只链接标准 Linux Vulkan 加载器的计算程序。它在客体创建缓冲区、描述符、管线和命令缓冲区，提交自己的 SPIR-V、等待 fence 并逐项校验 1,024 个随机输入的计算结果。`uml-gpu --vulkan-check` 仍是单独的宿主固定计算探针，验证 256 项。`bash scripts/test-device --uml --vulkan` 同时验证固定探针与系统驱动的客体提交，`--uml --turnip` 再检查 Turnip。离屏三角形的独立回归代码位于 `scripts/uml-vulkan/triangle.c`，`bash scripts/test-uml-vulkan` 在主机用 Lavapipe 运行。
 
 要复测独立 Linux 图形程序，在构建机有 UML 源码和包缓存时执行 `bash scripts/build-uml-vk-triangle`。用系统文件选择器导入 `build/uml-vk-triangle`，在 UML 控制台运行以下命令。校验用的显式像素回读仅用于确认渲染结果。
@@ -268,7 +310,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '470affe920d528d4c04b36d6637cd2adb523d2d39f371a10d380870c5a0b99a9  virgl-guest.tar' | sha256sum -c -
+    echo '3f55c72ee4aabd49e6381624e2af987d98c5da9d6cfc608e82d3c2d05fa862d8  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

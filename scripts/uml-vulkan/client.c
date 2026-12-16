@@ -286,6 +286,7 @@ static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) 
         if (pv) { input(&i, 4); input(&pv->provokingVertexMode, 4); }
     }
 }
+#include "client14.h"
 #include "client.inc"
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name) {
     return wrap_vkGetInstanceProcAddr(instance, name);

@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+case ${1:-vulkan} in
+    vulkan|turnip|vulkan14|turnip14) driver=${1:-vulkan} ;;
+    *) echo 'Usage: uml-webgpu [vulkan|turnip|vulkan14|turnip14]' >&2; exit 2 ;;
+esac
+if (( EUID == 0 )); then
+    cd /home/desktop
+    exec runuser -u desktop -- env XDG_RUNTIME_DIR=/run/desktop /usr/local/bin/uml-webgpu "$driver"
+fi
+dir=/usr/local/lib/uml-webgpu
+exec uml-gpu "--$driver" "$dir/node" "$dir/uml-webgpu.cjs"

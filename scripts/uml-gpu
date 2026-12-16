@@ -2,7 +2,7 @@
 # Restrict virpipe to the requested program. The normal desktop stays on software GL.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan PROGRAM [ARGS...] | --turnip PROGRAM [ARGS...] | --chromium [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
@@ -33,11 +33,18 @@ if [[ ${XDG_SESSION_TYPE:-} == wayland || -n ${WAYLAND_DISPLAY:-} ]]; then
     export EGL_PLATFORM=${EGL_PLATFORM:-wayland}
     export UML_GPU_PRESENT=${UML_GPU_PRESENT:-wayland}
 fi
-if [[ $1 == --vulkan || $1 == --turnip ]]; then
-    export UML_VK_DRIVER=${1#--}
+unset UML_VK_API
+if [[ $1 == --vulkan || $1 == --turnip || $1 == --vulkan14 || $1 == --turnip14 ]]; then
+    driver=${1#--}
+    export UML_VK_DRIVER=${driver%14}
     shift
-    (( $# )) || { echo 'Usage: uml-gpu --vulkan|--turnip PROGRAM [ARGS...]' >&2; exit 2; }
+    (( $# )) || { echo 'Usage: uml-gpu --vulkan[14]|--turnip[14] PROGRAM [ARGS...]' >&2; exit 2; }
     export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml.json
+    if [[ $driver == *14 ]]; then
+        export UML_VK_API=1.4
+        export LD_LIBRARY_PATH=/usr/local/lib/uml-vk14${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+        export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml14.json
+    fi
     export VK_ICD_FILENAMES=$VK_DRIVER_FILES
     exec "$@"
 fi
