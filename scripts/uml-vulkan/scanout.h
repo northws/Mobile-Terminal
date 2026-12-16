@@ -28,7 +28,9 @@ static bool available(VkExtensionProperties *props, uint32_t count, const char *
 }
 static VkResult create_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
                               const VkAllocationCallbacks *allocator, VkDevice *out) {
-    const char *names[5];
+    const char *names[7];
+    uint32_t required = info->enabledExtensionCount;
+    if (required > 2) fail();
     uint32_t n = 0;
     bool sync = false;
     if (getenv("UML_DISPLAY_SOCKET") && getenv("UML_WAYLAND")) {
@@ -49,15 +51,17 @@ static VkResult create_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
                 names[n++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
                 sync = available(props, count, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
                 if (sync) names[n++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
-                info->enabledExtensionCount = n;
+                for (uint32_t i=0; i<required; ++i) names[n+i] = info->ppEnabledExtensionNames[i];
+                info->enabledExtensionCount = n + required;
                 info->ppEnabledExtensionNames = names;
             }
         }
     }
     VkResult r = DRIVER(vkCreateDevice)(gpu, info, allocator, out);
     if (r != VK_SUCCESS && n) {
-        info->enabledExtensionCount = n = 0;
-        info->ppEnabledExtensionNames = NULL;
+        info->enabledExtensionCount = required;
+        info->ppEnabledExtensionNames = names + n;
+        n = 0;
         r = DRIVER(vkCreateDevice)(gpu, info, allocator, out);
     }
     // The normal dispatch path records these bits on the new device ID.

@@ -30,10 +30,12 @@ replacements = (
         const bool x11 = dst_ip == g_gw_ip && dport == 6000;
         const bool virgl = dst_ip == g_gw_ip && dport == 4050;
         const bool wayland = dst_ip == g_gw_ip && dport == 4051;
-        const bool local = x11 || virgl || wayland;
+        const bool media = dst_ip == g_gw_ip && dport == 4052;
+        const bool local = x11 || virgl || wayland || media;
         struct sockaddr_un display = {};
         if (local) {
-            const char *path = getenv(wayland ? "UMNETX_WAYLAND_PATH" :
+            const char *path = getenv(media ? "UMNETX_MEDIA_PATH" :
+                                      wayland ? "UMNETX_WAYLAND_PATH" :
                                       virgl ? "UMNETX_VIRGL_PATH" : "UMNETX_X11_PATH");
             if (!path || !*path || strlen(path) >= sizeof(display.sun_path)) {
                 tcp_reset(src_mac, dst_ip, src_ip, dport, sport, 0, seq + 1, true);

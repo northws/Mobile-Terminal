@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp:
     patch = Path(__file__).with_name('patch-umnetx.py')
     subprocess.run([sys.executable, patch, source], check=True)
     subprocess.run(['g++', '-std=c++17', '-O2', source, '-o', binary], check=True)
-    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH'), (4051, 'UMNETX_WAYLAND_PATH')]:
+    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH'), (4051, 'UMNETX_WAYLAND_PATH'), (4052, 'UMNETX_MEDIA_PATH')]:
         path = str(Path(tmp) / f'bess{port}')
         display = str(Path(tmp) / f'socket{port}')
         with socket.socket(socket.AF_UNIX) as listener:

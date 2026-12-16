@@ -66,8 +66,11 @@ static void triangle_init(struct triangle *t, VkDevice device, uint32_t count, V
     VkPipelineColorBlendAttachmentState blend = {.colorWriteMask=15};
     VkPipelineColorBlendStateCreateInfo cb = {.sType=VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount=1, .pAttachments=&blend};
+    // ANGLE provides a non-null, unused state with uninitialized sType.
+    // Neither shader uses tessellation, so the serializer must skip it.
+    VkPipelineTessellationStateCreateInfo ignored = {0};
     VkGraphicsPipelineCreateInfo pipeline_info = {.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .stageCount=2, .pStages=stages, .pVertexInputState=&vi, .pInputAssemblyState=&ia,
+        .stageCount=2, .pStages=stages, .pTessellationState=&ignored, .pVertexInputState=&vi, .pInputAssemblyState=&ia,
         .pViewportState=&vp, .pRasterizationState=&rs, .pMultisampleState=&ms, .pColorBlendState=&cb,
         .layout=layout, .renderPass=pass};
     VkPipeline pipeline;

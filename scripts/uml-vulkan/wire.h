@@ -22,6 +22,20 @@ static inline struct shader_features shader_chain(void) {
         .storage.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
         .pointers.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES};
 }
+enum { FORMAT_LIST = 1u << 11, PROVOKING = 1u << 12, LAST_VERTEX = 1u << 13, XFB_PRESERVE = 1u << 14 };
+struct provoking_info {
+    VkPhysicalDeviceProvokingVertexFeaturesEXT features;
+    VkPhysicalDeviceProvokingVertexPropertiesEXT props;
+};
+struct features_11 {
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr;
+    VkPhysicalDeviceShaderDrawParametersFeatures draw;
+    VkPhysicalDeviceMultiviewFeatures views;
+};
+struct properties_11 {
+    VkPhysicalDeviceMultiviewProperties views;
+    VkPhysicalDevicePointClippingProperties clipping;
+};
 static size_t checked_size(size_t n, size_t unit) {
     if (n > MAX_PACKET / unit) fail();
     return n * unit;

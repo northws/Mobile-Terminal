@@ -52,6 +52,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     private val waySocket = File(runtimeDir, "way.sock")
     private val wayMutex = Mutex()
     private var waypipe: Process? = null
+    private val mediaSocket = File(runtimeDir, "media.sock")
+    private var mediaBridge: UmlMediaBridge? = null
     private val gpuSocket = File(runtimeDir, "gpu.sock")
     private val gpuMutex = Mutex()
     @Volatile private var renderer: Process? = null
@@ -165,7 +167,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         check(!active)
         prepareRunner()
         val markers = UmlAction.entries.map { "req-${it.request}" } +
-            listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10",
+            listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11",
                 "draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
@@ -190,6 +192,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             .redirectOutput(netLog)
             .apply {
                 environment()["UMNETX_LOG_PATH"] = netLog.path
+                environment()["UMNETX_MEDIA_PATH"] = mediaSocket.path
                 environment()["UMNETX_VIRGL_PATH"] = gpuSocket.path
                 if (nativeWayland) {
                     environment()["UMNETX_WAYLAND_PATH"] = waySocket.path
@@ -309,6 +312,10 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             }
             synchronized(this@UmlEnvironment) {
                 check(guest === session && session.isAlive && renderer === process) { "UML 已关闭" }
+                if (mediaBridge == null) {
+                    // Codec failure must not disable the graphics renderer.
+                    mediaBridge = runCatching { UmlMediaBridge(mediaSocket) }.getOrNull()
+                }
                 File(control, "virgl-ready").createNewFile()
             }
         }
@@ -354,7 +361,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     fun booted() = guest?.isAlive == true
-    fun hasCurrentGpuTools() = File(control, "wayland-gpu-v10").isFile
+    fun hasCurrentGpuTools() = File(control, "wayland-gpu-v11").isFile
     fun hasWaylandGpu() = File(control, "wayland-gpu-v7").isFile
 
     suspend fun offerWaylandGpu() {
@@ -414,6 +421,9 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         ?: throw IOException("Beta APK 缺少 UML 磁盘校验值")
 
     private fun cleanupSockets() {
+        mediaBridge?.close()
+        mediaBridge = null
+        mediaSocket.delete()
         waySocket.delete()
         gpuSocket.delete()
         File(runtimeDir, "net.sock").delete()

@@ -19,7 +19,7 @@ static PFN_vkVoidFunction resolve(const char *name) {
 }
 #define DRIVER(name) (turnip ? (PFN_##name)resolve(#name) : name)
 static void limit_properties(VkPhysicalDeviceProperties *props) {
-    props->apiVersion = VK_API_VERSION_1_0;
+    if (props->apiVersion > VK_API_VERSION_1_1) props->apiVersion = VK_API_VERSION_1_1;
     if (turnip) {
         char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
         memcpy(name, props->deviceName, sizeof(name));
@@ -172,6 +172,7 @@ void uml_icd_serve(int fd, uint32_t driver) {
         used = outgoing.len = 0;
         if (op >= SCAN_ALLOC) scanout(op);
         else if (op >= MAP) mapping(op);
+        else if (op == IMAGE_FORMAT_2) image_format_2();
         else if (op == QUERY_11) query_11();
         else if (op == DEDICATED_ALLOC) dedicated_allocate();
         else dispatch(op);

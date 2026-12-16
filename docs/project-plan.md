@@ -16,6 +16,10 @@
 12. 对照 `pool alloc`、`reuse`、`fence` 和 TAWC 导入。切回控制台超过 30 秒后重绑窗口，确认直显恢复。长时间保留后台 Chromium，定期记录应用和渲染子进程的 RSS、匿名内存、线程和 fd 数，单列进程重启及异常退出。用第三方 Electron 应用重复操作与关闭，检查保存流程、退出码、Waypipe 和客体进程回收。在 Chromium GPU 后台绘制时至少运行五轮，再反复打开和关闭 Chromium，验证最后只剩 Waypipe 监听器。
 13. 在已启动的 UML 设置中切换前台常亮。操作系统超时值保持原值，控制台与图形窗口切换后继续常亮。检查关机、关闭选项、切换前台后释放窗口标志。区分休眠、采样中断和持续出帧。
 
+14. 在两个驱动上核对客体 Vulkan 1.1 设备、图像格式列表、multiview、YCbCr 采样器、带偏移量的描述符更新模板、设备掩码和 `vkCmdDispatchBase`。分别记录标准加载器测试与 Vulkan CTS 覆盖范围。
+15. 原生 Wayland 运行 `uml-gpu --chromium-vulkan vulkan` 和 `uml-gpu --chromium-vulkan turnip`。确认 ANGLE 报告对应的 Vulkan Adreno 驱动，WebGL 1 和 2 均能读回蓝、绿两帧。用 `chrome://gpu` 单独核实页面光栅化、窗口合成和视频加速，关窗后复测默认 GLES 入口。
+16. `bash scripts/test-device --uml --media` 在独立临时盘完成硬件 H.264 往返，检查编解码器名称、帧数与像素误差。另用 FFmpeg 生成多切片码流，核对逐字节解码结果。测试截断输入与下一条连接，关机后检查私有套接字和线程释放。
+
 ## 图形标签扩展
 
 Android 会话服务持有 TAWC 合成器和每个 Linux 主窗口的标签状态。Bash 与应用列表共用 tawcroot 的 Wayland 和 X11 套接字绑定。Android 端只为当前图形标签绑定 `SurfaceView`。TAWC 保留窗口与弹窗，并通过原生回调通知 Android 新建、更新和移除标签。

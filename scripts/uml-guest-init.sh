@@ -146,6 +146,7 @@ if [[ -f $control/native-wayland ]]; then
                 touch "$control/wayland-gpu-v8"
                 if [[ -x /usr/local/bin/uml-docker-hello ]]; then
                     touch "$control/wayland-gpu-v10"
+                    if [[ -x /usr/local/bin/uml-media ]]; then touch "$control/wayland-gpu-v11"; fi
                 fi
             fi
         fi

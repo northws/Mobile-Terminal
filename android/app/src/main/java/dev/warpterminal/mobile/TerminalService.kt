@@ -328,7 +328,7 @@ class TerminalService : Service() {
                     } else if (native && !uml.hasCurrentGpuTools()) {
                         // Existing guests can keep using their original WSI and VirGL protocol.
                         uml.offerWaylandGpu()
-                        umlNotice = "已提供离线升级包。更新客体工具可改善 Chromium 和 Electron 关窗，并启用新版 Vulkan 扩展。"
+                        umlNotice = "已提供离线升级包。更新客体工具可启用 Vulkan 1.1 实验支持和 H.264 硬件编解码。"
                     } else {
                         umlNotice = if (gpuBrowser) "正在通过 VirGL 启动 WebGL 示例。"
                             else "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"

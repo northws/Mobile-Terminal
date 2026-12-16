@@ -14,6 +14,9 @@ types = {n.findtext('name', n.get('name')): n for n in xml.findall('types/type')
 commands = {n.findtext('proto/name'): n for n in xml.findall('commands/command')}
 api = [n.get('name') for n in xml.findall('./feature[@number="1.0"]/require/command')]
 api += ['vkBindBufferMemory2', 'vkBindImageMemory2', 'vkTrimCommandPool', 'vkGetDescriptorSetLayoutSupport']
+# Append only: existing guest disks use the original numeric opcodes.
+api += ['vkCmdSetDeviceMask', 'vkCmdDispatchBase', 'vkGetDeviceGroupPeerMemoryFeatures',
+        'vkCreateSamplerYcbcrConversion', 'vkDestroySamplerYcbcrConversion']
 handles = sorted(t for t, n in types.items() if n.get('category') == 'handle')
 custom = {'vkGetInstanceProcAddr', 'vkGetDeviceProcAddr', 'vkMapMemory', 'vkUnmapMemory',
           'vkEnumerateInstanceExtensionProperties', 'vkEnumerateDeviceExtensionProperties',
@@ -81,6 +84,8 @@ class Generator:
     def field(self, p, prefix=''):
         t, n = typename(p), name(p)
         v = prefix + n
+        if n == 'basePipelineHandle' and not self.host:
+            return 'if (!(v->flags & VK_PIPELINE_CREATE_DERIVATIVE_BIT)) v->basePipelineHandle = VK_NULL_HANDLE;'
         if not pointer(p):
             return self.translate(t, '&' + v, '1')
         if n == 'pNext' or t == 'VkAllocationCallbacks':
@@ -113,6 +118,12 @@ class Generator:
 
     def write_struct(self, t):
         body = []
+        if not self.host and t == 'VkGraphicsPipelineCreateInfo':
+            # Without a tessellation stage this field is ignored. ANGLE can
+            # leave the pointed-to structure uninitialized, including sType.
+            body += ['bool tess = false;',
+                     'for (uint32_t i=0; i<v->stageCount; ++i) tess |= !!(v->pStages[i].stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));',
+                     'if (!tess) v->pTessellationState = NULL;']
         for p in types[t].findall('member'):
             if name(p) == 'sType' and self.host and p.get('values'):
                 body.append(f'if (v->sType != {p.get("values")}) fail();')
@@ -184,12 +195,36 @@ class Generator:
                 else:
                     out.append(f'if ({n}) output({n}, bytes_{n});')
                 continue
+            # The normal serializer replaces pCreateInfo with its flattened
+            # wire copy. Read optional extension trailers from the original.
+            if not self.host and n == 'pCreateInfo' and cmd in ('vkCreateImage', 'vkCreateSampler', 'vkCreateImageView', 'vkCreateRenderPass'):
+                pre.append('const void *chain = pCreateInfo->pNext;')
+            if not self.host and n == 'pCreateInfos' and cmd == 'vkCreateGraphicsPipelines':
+                pre.append('const VkGraphicsPipelineCreateInfo *original = pCreateInfos;')
             pre.append(self.field(p))
         if cmd == 'vkCreateDevice':
             if self.host:
-                pre += ['struct shader_features chain = shader_chain();', 'enable_shader_features(pCreateInfo, &chain);']
+                pre += ['struct shader_features chain = shader_chain();', 'struct features_11 extra = {0};', 'struct driver_extensions ext = {0};', 'enable_shader_features(&ext, pCreateInfo, &chain, &extra);']
             else:
                 pre.append('if (bits) input(&bits, sizeof(bits));')
+        if cmd == 'vkCreateRenderPass':
+            if self.host:
+                pre += ['VkRenderPassMultiviewCreateInfo views = {0};', 'receive_multiview(pCreateInfo, &views);']
+            else:
+                pre.append('send_multiview(chain);')
+        if cmd == 'vkCreateImage':
+            if self.host:
+                pre += ['VkImageFormatListCreateInfo list = {0};', 'receive_formats(&pCreateInfo->pNext, &list);']
+            else:
+                pre.append('send_formats(chain);')
+        if cmd == 'vkCreateGraphicsPipelines':
+            pre.append('receive_raster(pCreateInfos, createInfoCount);' if self.host else 'send_raster(original, createInfoCount);')
+        if cmd in ('vkCreateSampler', 'vkCreateImageView'):
+            if self.host:
+                pre += ['VkSamplerYcbcrConversionInfo conv = {.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO};',
+                        'if (incoming.pos != incoming.len) { input(&conv.conversion, 8); objects(&conv.conversion, 1, T_VkSamplerYcbcrConversion, false); pCreateInfo->pNext = &conv; }']
+            else:
+                pre.append('send_conversion(chain);')
         if cmd == 'vkGetDescriptorSetLayoutSupport':
             if self.host:
                 pre.append('pSupport->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT;')
@@ -197,13 +232,15 @@ class Generator:
         if self.host:
             body = [f'case {op}: {{', *pre, 'check_end();']
             if cmd == 'vkCreateInstance':
-                body.append('if (turnip && active_instance) fail();')
                 body.append('VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion=VK_API_VERSION_1_1};')
                 body.append('if (!pCreateInfo->pApplicationInfo) pCreateInfo->pApplicationInfo = &app;')
                 post.append('if (turnip && result == VK_SUCCESS) active_instance = *pInstance;')
             if cmd == 'vkDestroyInstance':
                 post.append('active_instance = VK_NULL_HANDLE;')
             call = f'create_device({args})' if cmd == 'vkCreateDevice' else f'DRIVER({cmd})({args})'
+            if cmd == 'vkCreateInstance':
+                # An optional Dawn probe must not tear down ANGLE's live device.
+                call = 'turnip && active_instance ? VK_ERROR_INCOMPATIBLE_DRIVER : ' + call
             body.append(('VkResult result = ' if result else '') + call + ';')
             if cmd == 'vkGetPhysicalDeviceProperties':
                 body.append('limit_properties(pProperties);')
@@ -250,10 +287,11 @@ for host in (True, False):
     if host:
         calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
-        calls += '\n#include "queries.h"\n#include "wsi.h"\n'
+        calls += '\n#include "queries.h"\n#include "wsi.h"\n#include "device11.h"\n'
         calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
         for cmd in api:
             calls += f'    ENTRY({cmd});\n'
+        calls += '    PFN_vkVoidFunction extra = lookup_device11(name); if (extra) return extra;\n'
         for cmd in ('CreateWaylandSurface', 'DestroySurface', 'GetPhysicalDeviceWaylandPresentationSupport',
                     'GetPhysicalDeviceSurfaceSupport', 'GetPhysicalDeviceSurfaceCapabilities',
                     'GetPhysicalDeviceSurfaceFormats', 'GetPhysicalDeviceSurfacePresentModes',

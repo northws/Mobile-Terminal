@@ -1,10 +1,80 @@
 /* Vulkan 1.1 queries use fixed allow-listed chains. Output never contains
  * native pNext links, and every dedicated allocation uses a typed object. */
-static void enable_shader_features(VkDeviceCreateInfo *ci, struct shader_features *chain) {
+static void receive_formats(const void **chain, VkImageFormatListCreateInfo *list) {
+    if (incoming.pos == incoming.len) return;
+    list->sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
+    input(&list->viewFormatCount, 4);
+    list->pViewFormats = pull(checked_size(list->viewFormatCount, sizeof(VkFormat)));
+    *chain = list;
+}
+static void image_format_2(void) {
+    uintptr_t id;
+    input(&id, 8);
+    VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(id, T_VkPhysicalDevice)->handle;
+    VkPhysicalDeviceImageFormatInfo2 info;
+    input(&info, sizeof(info));
+    if (info.pNext || info.sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2) fail();
+    VkImageFormatListCreateInfo list = {0};
+    receive_formats(&info.pNext, &list);
+    check_end();
+    VkSamplerYcbcrConversionImageFormatProperties y = {.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES};
+    VkImageFormatProperties2 props = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &y};
+    VkResult r = DRIVER(vkGetPhysicalDeviceImageFormatProperties2)(gpu, &info, &props);
+    output(&r, sizeof(r));
+    if (!r) { output(&props.imageFormatProperties, sizeof(props.imageFormatProperties)); output(&y, sizeof(y)); }
+}
+static void receive_multiview(VkRenderPassCreateInfo *ci, VkRenderPassMultiviewCreateInfo *views) {
+    if (incoming.pos == incoming.len) return;
+    uint32_t counts[3];
+    input(counts, sizeof(counts));
+    if ((counts[0] && counts[0] != ci->subpassCount) || (counts[1] && counts[1] != ci->dependencyCount)) fail();
+    views->sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
+    views->subpassCount = counts[0];
+    views->dependencyCount = counts[1];
+    views->correlationMaskCount = counts[2];
+    if (counts[0]) views->pViewMasks = pull(checked_size(counts[0], 4));
+    if (counts[1]) views->pViewOffsets = pull(checked_size(counts[1], 4));
+    if (counts[2]) views->pCorrelationMasks = pull(checked_size(counts[2], 4));
+    ci->pNext = views;
+}
+static void receive_raster(VkGraphicsPipelineCreateInfo *ci, uint32_t count) {
+    while (incoming.pos != incoming.len) {
+        uint32_t i;
+        input(&i, 4);
+        if (i >= count || !ci[i].pRasterizationState || ci[i].pRasterizationState->pNext) fail();
+        VkPipelineRasterizationProvokingVertexStateCreateInfoEXT *pv = alloc_zero(sizeof(*pv));
+        pv->sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+        input(&pv->provokingVertexMode, 4);
+        if ((unsigned)pv->provokingVertexMode > 1) fail();
+        ((VkPipelineRasterizationStateCreateInfo *)ci[i].pRasterizationState)->pNext = pv;
+    }
+}
+struct driver_extensions { VkPhysicalDeviceProvokingVertexFeaturesEXT pv; const char *names[2]; };
+static void enable_shader_features(struct driver_extensions *ext, VkDeviceCreateInfo *ci, struct shader_features *chain, struct features_11 *extra) {
     if (incoming.pos == incoming.len) return; /* Existing guest. */
     uint32_t bits;
     input(&bits, sizeof(bits));
-    if (bits & ~63u) fail();
+    if (bits & ~32767u) fail();
+    if (bits & FORMAT_LIST) ext->names[ci->enabledExtensionCount++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME;
+    if (bits & PROVOKING) {
+        ext->names[ci->enabledExtensionCount++] = VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME;
+        ext->pv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT;
+        ext->pv.provokingVertexLast = !!(bits & LAST_VERTEX);
+        ext->pv.transformFeedbackPreservesProvokingVertex = !!(bits & XFB_PRESERVE);
+        extra->views.pNext = &ext->pv;
+    }
+    if (ci->enabledExtensionCount) ci->ppEnabledExtensionNames = ext->names;
+    extra->ycbcr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
+    extra->ycbcr.samplerYcbcrConversion = (bits >> 6) & 1;
+    extra->draw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+    extra->draw.shaderDrawParameters = (bits >> 7) & 1;
+    extra->views.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES;
+    extra->views.multiview = (bits >> 8) & 1;
+    extra->views.multiviewGeometryShader = (bits >> 9) & 1;
+    extra->views.multiviewTessellationShader = (bits >> 10) & 1;
+    chain->pointers.pNext = &extra->ycbcr;
+    extra->ycbcr.pNext = &extra->draw;
+    extra->draw.pNext = &extra->views;
     chain->storage.storageBuffer16BitAccess = bits & 1;
     chain->storage.uniformAndStorageBuffer16BitAccess = (bits >> 1) & 1;
     chain->storage.storagePushConstant16 = (bits >> 2) & 1;
@@ -18,15 +88,57 @@ static void query_11(void) {
     struct query_request q;
     input(&q, sizeof(q));
     check_end();
-    if (q.type == QUERY_FEATURES) {
+    if (q.type == QUERY_EXTENSIONS) {
+        VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
+        VkExtensionProperties props[512];
+        uint32_t count = 512, bits = 0;
+        VkResult r = DRIVER(vkEnumerateDeviceExtensionProperties)(gpu, NULL, &count, props);
+        if (!r || r == VK_INCOMPLETE) for (uint32_t i=0; i<count; ++i) {
+            if (!strcmp(props[i].extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) bits |= FORMAT_LIST;
+            if (!strcmp(props[i].extensionName, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) bits |= PROVOKING;
+        }
+        if (!q.object) { output(&bits, sizeof(bits)); return; }
+        struct provoking_info pv = {.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
+                                    .props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT};
+        if (bits & PROVOKING) {
+            VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &pv.features};
+            VkPhysicalDeviceProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pv.props};
+            DRIVER(vkGetPhysicalDeviceFeatures2)(gpu, &f);
+            DRIVER(vkGetPhysicalDeviceProperties2)(gpu, &p);
+        }
+        output(&pv, sizeof(pv));
+        return;
+    }
+    if (q.type == QUERY_PROPERTIES_11) {
+        VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
+        struct properties_11 p = {.views.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,
+            .clipping.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES};
+        p.views.pNext = &p.clipping;
+        VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p.views};
+        DRIVER(vkGetPhysicalDeviceProperties2)(gpu, &props);
+        p.views.pNext = NULL;
+        output(&p, sizeof(p));
+        return;
+    }
+    if (q.type == QUERY_FEATURES || q.type == QUERY_FEATURES_11) {
         VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
         struct shader_features chain = shader_chain();
         chain.storage.pNext = &chain.pointers;
+        struct features_11 extra = {.ycbcr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,
+            .draw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
+            .views.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+        if (q.type == QUERY_FEATURES_11) {
+            chain.pointers.pNext = &extra.ycbcr;
+            extra.ycbcr.pNext = &extra.draw;
+            extra.draw.pNext = &extra.views;
+        }
         VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &chain.storage};
         DRIVER(vkGetPhysicalDeviceFeatures2)(gpu, &f);
         chain.storage.pNext = NULL;
         output(&f.features, sizeof(f.features));
+        chain.pointers.pNext = extra.ycbcr.pNext = extra.draw.pNext = NULL;
         output(&chain, sizeof(chain));
+        if (q.type == QUERY_FEATURES_11) output(&extra, sizeof(extra));
         return;
     }
     if (q.type == QUERY_MAINTENANCE_3) {

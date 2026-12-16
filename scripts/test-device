@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml ]] ||
-        [[ $# -eq 2 && ${2:-} != --docker-via-adb && ${2:-} != --docker-hello && ${2:-} != --gpu && ${2:-} != --vulkan && ${2:-} != --turnip ]]; then
-    echo 'Usage: scripts/test-device [--uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip]]' >&2
+        [[ $# -eq 2 && ${2:-} != --docker-via-adb && ${2:-} != --docker-hello && ${2:-} != --gpu && ${2:-} != --vulkan && ${2:-} != --turnip && ${2:-} != --media ]]; then
+    echo 'Usage: scripts/test-device [--uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -47,6 +47,8 @@ if [[ ${1:-} == --uml ]]; then
     args+=(-e umlCpus "$cpus" -e umlMemoryMiB "$memory")
     if [[ ${2:-} == --gpu ]]; then
         args+=(-e gpu true)
+    elif [[ ${2:-} == --media ]]; then
+        args+=(-e gpu true -e media true)
     elif [[ ${2:-} == --turnip ]]; then
         args+=(-e gpu true -e vulkan true -e turnip true)
     elif [[ ${2:-} == --vulkan ]]; then

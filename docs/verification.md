@@ -1,5 +1,40 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta11 · Vulkan 1.1 客体设备、Chromium ANGLE Vulkan 和 MediaCodec，2026-12-16
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 页、PC 模式下通过无线 ADB 安装隔离测试包 `dev.warpterminal.mobile.beta.vkqa` 和测试 APK。版本号 28，设备安装包 SHA-256 与构建产物一致。标准 beta 只构建、验签和比对。两包的 68 个 UML 资产及原生库逐项哈希一致。未使用模拟器，未复测 16 KiB 宿主及长时间后台运行。
+
+### 新盘和旧盘
+
+- 在全新临时盘启用 `gpu`、`vulkan`、`turnip`、`media` 仪器测试，66.813 秒通过。请求 8 核、3073 MiB，客体在线 8 核，`MemTotal` 为 3,079,860 KiB。完成离线安装、启动、交换文件、VirGL GLES 双帧、系统 Vulkan 1.4.295 的 256 项固定计算、两套客体 ICD 计算、AVC 往返、只读重挂载和正常关机。
+- 已有 Beta10 测试盘先使用原有图形工具，再核对两份升级包摘要，按[旧盘升级步骤](uml-runtime.md#旧盘启用原生-wayland)更新工具和 PID 1。重启后确认 `wayland-gpu-v11`，复测 GPU 和媒体。关窗后 `ps -C chromium,electron` 只剩表头。关机后不再有 UML、umnetx、Waypipe 和 `uml-avc` 线程，`media.sock` 已删除，前台窗口清除常亮标志，系统息屏时间仍为 1,800,000 ms。
+- 另一块全新临时盘请求 4 核和 2048 MiB，客体在线 4 核，`MemTotal` 为 2,050,200 KiB。运行 `uml-docker-hello --allow-mirror`，通过拉取、镜像摘要与 ARM64 平台检查、容器运行、`Hello from Docker!` 输出和正常关机，仪器测试用时 94.571 秒。允许镜像站回退，测试输出未区分最终使用的仓库。
+
+### Vulkan 和 Chromium
+
+- 系统 Adreno 和 Turnip 均报告 Vulkan 1.1、subgroup 64，分别取得 2 和 1 个队列。两者均返回 `imageFormats=1 provokingLast=1 multiview=1`，通过带格式列表的可变格式图像创建、multiview render pass、YCbCr 采样器、专用分配、设备掩码和描述符更新模板测试。客体用 `vkCmdDispatchBase` 分别校验 1,024 项 SPIR-V 结果。未运行 Vulkan CTS，外部内存、设备组和同步的限制见[运行说明](uml-runtime.md#vulkan-和-turnip-的范围)。
+- 480×320、三图像 FIFO，系统驱动和 Turnip 各运行 90 帧 SHM 和 90 帧直显。每个驱动三个槽均达到 `slot=30 syncfd=1 sent=1`。部分 `socat` 在对端关闭时报告 `Broken pipe`。下表统计独立窗口的 `vec0` 双向字节数，不代表浏览器或视频加速比。
+
+| 驱动 | SHM | 直显 | 流量减少 |
+| --- | ---: | ---: | ---: |
+| 系统 Vulkan，AHB | 107,071,230 | 321,860 | 99.70% |
+| Turnip，线性 dma-buf | 107,061,548 | 322,748 | 99.70% |
+
+- Chromium 156.0.8078.149 在缺少 `VK_KHR_image_format_list` 时无法选择 EGL 配置。补齐驱动查询后，又在 `vkCreateGraphicsPipelines` 遇到未使用的 `pTessellationState`。复现并修正序列化后，在原生 Wayland 下使用 `uml-wayland uml-gpu --chromium-vulkan vulkan` 和 `uml-wayland uml-gpu --chromium-vulkan turnip` 分别启动。页面显示 ANGLE Vulkan 1.1.0 和各自的 Adreno 840 名称，WebGL 1 与 WebGL 2 各读到蓝色 `[0,0,255,255]` 和绿色 `[0,255,0,255]`，两次关窗均返回 0。
+- 直接启用 ANGLE Vulkan 硬件窗口合成时，Chromium 在创建 Vulkan Wayland surface 之前退出。实验入口保留软件窗口合成和光栅化，`chrome://gpu` 显示 WebGL 硬件加速但性能受限，浏览器自身 Vulkan 已禁用，视频编解码为软件。程序坞的 Chromium GPU 和 Electron GPU 仍用 ANGLE GLES，均显示 `virgl (Adreno (TM) 840)`，WebGL 1/2 双帧正确。Electron 45.7.0 显示合成与光栅化开启。
+
+### H.264 编解码
+
+- `uml-media --check` 在新盘和升级盘均取得 `c2.qti.avc.encoder` 和 `c2.qti.avc.decoder`。升级盘上 12 帧 320×240 I420 编码后回到客体，再送到 Android 解码。每帧平均绝对误差最大显示值为 0.002。
+- 开发阶段用同一媒体实现另测 FFmpeg `testsrc2`，352×288、24 fps、24 帧。截断的 I420 帧被拒绝，后续连接可正常使用。用 libx264 编码每帧 3 个切片、无 B 帧的 Annex B，Android 解码和 FFmpeg 解码均得到 3,649,536 字节，逐字节相同。反向将高通编码器输出交给 FFmpeg，解出完整 24 帧。这条通道仍需拷贝原始 YUV，尚未集成到浏览器媒体栈。
+
+### 主机与产物
+
+- WSL 主机两次用后台任务运行测试时在 Bash Ctrl+C 用例等待提示符超时。前台重跑 `WARP_TEST_WAYLAND_WSI=1 bash scripts/test-host` 通过，包括 PTY、终端帧协议、Wayland 分片、Docker 脚本、UMV1 分帧和异常输入、Lavapipe 计算与三角形、两种 12 帧窗口测试、AHB 池、同步及 Android 单元测试。umnetx 的 6000、4050、4051 和 4052 均传输数据和 FIN，0.8 秒内空闲 CPU 为 0.00 秒。WSL 未安装 Node.js，Windows 另跑 `node scripts/test-uml-electron-drain.cjs` 通过。
+- 标准调试 APK 为 903,529,640 字节，SHA-256 `157195a8587fe75241cec7d7045869aae1709b2f94d82fcbcc1e1fd70ac7db93`。
+- 隔离测试 APK 为 903,529,656 字节，SHA-256 `e03cdc9a1a705719be5609ede01bbbd39cce749d8f80d7a5c2d71710ddd115c6`。
+- 16 GiB Debian 模板通过 `e2fsck -fn`，压缩镜像 SHA-256 `34d9282944cc74c299fba424f4c93e48b2da67dafb80528255c980a2a96832b8`。
+
 ## 0.3.0-beta10 · 原生 Wayland 关窗、Vulkan 扩展和镜像拉取，2026-12-16
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00，SM8850P，Adreno 840），Android 17 / API 37，4 KiB 系统页，PC 模式。通过无线 ADB 更新 `dev.warpterminal.mobile.beta.vkqa` 及对应测试包，版本号 27。标准包仅构建和比对。

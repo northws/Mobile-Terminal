@@ -25,6 +25,8 @@ class UmlSessionTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val gpu = InstrumentationRegistry.getArguments().getString("gpu") == "true"
+        val media = InstrumentationRegistry.getArguments().getString("media") == "true"
+        require(!media || gpu)
         val vulkan = InstrumentationRegistry.getArguments().getString("vulkan") == "true"
         val turnip = InstrumentationRegistry.getArguments().getString("turnip") == "true"
         val dockerHello = InstrumentationRegistry.getArguments().getString("dockerHello") == "true"
@@ -81,6 +83,7 @@ class UmlSessionTest {
                     val sink = DataOutputStream(process.outputStream)
                     var sent = false
                     var outputChecked = false
+                    var mediaChecked = !media
                     var computeChecked = !vulkan
                     var icdDevice = !vulkan
                     var capabilityChecks = 0
@@ -101,7 +104,8 @@ class UmlSessionTest {
                                     record("guest-shader")
                                     "EGL_PLATFORM=surfaceless timeout 60 uml-gpu /usr/local/bin/uml-gpu-probe" +
                                         (if (vulkan) " && uml-gpu --vulkan-check && timeout 60 uml-gpu --vulkan uml-vk-dispatch" else "") +
-                                        (if (turnip) " && timeout 60 uml-gpu --turnip uml-vk-dispatch" else "")
+                                        (if (turnip) " && timeout 60 uml-gpu --turnip uml-vk-dispatch" else "") +
+                                        (if (media) " && timeout 90 uml-media --check" else "")
                                 } else if (dockerHello) {
                                     record("pull")
                                     "uml-docker-hello --allow-mirror"
@@ -138,12 +142,16 @@ class UmlSessionTest {
                                 outputChecked = true
                                 record("shader-readback")
                             }
+                            if (media && line.startsWith("MediaCodec ")) {
+                                instrumentation.sendStatus(2, Bundle().apply { putString("guestMedia", line.take(160)) })
+                                if (line == "MediaCodec AVC: 12 I420 frames verified.") mediaChecked = true
+                            }
                             if (vulkan && line.startsWith("Android Vulkan ")) {
                                 instrumentation.sendStatus(2, Bundle().apply { putString("hostVulkan", line.take(320)) })
                                 computeChecked = line.endsWith("256 compute results verified.")
                                 if (computeChecked) record("vulkan-compute")
                             }
-                            if (vulkan && line.startsWith("Vulkan 1.0 GPU ")) {
+                            if (vulkan && line.startsWith("Vulkan 1.1 GPU ")) {
                                 val adreno = "Adreno" in line && "vendor 0x5143" in line
                                 if ("Turnip" in line) turnipDevice = adreno else icdDevice = adreno
                                 instrumentation.sendStatus(2, Bundle().apply { putString("guestVulkan", line.take(320)) })
@@ -171,7 +179,7 @@ class UmlSessionTest {
                             if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
                                 passed = line == "UML-TEST-OK" && cpuChecked && outputChecked && computeChecked &&
-                                    icdDevice && dispatchChecked && turnipChecked &&
+                                    icdDevice && dispatchChecked && turnipChecked && mediaChecked &&
                                     (!vulkan || capabilityChecks == if (turnip) 2 else 1)
                                 if (passed) record("shutdown")
                                 runtime.request(UmlAction.SHUTDOWN)

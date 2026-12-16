@@ -2,7 +2,7 @@
 # Restrict virpipe to the requested program. The normal desktop stays on software GL.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan PROGRAM [ARGS...] | --turnip PROGRAM [ARGS...] | --chromium [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan PROGRAM [ARGS...] | --turnip PROGRAM [ARGS...] | --chromium [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
@@ -42,7 +42,7 @@ if [[ $1 == --vulkan || $1 == --turnip ]]; then
     exec "$@"
 fi
 if [[ $1 == --vulkan-check ]]; then exec /usr/local/bin/uml-vk-check; fi
-if [[ $1 == --chromium || $1 == --electron ]]; then
+if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ]]; then
     # Do not inherit root's profile. Re-enter after runuser has sanitized the
     # dynamic loader environment. Keep the renderer sandbox enabled.
     if (( EUID == 0 )); then
@@ -53,8 +53,19 @@ if [[ $1 == --chromium || $1 == --electron ]]; then
     fi
     browser=$1; shift
     flags=(--ozone-platform="$platform" --in-process-gpu --ipc-connection-timeout=300
-           --use-gl=angle --use-angle=gles-egl --enable-webgl --disable-software-rasterizer
-           --disable-vulkan)
+           --use-gl=angle --enable-webgl --disable-software-rasterizer)
+    if [[ $browser == --chromium-vulkan ]]; then
+        [[ $platform == wayland ]] || { echo 'Use uml-wayland uml-gpu --chromium-vulkan [vulkan|turnip] [URL]' >&2; exit 2; }
+        export UML_VK_DRIVER=vulkan
+        if [[ ${1:-} == turnip || ${1:-} == vulkan ]]; then export UML_VK_DRIVER=$1; shift; fi
+        export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml.json
+        export VK_ICD_FILENAMES=$VK_DRIVER_FILES
+        # Chromium 156's ANGLE Vulkan window path fails before creating a
+        # Wayland surface. Use Vulkan for WebGL with software UI composition.
+        flags+=(--use-angle=vulkan --disable-gpu-compositing --disable-gpu-rasterization)
+    else
+        flags+=(--use-angle=gles-egl --disable-vulkan)
+    fi
     if [[ $platform == wayland ]]; then
         # ANGLE needs window-capable EGL and the wl_egl_window's connection.
         export UML_ANGLE_WAYLAND=1
@@ -65,14 +76,21 @@ if [[ $1 == --chromium || $1 == --electron ]]; then
         if [[ ${UML_WAYLAND_THREADED:-0} != 1 && ! -e /dev/dri/renderD128 ]]; then
             flags+=(--render-node-override=/dev/dri/renderD128)
         fi
-        flags+=(--disable-features=Vulkan,WaylandFractionalScaleV1 --ignore-gpu-blocklist --enable-gpu-rasterization)
+        flags+=(--disable-features=Vulkan,WaylandFractionalScaleV1 --ignore-gpu-blocklist)
+        if [[ $browser != --chromium-vulkan ]]; then flags+=(--enable-gpu-rasterization); fi
     else
         flags+=(--disable-features=Vulkan)
     fi
-    if [[ $browser == --chromium ]]; then
+    if [[ $browser == --chromium || $browser == --chromium-vulkan ]]; then
         (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
         if [[ $platform == wayland ]]; then flags+=(--disable-background-mode); fi
-        set -- chromium --user-data-dir="$HOME/.config/uml-gpu-chromium" --no-first-run "${flags[@]}" "$@"
+        profile="$HOME/.config/uml-gpu-chromium"
+        if [[ $browser == --chromium-vulkan ]]; then
+            # A running GLES browser would otherwise absorb the new URL.
+            export LD_LIBRARY_PATH=/usr/local/lib/uml-gpu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+            exec chromium --user-data-dir="$profile-$UML_VK_DRIVER" --no-first-run "${flags[@]}" "$@"
+        fi
+        set -- chromium --user-data-dir="$profile" --no-first-run "${flags[@]}" "$@"
     else
         if [[ $platform == wayland && ${UML_ELECTRON_DRAIN:-0} == 1 && $# -gt 0 ]]; then
             export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=/usr/local/lib/uml-gpu/uml-electron-drain.cjs"

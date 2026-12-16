@@ -40,7 +40,7 @@ with ZipFile(apk) as package:
             raise SystemExit('Incomplete UML Wayland upgrade archive')
     with package.open(assets + 'virgl-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size}
-        required = {'uml-egl-window', 'uml-vk-window', 'libwayland-client.so.0', 'Wayland-COPYING',
+        required = {'uml-media', 'uml-egl-window', 'uml-vk-window', 'libwayland-client.so.0', 'Wayland-COPYING',
                     'libGL.so.1', 'libEGL.so.1', 'libGLESv2.so.2', 'swrast_dri.so', 'uml-gpu-probe',
                     'uml-vk-check', 'uml-vk-dispatch', 'libvulkan_uml.so', 'uml.json', 'uml-gpu', 'uml-gpu-bench', 'uml-gpu-electron.js', 'uml-electron-drain.cjs', 'webgl.html', 'install.sh'}
         if required - names:

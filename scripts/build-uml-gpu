@@ -135,6 +135,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h" -I. 
     -lwayland-client -lwayland-egl -lEGL -lGLESv2 -o guest/uml-egl-window
 "${vkcc[@]}" -I. "$icd/window.c" xdg-shell.c -Lloader/usr/lib/aarch64-linux-gnu \
     -l:libvulkan.so.1 -lwayland-client -o guest/uml-vk-window
+"${vkcc[@]}" "$root/scripts/uml-media.c" -o guest/uml-media
 install -m644 "$icd/uml.json" guest/
 install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench} guest/
 install -m644 "$root/scripts/"{uml-gpu-electron.js,uml-electron-drain.cjs} "$root/graphics/webgl.html" guest/
@@ -147,6 +148,6 @@ install -d /usr/local/lib/uml-gpu/bin
 install -m644 libwayland-client.so.0 Wayland-COPYING libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst mesa-demos-COPYING \
     uml.json libvulkan_uml.so webgl.html uml-gpu-electron.js uml-electron-drain.cjs /usr/local/lib/uml-gpu/
 install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
-install -m755 uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
+install -m755 uml-media uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
 INSTALL
 tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$assets/virgl-guest.tar" -C guest .

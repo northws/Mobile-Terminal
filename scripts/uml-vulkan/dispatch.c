@@ -53,13 +53,27 @@ int main(void)
    if (!props.properties.vendorID || !subgroup.subgroupSize || props.pNext != &id || id.pNext != &subgroup ||
        subgroup.pNext != &limits || subgroup.sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES ||
        !limits.maxPerSetDescriptors || !limits.maxMemoryAllocationSize || limits.pNext) goto done;
-   VkPhysicalDeviceVariablePointersFeatures pointers = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES,
+   if (props.properties.apiVersion < VK_API_VERSION_1_1) goto done;
+   VkExtensionProperties available[64];
+   n = 64;
+   CHECK(vkEnumerateDeviceExtensionProperties(gpu, NULL, &n, available));
+   int lists = 0, provoking = 0;
+   for (uint32_t i = 0; i < n; ++i) {
+      lists |= !strcmp(available[i].extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+      provoking |= !strcmp(available[i].extensionName, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
+   }
+   VkPhysicalDeviceProvokingVertexFeaturesEXT pv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT};
+   VkPhysicalDeviceMultiviewFeatures views = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
+      .pNext = provoking ? &pv : NULL};
+   VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES, .pNext = &views};
+   VkPhysicalDeviceShaderDrawParametersFeatures draw = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES, .pNext = &ycbcr};
+   VkPhysicalDeviceVariablePointersFeatures pointers = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES, .pNext = &draw,
       .variablePointers = UINT32_MAX, .variablePointersStorageBuffer = UINT32_MAX};
    VkPhysicalDevice16BitStorageFeatures storage = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
       .storageBuffer16BitAccess = UINT32_MAX, .pNext = &pointers};
    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &storage};
    vkGetPhysicalDeviceFeatures2(gpu, &features);
-   if (features.pNext != &storage || storage.pNext != &pointers || pointers.pNext || storage.storageBuffer16BitAccess > 1 ||
+   if (features.pNext != &storage || storage.pNext != &pointers || pointers.pNext != &draw || draw.pNext != &ycbcr || !draw.shaderDrawParameters || storage.storageBuffer16BitAccess > 1 ||
        pointers.variablePointersStorageBuffer > 1 || pointers.variablePointers > 1) goto done;
    features.features = (VkPhysicalDeviceFeatures){0};
    status = 2;
@@ -73,16 +87,71 @@ int main(void)
    uint32_t queues = families[family].queueCount > 1 ? 2 : 1;
    VkDeviceQueueCreateInfo qc = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
       .queueFamilyIndex = family, .queueCount = queues, .pQueuePriorities = priority};
-   const char *extensions[] = {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+   const char *extensions[9] = {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
       VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
       VK_KHR_MAINTENANCE_3_EXTENSION_NAME, VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
       VK_KHR_16BIT_STORAGE_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME};
+   uint32_t extension_count = 7;
+   if (lists) extensions[extension_count++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME;
+   if (provoking) extensions[extension_count++] = VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME;
    VkDeviceCreateInfo dc = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qc,
-      .enabledExtensionCount = sizeof(extensions)/sizeof(*extensions), .ppEnabledExtensionNames = extensions};
+      .enabledExtensionCount = extension_count, .ppEnabledExtensionNames = extensions};
    CHECK(vkCreateDevice(gpu, &dc, NULL, &device));
+   if (lists) {
+      VkFormat formats[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB};
+      VkImageFormatListCreateInfo list = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+         .viewFormatCount = 2, .pViewFormats = formats};
+      VkPhysicalDeviceImageFormatInfo2 fi = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+         .pNext = &list, .type = VK_IMAGE_TYPE_2D, .format = formats[0], .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
+         .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT};
+      VkImageFormatProperties2 fp = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+      CHECK(vkGetPhysicalDeviceImageFormatProperties2(gpu, &fi, &fp));
+      if (!fp.imageFormatProperties.maxExtent.width) goto done;
+      VkImageCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &list,
+         .imageType = fi.type, .format = fi.format, .usage = fi.usage, .flags = fi.flags,
+         .extent = {32, 32, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT};
+      VkImage image;
+      CHECK(vkCreateImage(device, &ic, NULL, &image));
+      vkDestroyImage(device, image, NULL);
+   }
+   if (views.multiview) {
+      uint32_t mask = 3;
+      VkRenderPassMultiviewCreateInfo mv = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
+         .subpassCount = 1, .pViewMasks = &mask, .correlationMaskCount = 1, .pCorrelationMasks = &mask};
+      VkSubpassDescription sub = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS};
+      VkRenderPassCreateInfo rp = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .pNext = &mv,
+         .subpassCount = 1, .pSubpasses = &sub};
+      VkRenderPass pass;
+      CHECK(vkCreateRenderPass(device, &rp, NULL, &pass));
+      vkDestroyRenderPass(device, pass, NULL);
+   }
+   printf("imageFormats=%d provokingLast=%u multiview=%u\n", lists, pv.provokingVertexLast, views.multiview);
    VkQueue queue;
-   vkGetDeviceQueue(device, family, queues-1, &queue);
+   VkDeviceQueueInfo2 qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2, .queueFamilyIndex = family, .queueIndex = queues-1};
+   vkGetDeviceQueue2(device, &qi, &queue);
+   if (!queue) goto done;
+   if (ycbcr.samplerYcbcrConversion) {
+      VkFormatProperties fp;
+      VkFormat format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+      vkGetPhysicalDeviceFormatProperties(gpu, format, &fp);
+      if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT) {
+         VkSamplerYcbcrConversionCreateInfo yc = {.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO,
+            .format = format, .ycbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_601,
+            .ycbcrRange = VK_SAMPLER_YCBCR_RANGE_ITU_NARROW};
+         VkSamplerYcbcrConversion conv;
+         CHECK(vkCreateSamplerYcbcrConversion(device, &yc, NULL, &conv));
+         VkSamplerYcbcrConversionInfo link = {.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO, .conversion = conv};
+         VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .pNext = &link,
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+         VkSampler sampler;
+         CHECK(vkCreateSampler(device, &si, NULL, &sampler));
+         vkDestroySampler(device, sampler, NULL);
+         vkDestroySamplerYcbcrConversion(device, conv, NULL);
+         puts("YCbCr sampler verified");
+      }
+   }
    if (queues == 2) {
       VkQueue first;
       vkGetDeviceQueue(device, family, 0, &first);
@@ -114,7 +183,9 @@ int main(void)
       if ((req.memoryTypeBits & (1u << t)) && (mem.memoryTypes[t].propertyFlags & flags) == flags) break;
    if (t == mem.memoryTypeCount) goto done;
    VkMemoryDedicatedAllocateInfo dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buffer};
-   VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &dedicated,
+   VkMemoryAllocateFlagsInfo mask = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+      .flags = VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT, .deviceMask = 1, .pNext = &dedicated};
+   VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &mask,
       .allocationSize = req.size, .memoryTypeIndex = t};
    CHECK(vkAllocateMemory(device, &alloc, NULL, &memory));
    VkBindBufferMemoryInfo binding2 = {.sType = VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, .buffer = buffer, .memory = memory};
@@ -145,10 +216,15 @@ int main(void)
    VkDescriptorSet set;
    CHECK(vkAllocateDescriptorSets(device, &sa, &set));
    VkDescriptorBufferInfo bi = {buffer, 0, sizeof(items)};
-   VkWriteDescriptorSet write = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = set, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      .pBufferInfo = &bi};
-   vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+   VkDescriptorUpdateTemplateEntry entry = {.descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .offset = 8, .stride = sizeof(bi)};
+   VkDescriptorUpdateTemplateCreateInfo tc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO,
+      .descriptorUpdateEntryCount = 1, .pDescriptorUpdateEntries = &entry, .descriptorSetLayout = bindings};
+   VkDescriptorUpdateTemplate update;
+   CHECK(vkCreateDescriptorUpdateTemplate(device, &tc, NULL, &update));
+   struct { uint64_t padding; VkDescriptorBufferInfo data; } payload = {0, bi};
+   vkUpdateDescriptorSetWithTemplate(device, set, update, &payload);
+   vkDestroyDescriptorUpdateTemplate(device, update, NULL);
    VkShaderModuleCreateInfo sc = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
       .codeSize = sizeof(kernel), .pCode = kernel};
    CHECK(vkCreateShaderModule(device, &sc, NULL, &shader));
@@ -171,7 +247,8 @@ int main(void)
    CHECK(vkBeginCommandBuffer(cmd, &begin));
    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
-   vkCmdDispatch(cmd, COUNT / 64, 1, 1);
+   vkCmdSetDeviceMask(cmd, 1);
+   vkCmdDispatchBase(cmd, 0, 0, 0, COUNT / 64, 1, 1);
    VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
       .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,

@@ -1,5 +1,4 @@
-/* Instance-level 1.1 dispatch. Device-level support stays at 1.0 plus
- * enumerated KHR extensions. No host fds are exposed to Linux clients. */
+/* Virtual 1.1 device. No host fds are exposed to Linux clients. */
 static VkResult wrap_vkEnumerateInstanceVersion(uint32_t *version) {
     *version = VK_API_VERSION_1_1;
     return VK_SUCCESS;
@@ -37,9 +36,28 @@ static VkResult wrap_vkEnumeratePhysicalDeviceGroups(VkInstance instance, uint32
 static uint32_t device_features(VkDeviceCreateInfo *ci) {
     const VkBaseInStructure *p = ci->pNext;
     uint32_t bits = 0;
+    for (uint32_t i=0; i<ci->enabledExtensionCount; ++i) {
+        const char *name = ci->ppEnabledExtensionNames[i];
+        if (!strcmp(name, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) bits |= FORMAT_LIST;
+        if (!strcmp(name, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) bits |= PROVOKING;
+    }
     for (int i = 0; p && i < 32; ++i, p = p->pNext) {
-        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT) {
+            const VkPhysicalDeviceProvokingVertexFeaturesEXT *pv = (const void *)p;
+            if (pv->provokingVertexLast) bits |= LAST_VERTEX;
+            if (pv->transformFeedbackPreservesProvokingVertex) bits |= XFB_PRESERVE;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
             ci->pEnabledFeatures = &((const VkPhysicalDeviceFeatures2 *)p)->features;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES) {
+            const VkPhysicalDeviceSamplerYcbcrConversionFeatures *y = (const void *)p;
+            bits |= (!!y->samplerYcbcrConversion) << 6;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES) {
+            const VkPhysicalDeviceShaderDrawParametersFeatures *d = (const void *)p;
+            bits |= (!!d->shaderDrawParameters) << 7;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES) {
+            const VkPhysicalDeviceMultiviewFeatures *m = (const void *)p;
+            bits |= ((!!m->multiview) << 8) | ((!!m->multiviewGeometryShader) << 9) |
+                    ((!!m->multiviewTessellationShader) << 10);
         } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES) {
             const VkPhysicalDevice16BitStorageFeatures *s = (const void *)p;
             bits |= (!!s->storageBuffer16BitAccess) | ((!!s->uniformAndStorageBuffer16BitAccess) << 1) |
@@ -52,15 +70,27 @@ static uint32_t device_features(VkDeviceCreateInfo *ci) {
     return bits;
 }
 static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info, VkDeviceMemory *out) {
-    const VkMemoryDedicatedAllocateInfo *ded = info->pNext;
-    if (ded->sType != VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO || ded->pNext ||
-        (!!ded->buffer == !!ded->image)) return VK_ERROR_FEATURE_NOT_PRESENT;
+    const VkMemoryDedicatedAllocateInfo *ded = NULL;
+    const VkBaseInStructure *p = info->pNext;
+    for (int i = 0; p; ++i, p = p->pNext) {
+        if (i >= 2) return VK_ERROR_FEATURE_NOT_PRESENT;
+        if (p->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO && !ded) {
+            ded = (const void *)p;
+            if (ded->buffer && ded->image) return VK_ERROR_FEATURE_NOT_PRESENT;
+        } else if (p->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO) {
+            // In a singleton group the only valid nonempty mask is device 0.
+            const VkMemoryAllocateFlagsInfo *flags = (const void *)p;
+            if (flags->flags && (flags->flags != VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT || flags->deviceMask != 1))
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+        } else return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    VkMemoryAllocateInfo plain = *info;
+    plain.pNext = NULL;
+    if (!ded || (!ded->buffer && !ded->image)) return wrap_vkAllocateMemory(device, &plain, NULL, out);
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
     struct query_request q = {.id = object_id((uintptr_t)device, true),
         .object = ded->buffer ? (uintptr_t)ded->buffer : (uintptr_t)ded->image,
         .type = ded->buffer ? QUERY_BUFFER : QUERY_IMAGE};
-    VkMemoryAllocateInfo plain = *info;
-    plain.pNext = NULL;
     input(&q, sizeof(q));
     input(&plain, sizeof(plain));
     call_host(DEDICATED_ALLOC);
@@ -81,6 +111,17 @@ static void fill_chain(void *chain, const void *value, size_t bytes) {
         }
     }
 }
+static void fill_provoking(struct query_request q, void *chain, VkStructureType type) {
+    if (!find_next(chain, type)) return;
+    q.type = QUERY_EXTENSIONS;
+    q.object = 1;
+    input(&q, sizeof(q));
+    call_host(QUERY_11);
+    struct provoking_info pv;
+    output(&pv, sizeof(pv));
+    fill_chain(chain, &pv.features, sizeof(pv.features));
+    fill_chain(chain, &pv.props, sizeof(pv.props));
+}
 static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysicalDeviceProperties2 *props) {
     BEGIN_CALL();
     struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_PROPERTIES};
@@ -89,6 +130,16 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
     output(&props->properties, sizeof(props->properties));
     fill_chain(props->pNext, pull(sizeof(VkPhysicalDeviceIDProperties)), sizeof(VkPhysicalDeviceIDProperties));
     fill_chain(props->pNext, pull(sizeof(VkPhysicalDeviceSubgroupProperties)), sizeof(VkPhysicalDeviceSubgroupProperties));
+    if (props->pNext) {
+        q.type = QUERY_PROPERTIES_11;
+        input(&q, sizeof(q));
+        call_host(QUERY_11);
+        struct properties_11 extra;
+        output(&extra, sizeof(extra));
+        fill_chain(props->pNext, &extra.views, sizeof(extra.views));
+        fill_chain(props->pNext, &extra.clipping, sizeof(extra.clipping));
+    }
+    fill_provoking(q, props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
     VkBaseOutStructure *p = props->pNext;
     for (int i = 0; p && i < 32; ++i, p = p->pNext) {
         if (p->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES) continue;
@@ -120,12 +171,20 @@ static void wrap_vkGetImageMemoryRequirements2(VkDevice d, const VkImageMemoryRe
 static void wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDeviceFeatures2 *features) {
     if (!features->pNext) { wrap_vkGetPhysicalDeviceFeatures(gpu, &features->features); return; }
     BEGIN_CALL();
-    struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_FEATURES};
+    struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_FEATURES_11};
     input(&q, sizeof(q));
     call_host(QUERY_11);
     output(&features->features, sizeof(features->features));
     struct shader_features chain;
     output(&chain, sizeof(chain));
+    struct features_11 extra;
+    output(&extra, sizeof(extra));
+    fill_provoking(q, features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT);
+    VkPhysicalDeviceProtectedMemoryFeatures protected = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES};
+    fill_chain(features->pNext, &protected, sizeof(protected));
+    fill_chain(features->pNext, &extra.ycbcr, sizeof(extra.ycbcr));
+    fill_chain(features->pNext, &extra.draw, sizeof(extra.draw));
+    fill_chain(features->pNext, &extra.views, sizeof(extra.views));
     fill_chain(features->pNext, &chain.storage, sizeof(chain.storage));
     fill_chain(features->pNext, &chain.pointers, sizeof(chain.pointers));
     end_call();
@@ -138,9 +197,26 @@ static void wrap_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice gpu, VkFo
 }
 static VkResult wrap_vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice gpu,
         const VkPhysicalDeviceImageFormatInfo2 *info, VkImageFormatProperties2 *props) {
-    if (info->pNext) return VK_ERROR_FORMAT_NOT_SUPPORTED;
-    return wrap_vkGetPhysicalDeviceImageFormatProperties(gpu, info->format, info->type, info->tiling,
-                                                         info->usage, info->flags, &props->imageFormatProperties);
+    const VkBaseInStructure *p = info->pNext;
+    if (p && (p->pNext || p->sType != VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO))
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    BEGIN_CALL(VK_ERROR_DEVICE_LOST);
+    send_object((uintptr_t)gpu, true);
+    VkPhysicalDeviceImageFormatInfo2 plain = *info;
+    plain.pNext = NULL;
+    input(&plain, sizeof(plain));
+    send_formats(p);
+    call_host(IMAGE_FORMAT_2);
+    VkResult result;
+    output(&result, sizeof(result));
+    if (!result) {
+        output(&props->imageFormatProperties, sizeof(props->imageFormatProperties));
+        VkSamplerYcbcrConversionImageFormatProperties y;
+        output(&y, sizeof(y));
+        fill_chain(props->pNext, &y, sizeof(y));
+    }
+    end_call();
+    return result;
 }
 static void wrap_vkGetPhysicalDeviceQueueFamilyProperties2(VkPhysicalDevice gpu, uint32_t *n,
                                                            VkQueueFamilyProperties2 *props) {

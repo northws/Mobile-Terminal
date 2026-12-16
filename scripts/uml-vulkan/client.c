@@ -193,7 +193,15 @@ static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, u
     return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
 }
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
-    const VkExtensionProperties props[] = {
+    if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
+    BEGIN_CALL(VK_ERROR_DEVICE_LOST);
+    struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
+    input(&q, sizeof(q));
+    call_host(QUERY_11);
+    uint32_t bits;
+    output(&bits, sizeof(bits));
+    end_call();
+    VkExtensionProperties props[12] = {
         {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
         {VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION},
         {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION},
@@ -202,9 +210,13 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         {VK_KHR_MAINTENANCE_3_EXTENSION_NAME, VK_KHR_MAINTENANCE_3_SPEC_VERSION},
         {VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME, VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_SPEC_VERSION},
         {VK_KHR_16BIT_STORAGE_EXTENSION_NAME, VK_KHR_16BIT_STORAGE_SPEC_VERSION},
+        {VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION},
         {VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_SPEC_VERSION},
     };
-    return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
+    unsigned count = sizeof(props)/sizeof(*p) - 2;
+    if (bits & FORMAT_LIST) props[count++] = (VkExtensionProperties){VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION};
+    if (bits & PROVOKING) props[count++] = (VkExtensionProperties){VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, VK_EXT_PROVOKING_VERTEX_SPEC_VERSION};
+    return enumerate(n, p, props, count, sizeof(*p));
 }
 // Each device has its own dispatch wrapper, never reused in this connection.
 struct wsi_device { VkPhysicalDevice gpu; uint32_t family; };
@@ -236,6 +248,44 @@ static PFN_vkVoidFunction wrap_vkGetInstanceProcAddr(VkInstance instance, const 
 static uint32_t wsi_family(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info);
 static uint32_t device_features(VkDeviceCreateInfo *ci);
 static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info, VkDeviceMemory *out);
+static void send_conversion(const void *next) {
+    const VkBaseInStructure *p = next;
+    for (int i = 0; p && i < 32; ++i, p = p->pNext) {
+        if (p->sType == VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO) {
+            const VkSamplerYcbcrConversionInfo *info = (const void *)p;
+            input(&info->conversion, 8);
+            return;
+        }
+    }
+}
+static const void *find_next(const void *chain, VkStructureType type) {
+    const VkBaseInStructure *p = chain;
+    for (int i = 0; p && i < 32; ++i, p = p->pNext) if (p->sType == type) return p;
+    return NULL;
+}
+static void send_formats(const void *chain) {
+    const VkImageFormatListCreateInfo *list = find_next(chain, VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
+    if (!list || !list->viewFormatCount) return;
+    input(&list->viewFormatCount, 4);
+    input(list->pViewFormats, checked_size(list->viewFormatCount, sizeof(VkFormat)));
+}
+static void send_multiview(const void *chain) {
+    const VkRenderPassMultiviewCreateInfo *v = find_next(chain, VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO);
+    if (!v) return;
+    uint32_t counts[] = {v->subpassCount, v->dependencyCount, v->correlationMaskCount};
+    input(counts, sizeof(counts));
+    if (counts[0]) input(v->pViewMasks, checked_size(counts[0], 4));
+    if (counts[1]) input(v->pViewOffsets, checked_size(counts[1], 4));
+    if (counts[2]) input(v->pCorrelationMasks, checked_size(counts[2], 4));
+}
+static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) {
+    for (uint32_t i=0; i<count; ++i) {
+        const VkPipelineRasterizationStateCreateInfo *r = ci[i].pRasterizationState;
+        const VkPipelineRasterizationProvokingVertexStateCreateInfoEXT *pv = r ?
+            find_next(r->pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT) : NULL;
+        if (pv) { input(&i, 4); input(&pv->provokingVertexMode, 4); }
+    }
+}
 #include "client.inc"
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name) {
     return wrap_vkGetInstanceProcAddr(instance, name);
