@@ -1,0 +1,257 @@
+//! A SurfaceView child layer is valid only for its original ANativeWindow.
+//! Binder releases can arrive out of order and on arbitrary threads.
+use super::{Retirement, Scanout};
+use smithay::backend::renderer::ExternalBufferData;
+use smithay::reexports::wayland_server::{protocol::wl_buffer::WlBuffer, Resource};
+use smithay::utils::{Buffer, Physical, Rectangle, Size};
+use std::ffi::c_void;
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+type Ptr = *mut c_void;
+type Submit = unsafe extern "C" fn(
+    Ptr,
+    Ptr,
+    *mut ndk_sys::AHardwareBuffer,
+    i32,
+    Ptr,
+    unsafe extern "C" fn(Ptr, i32),
+);
+#[link(name = "android")]
+extern "C" {
+    fn ASurfaceControl_createFromWindow(window: Ptr, name: *const libc::c_char) -> Ptr;
+    fn ASurfaceControl_release(layer: Ptr);
+    fn ASurfaceTransaction_create() -> Ptr;
+    fn ASurfaceTransaction_delete(tx: Ptr);
+    fn ASurfaceTransaction_setVisibility(tx: Ptr, layer: Ptr, visible: i8);
+    fn ASurfaceTransaction_setZOrder(tx: Ptr, layer: Ptr, z: i32);
+    fn ASurfaceTransaction_setGeometry(
+        tx: Ptr,
+        layer: Ptr,
+        src: *const i32,
+        dst: *const i32,
+        transform: i32,
+    );
+    fn ASurfaceTransaction_setBufferTransparency(tx: Ptr, layer: Ptr, mode: i8);
+    fn ASurfaceTransaction_reparent(tx: Ptr, layer: Ptr, parent: Ptr);
+    fn ASurfaceTransaction_apply(tx: Ptr);
+}
+unsafe extern "C" fn on_release(context: Ptr, fd: i32) {
+    let lease = Arc::from_raw(context.cast::<Retirement>());
+    if fd >= 0 {
+        let sender = lease.0.clone();
+        if sender
+            .send(super::Notice::Display(
+                OwnedFd::from_raw_fd(fd),
+                lease.clone(),
+            ))
+            .is_err()
+        {
+            lease.2.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Layer {
+    surface: Ptr,
+    frames: u64,
+    parent_size: Option<Size<i32, Physical>>,
+}
+impl Layer {
+    pub fn present(
+        &mut self,
+        window: Ptr,
+        buffer: &WlBuffer,
+        source: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        opaque: bool,
+    ) -> bool {
+        if window.is_null() {
+            return false;
+        }
+        let Some(image) = buffer
+            .data::<ExternalBufferData>()
+            .and_then(|d| d.get::<Scanout>())
+        else {
+            return false;
+        };
+        let Some(lease) = &image.lease else {
+            return false;
+        };
+        if source.loc.x != 0.0
+            || source.loc.y != 0.0
+            || source.size.w != image.size.w as f64
+            || source.size.h != image.size.h as f64
+        {
+            return false;
+        }
+        static FN: OnceLock<Option<Submit>> = OnceLock::new();
+        let Some(submit) = FN.get_or_init(|| unsafe {
+            let submit = libloading::Library::new("libandroid.so")
+                .ok()?
+                .get::<Submit>(b"ASurfaceTransaction_setBufferWithRelease\0")
+                .ok()
+                .map(|f| *f);
+            log::info!("UML-WL SurfaceControl release API={}", submit.is_some());
+            submit
+        }) else {
+            return false;
+        };
+        let Ok(fence) = image.acquire.as_ref().map(OwnedFd::try_clone).transpose() else {
+            return false;
+        };
+        unsafe {
+            if self.surface.is_null() {
+                self.surface = ASurfaceControl_createFromWindow(window, c"UML-WL direct".as_ptr());
+                if self.surface.is_null() {
+                    log::warn!("UML-WL SurfaceControl creation failed");
+                    return false;
+                }
+            }
+            let tx = ASurfaceTransaction_create();
+            ASurfaceTransaction_setVisibility(tx, self.surface, 1);
+            ASurfaceTransaction_setZOrder(tx, self.surface, 1);
+            // wl_surface and Android both use premultiplied alpha. The
+            // parent is cleared to the same background as EGL composition.
+            ASurfaceTransaction_setBufferTransparency(
+                tx,
+                self.surface,
+                if image.alpha && !opaque { 1 } else { 2 },
+            );
+            ASurfaceTransaction_setGeometry(
+                tx,
+                self.surface,
+                [0, 0, image.size.w, image.size.h].as_ptr(),
+                [
+                    dst.loc.x,
+                    dst.loc.y,
+                    dst.loc.x + dst.size.w,
+                    dst.loc.y + dst.size.h,
+                ]
+                .as_ptr(),
+                0,
+            );
+            submit(
+                tx,
+                self.surface,
+                image.buffer.0,
+                fence.map_or(-1, IntoRawFd::into_raw_fd),
+                Arc::into_raw(lease.clone()).cast_mut().cast(),
+                on_release,
+            );
+            ASurfaceTransaction_apply(tx);
+            ASurfaceTransaction_delete(tx);
+        }
+        self.frames += 1;
+        if self.frames == 1 || self.frames % 240 == 0 {
+            log::info!(
+                "UML-WL direct {}x{} frames={}",
+                dst.size.w,
+                dst.size.h,
+                self.frames
+            );
+        }
+        true
+    }
+    // SurfaceView needs a new parent buffer at each size change. Clear it
+    // once so uncovered margins cannot expose an earlier EGL composition.
+    pub fn needs_background(&self, size: Size<i32, Physical>) -> bool {
+        self.parent_size != Some(size)
+    }
+    pub fn background(&mut self, size: Size<i32, Physical>) {
+        self.parent_size = Some(size);
+    }
+    pub fn composed(&mut self) {
+        if !self.surface.is_null() {
+            *self = Self::default();
+        }
+        self.parent_size = None;
+    }
+}
+impl Drop for Layer {
+    fn drop(&mut self) {
+        if self.surface.is_null() {
+            return;
+        }
+        unsafe {
+            let tx = ASurfaceTransaction_create();
+            ASurfaceTransaction_setVisibility(tx, self.surface, 0);
+            ASurfaceTransaction_reparent(tx, self.surface, std::ptr::null_mut());
+            ASurfaceTransaction_apply(tx);
+            ASurfaceTransaction_delete(tx);
+            ASurfaceControl_release(self.surface);
+        }
+    }
+}
+
+// Load optional NDK symbols at runtime so the same library runs on API 29.
+struct Hint {
+    session: Ptr,
+    target: i64,
+    update: unsafe extern "C" fn(Ptr, i64) -> i32,
+    report: unsafe extern "C" fn(Ptr, i64) -> i32,
+    close: unsafe extern "C" fn(Ptr),
+}
+impl Hint {
+    unsafe fn open() -> Option<Self> {
+        let lib = libloading::Library::new("libandroid.so").ok()?;
+        let manager = lib
+            .get::<unsafe extern "C" fn() -> Ptr>(b"APerformanceHint_getManager\0")
+            .ok()?();
+        if manager.is_null() {
+            return None;
+        }
+        let create = lib
+            .get::<unsafe extern "C" fn(Ptr, *const i32, usize, i64) -> Ptr>(
+                b"APerformanceHint_createSession\0",
+            )
+            .ok()?;
+        let update = *lib
+            .get(b"APerformanceHint_updateTargetWorkDuration\0")
+            .ok()?;
+        let report = *lib
+            .get(b"APerformanceHint_reportActualWorkDuration\0")
+            .ok()?;
+        let close = *lib.get(b"APerformanceHint_closeSession\0").ok()?;
+        let target = 8_333_333;
+        let session = create(manager, &libc::gettid(), 1, target);
+        if session.is_null() {
+            log::warn!("UML-WL ADPF session unavailable");
+            return None;
+        }
+        log::info!("UML-WL ADPF compositor session");
+        Some(Self {
+            session,
+            target,
+            update,
+            report,
+            close,
+        })
+    }
+}
+impl Drop for Hint {
+    fn drop(&mut self) {
+        unsafe { (self.close)(self.session) }
+    }
+}
+pub fn with_hint<T>(period: Duration, render: impl FnOnce() -> T) -> T {
+    thread_local! { static HINT: std::cell::RefCell<Option<Hint>> = std::cell::RefCell::new(unsafe { Hint::open() }); }
+    HINT.with(|opt| {
+        let mut opt = opt.borrow_mut();
+        let Some(h) = opt.as_mut() else {
+            return render();
+        };
+        let target = (period.as_nanos() as i64 / 2).clamp(2_000_000, 16_666_667);
+        if target != h.target && unsafe { (h.update)(h.session, target) } == 0 {
+            h.target = target;
+        }
+        let start = Instant::now();
+        let result = render();
+        if unsafe { (h.report)(h.session, start.elapsed().as_nanos().max(1) as i64) } != 0 {
+            *opt = None;
+        }
+        result
+    })
+}

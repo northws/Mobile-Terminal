@@ -10,19 +10,20 @@ project="$(dirname "$patches")"
 
 cd "$tawc"
 # Unwind dependent layers before checking the earlier present hook.
-for layer in tawc-resize-clock tawc-multiwindow; do
+for layer in tawc-uml-direct tawc-resize-clock tawc-multiwindow; do
     if git apply --reverse --check "$patches/$layer.patch" 2>/dev/null; then
         git apply --reverse "$patches/$layer.patch"
     fi
 done
 for patch_file in "$patches/tawc-libtool.patch" "$patches/tawc-tabs.patch" "$patches/tawc-libhybris.patch" \
     "$patches/tawc-window-origin.patch" "$patches/tawc-uml-present.patch" "$patches/tawc-uml-scanout.patch" \
-    "$patches/tawc-multiwindow.patch" "$patches/tawc-resize-clock.patch"; do
+    "$patches/tawc-multiwindow.patch" "$patches/tawc-resize-clock.patch" "$patches/tawc-uml-direct.patch"; do
     if ! git apply --reverse --check "$patch_file" 2>/dev/null; then
         git apply "$patch_file"
     fi
 done
 install -m644 "$project/scripts/uml-scanout.xml" compositor/protocols/
+install -m644 "$project/scripts/uml-direct.rs" compositor/src/uml_direct.rs
 install -m644 "$project/scripts/uml-present.rs" compositor/src/uml_present.rs
 case "${4:-all}" in
     x11)

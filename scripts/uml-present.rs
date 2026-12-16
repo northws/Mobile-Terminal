@@ -23,7 +23,7 @@ use std::os::{
 };
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    mpsc,
+    mpsc, Arc,
 };
 use std::time::{Duration, Instant};
 pub use uml_scanout_v1::UmlScanoutV1;
@@ -45,11 +45,25 @@ impl Pending {
 }
 // The wl_buffer and Smithay's last reference must both be gone. The GL
 // context lives on the compositor thread, so defer the release fence to it.
-struct Retirement(channel::Sender<OwnedFd>, Option<OwnedFd>);
+#[path = "uml_direct.rs"]
+pub mod direct;
+enum Notice {
+    Display(OwnedFd, Arc<Retirement>),
+    Sampled(OwnedFd),
+}
+struct Retirement(
+    channel::Sender<Notice>,
+    Option<OwnedFd>,
+    std::sync::atomic::AtomicBool,
+);
 impl Drop for Retirement {
     fn drop(&mut self) {
+        // If a release fence could not be watched, discard this cache entry.
+        if self.2.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(fd) = self.1.take() {
-            let _ = self.0.send(fd);
+            let _ = self.0.send(Notice::Sampled(fd));
         }
     }
 }
@@ -57,7 +71,9 @@ fn released(fd: &OwnedFd) {
     let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
 }
 struct Scanout {
-    _retire: Option<Retirement>,
+    lease: Option<Arc<Retirement>>,
+    buffer: Buffer,
+    acquire: Option<OwnedFd>,
     texture: std::sync::Mutex<GlesTexture>,
     size: Size<i32, BufferCoord>,
     alpha: bool,
@@ -144,6 +160,14 @@ struct Buffer(*mut ndk_sys::AHardwareBuffer);
 // AHardwareBuffer has thread-safe reference counting. Pass one owned reference
 // to the GL thread. The renderer retains its own until the release reply.
 unsafe impl Send for Buffer {}
+// The pointer is immutable. All consumers hold their own strong reference.
+unsafe impl Sync for Buffer {}
+impl Clone for Buffer {
+    fn clone(&self) -> Self {
+        unsafe { ndk_sys::AHardwareBuffer_acquire(self.0) };
+        Buffer(self.0)
+    }
+}
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe { ndk_sys::AHardwareBuffer_release(self.0) }
@@ -233,6 +257,8 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
     }
     client.set_read_timeout(Some(Duration::from_secs(30)))?;
     client.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let mut registry = std::collections::VecDeque::<(u64, Buffer, usize)>::new();
+    let mut hits = 0u64;
     loop {
         let mut words = [0u32; 4];
         for word in &mut words {
@@ -240,7 +266,12 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
             client.read_exact(&mut bytes)?;
             *word = u32::from_le_bytes(bytes);
         }
+        let registration = if words[3] > 32 { words[3] & 0x30 } else { 0 };
+        words[3] &= !registration;
         let [xid, w, h, depth] = words;
+        if registration != 0 && (registration == 0x30 || depth <= 32 || depth & 4 == 0) {
+            return Ok(());
+        }
         if xid == 0
             || w == 0
             || h == 0
@@ -262,18 +293,36 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         } else {
             None
         };
+        let mut id = [0u8; 8];
+        if registration != 0 {
+            client.read_exact(&mut id)?;
+        }
+        let id = u64::from_le_bytes(id);
+        let index = registry.iter().position(|e| e.0 == id);
+        if registration != 0 && (id == 0 || index.is_some() != (registration == 32)) {
+            return Ok(());
+        }
         let (retired, fence) = if depth > 32 && depth & 4 != 0 {
             receive_sync(&client, depth & 2 != 0)?
         } else {
             (None, None)
         };
-        let mut raw = std::ptr::null_mut();
-        if unsafe { ndk_sys::AHardwareBuffer_recvHandleFromUnixSocket(fd, &mut raw) } != 0
-            || raw.is_null()
-        {
-            return Ok(());
-        }
-        let buffer = Buffer(raw);
+        let buffer = if let Some(i) = index {
+            registry[i].1.clone()
+        } else {
+            let mut raw = std::ptr::null_mut();
+            if unsafe { ndk_sys::AHardwareBuffer_recvHandleFromUnixSocket(fd, &mut raw) } != 0
+                || raw.is_null()
+            {
+                return Ok(());
+            }
+            let buffer = Buffer(raw);
+            if id != 0 && allocation_id(&buffer) != Some(id) {
+                return Ok(());
+            }
+            buffer
+        };
+        let raw = buffer.0;
         let mut desc = unsafe { std::mem::zeroed() };
         unsafe { ndk_sys::AHardwareBuffer_describe(raw, &mut desc) };
         // Only a synchronized, opaque Turnip scanout can carry padded rows.
@@ -292,7 +341,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
                 header: words,
                 texture_height,
                 token,
-                buffer,
+                buffer: buffer.clone(),
                 retired,
                 fence,
                 release,
@@ -304,11 +353,24 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         let Ok(status) = done.recv_timeout(Duration::from_secs(3)) else {
             return Ok(());
         };
+        if status == 1 && id != 0 {
+            if let Some(i) = index {
+                registry.remove(i);
+                hits += 1;
+                if hits == 1 || hits % 240 == 0 {
+                    log::info!("UML-WL registry hits={hits}");
+                }
+            }
+            registry.push_front((id, buffer, w as usize * texture_height as usize));
+            while registry.len() > 8 || registry.iter().map(|e| e.2).sum::<usize>() > 16777216 {
+                registry.pop_back();
+            }
+        }
         client.write_all(&[status])?;
     }
 }
 
-fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<OwnedFd>) -> bool {
+fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<Notice>) -> bool {
     let [xid, w, h, depth] = req.header;
     if let Some(key) = req.token {
         state.uml_pending.expire();
@@ -329,6 +391,10 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<Ow
         let display = renderer.egl_context().display().get_display_handle();
         let size = (w as i32, h as i32);
         let egl = renderer.egl_context().display();
+        let acquire = match req.fence.as_ref().map(OwnedFd::try_clone).transpose() {
+            Ok(fd) => fd,
+            Err(_) => return false,
+        };
         if let Some(fd) = req.fence.take() {
             if EGLFence::import(egl, fd).and_then(|f| f.wait(egl)).is_err() {
                 return false;
@@ -373,10 +439,12 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<Ow
             (
                 Instant::now(),
                 Scanout {
-                    _retire: req
+                    buffer: req.buffer.clone(),
+                    acquire,
+                    lease: req
                         .retired
                         .take()
-                        .map(|fd| Retirement(retire.clone(), Some(fd))),
+                        .map(|fd| Arc::new(Retirement(retire.clone(), Some(fd), false.into()))),
                     texture: std::sync::Mutex::new(texture),
                     size: size.into(),
                     alpha: depth & 1 != 0,
@@ -391,7 +459,11 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<Ow
     let Some(host) = state.x11_surface_host(xwin) else {
         return false;
     };
-    if !state.hosts.get(&host).is_some_and(|h| h.egl_surface.is_some()) {
+    if !state
+        .hosts
+        .get(&host)
+        .is_some_and(|h| h.egl_surface.is_some())
+    {
         return false;
     }
     let Some(render) = state.render.get() else {
@@ -448,12 +520,34 @@ pub fn listen(handle: &LoopHandle<'static, TawcState>) -> Result<(), Box<dyn std
         TimeoutAction::ToDuration(interval)
     })?;
     let (send, recv) = channel::channel::<Request>();
-    let (retire, notices) = channel::channel::<OwnedFd>();
+    let (retire, notices) = channel::channel::<Notice>();
     // A source owned by this loop must not keep the entire compositor alive.
     let events = handle.downgrade();
     handle.insert_source(notices, move |ev, _, state| {
-        let channel::Event::Msg(fd) = ev else {
-            return;
+        let fd = match ev {
+            channel::Event::Msg(Notice::Sampled(fd)) => fd,
+            channel::Event::Msg(Notice::Display(sync, lease)) => {
+                // Keep the producer lease until the display fence signals.
+                // Neither the Binder callback nor the renderer may block here.
+                if let Some(events) = events.upgrade() {
+                    let held = lease.clone();
+                    if events
+                        .insert_source(
+                            Generic::new(sync, Interest::READ, Mode::Level),
+                            move |_, _, _| {
+                                let _held = &held;
+                                Ok(PostAction::Remove)
+                            },
+                        )
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                lease.2.store(true, Ordering::Release);
+                return;
+            }
+            _ => return,
         };
         let Some(render) = state.render.get() else {
             return;

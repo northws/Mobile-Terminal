@@ -127,6 +127,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                      encode: Boolean, w: Int, h: Int, fps: Int, video: UmlVideo?,
                      rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?) {
         val frame = ByteArray(if (video == null) w * h * 3 / 2 else 0)
+        var pixelBytes = 0L
         var nextFrame = 0L
         var submitted = 0
         val packet = ByteArray(MAX_PACKET)
@@ -193,6 +194,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                             output.writeInt(frame.size)
                             if (timed) output.writeLong(info.presentationTimeUs)
                             output.write(frame)
+                            if (timed) pixelBytes += frame.size
                         }
                     }
                 } finally {
@@ -200,6 +202,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                 }
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                     require(end && queued)
+                    if (timed) android.util.Log.i("UmlMedia", "UMV1 I420 ${w}x$h pixel_bytes=$pixelBytes")
                     if (video != null) {
                         val until = SystemClock.elapsedRealtime() + 1500
                         while (!video.cancelled && !stopped && rendered.get() < submitted &&

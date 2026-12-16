@@ -43,9 +43,31 @@ static bool uml_send_sync(int socket_fd, int retired, int fence)
    return sendmsg(socket_fd, &msg, MSG_NOSIGNAL) == 1;
 }
 
+/* Registration is scoped to the socket, never the guest. Both ends update
+ * their MRU lists only on a successful ack. Eventfds stay per submission:
+ * a late release after eviction cannot retire another use of the same ID. */
+#include <dlfcn.h>
+#ifndef UML_TEST_ID
+static uint64_t uml_frame_id(AHardwareBuffer *buffer)
+{
+   typedef int (*get_id_fn)(const AHardwareBuffer *, uint64_t *);
+   static get_id_fn get_id;
+   static bool loaded;
+   if (!loaded) {
+      get_id = (get_id_fn)dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId");
+      loaded = true;
+   }
+   uint64_t id = 0;
+   return get_id && !get_id(buffer, &id) ? id : 0;
+}
+#endif
+struct uml_registration { uint64_t id; unsigned pixels; };
+
 static bool uml_send_buffer(AHardwareBuffer *buffer, uint32_t *header, size_t size, int *retired, int fence)
 {
    static int fd = -1;
+   static struct uml_registration entries[8];
+   static size_t count;
    /* The receiver expires idle connections after 30 s. Reconnect before
     * exporting the first frame of a restored background window. */
    if (fd >= 0) {
@@ -56,19 +78,42 @@ static bool uml_send_buffer(AHardwareBuffer *buffer, uint32_t *header, size_t si
          fd = -1;
       }
    }
-   if (fd < 0) fd = uml_frame_socket();
+   if (fd < 0) {
+      count = 0;
+      fd = uml_frame_socket();
+   }
    if (fd < 0) return false;
    if (retired) {
       *retired = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
       if (*retired < 0) return false;
       header[3] |= 4u | (fence >= 0 ? 2u : 0u);
    }
+   uint64_t id = retired ? uml_frame_id(buffer) : 0;
+   unsigned pixels = header[1] * ((header[3] & 8) ? ((header[2] + 15) & ~15u) : header[2]);
+   size_t index = 0;
+   while (index < count && entries[index].id != id) index++;
+   bool cached = id && index < count;
+   if (id) header[3] |= cached ? 32u : 16u;
    uint8_t accepted;
    if (send(fd, header, size, MSG_NOSIGNAL) == (ssize_t)size &&
+       (!id || send(fd, &id, sizeof(id), MSG_NOSIGNAL) == sizeof(id)) &&
        (!retired || uml_send_sync(fd, *retired, fence)) &&
-       !AHardwareBuffer_sendHandleToUnixSocket(buffer, fd) &&
+       (cached || !AHardwareBuffer_sendHandleToUnixSocket(buffer, fd)) &&
        recv(fd, &accepted, 1, 0) == 1) {
-      if (accepted == 1) return true;
+      if (accepted == 1) {
+         if (id) {
+            if (index == 8) index--;
+            memmove(entries + 1, entries, index * sizeof(*entries));
+            entries[0] = (struct uml_registration){id, pixels};
+            if (!cached && count < 8) count++;
+            unsigned total = 0;
+            for (size_t i = 0; i < count; i++) {
+               total += entries[i].pixels;
+               if (total > 16777216u) { count = i; break; }
+            }
+         }
+         return true;
+      }
    } else {
       close(fd);
       fd = -1;

@@ -1,0 +1,96 @@
+--- a/compositor/src/host.rs
++++ b/compositor/src/host.rs
+@@ -39,6 +39,7 @@
+     /// EGLSurface bound to `native_window`. `None` while waiting for
+     /// the Surface to arrive (Activity spawned but `surfaceCreated`
+     /// hasn't fired yet) or after `surfaceDestroyed`.
++    pub direct: crate::uml_present::direct::Layer,
+     pub egl_surface: Option<EGLSurface>,
+
+     /// Physical dimensions of the SurfaceView in pixels.
+@@ -78,6 +79,7 @@
+         Self {
+             activity_id,
+             native_window,
++            direct: Default::default(),
+             egl_surface: None,
+             physical_size: Size::from((w, h)),
+             logical_size: scale.logical_size(w, h),
+@@ -94,6 +96,7 @@
+     /// `surfaceCreated` round-trip). Drops the old EGLSurface and
+     /// releases the old ANativeWindow before taking the new one.
+     pub fn replace_native_window(&mut self, native_window: *mut c_void, w: i32, h: i32, scale: OutputScale) {
++        self.direct = Default::default();
+         self.egl_surface = None;
+         if !self.native_window.is_null() {
+             unsafe { ndk_sys::ANativeWindow_release(self.native_window as *mut _) };
+@@ -107,6 +110,7 @@
+     /// Keeps the host record alive so the Activity coming back can
+     /// rebind without losing its assigned toplevels.
+     pub fn drop_surface(&mut self) {
++        self.direct = Default::default();
+         self.egl_surface = None;
+         if !self.native_window.is_null() {
+             unsafe { ndk_sys::ANativeWindow_release(self.native_window as *mut _) };
+@@ -128,6 +132,7 @@
+     fn drop(&mut self) {
+         // Drop EGLSurface first (eglDestroySurface) so the underlying
+         // ANativeWindow refcount is back to 1 before we release.
++        self.direct = Default::default();
+         self.egl_surface = None;
+         if !self.native_window.is_null() {
+             unsafe { ndk_sys::ANativeWindow_release(self.native_window as *mut _) };
+--- a/compositor/src/render.rs
++++ b/compositor/src/render.rs
+@@ -690,6 +690,7 @@
+     state: &mut TawcState,
+     host: &mut OutputHost,
+ ) -> Result<(), Box<dyn std::error::Error>> {
++    let window = host.native_window();
+     let egl_surface = host
+         .egl_surface
+         .as_mut()
+@@ -746,6 +747,18 @@
+         }
+     }
+
++    let mut direct = false;
++    if let [TawcRenderElement::Wayland(e)] = elements.as_slice() {
++        let scale = Scale::from(scale.fractional());
++        let dst = e.geometry(scale);
++        let full = Rectangle::from_size(dst.size);
++        if !tint_enabled && e.transform() == Transform::Normal && e.alpha() == 1.0 && dst.size.w > 0 && dst.size.h > 0
++            && host.direct.present(window, e.inner.buffer(), e.src(), dst,
++                e.opaque_regions(scale).iter().any(|r| *r == full)) {
++            if !host.direct.needs_background(output_size) { return Ok(()); }
++            direct = true;
++        }
++    }
+     let mut target = render.renderer.bind(egl_surface)?;
+     let mut frame = render
+         .renderer
+@@ -755,11 +768,12 @@
+     // of the app (home / install / distro-info screens).
+     frame.clear(BACKGROUND_COLOR, &[Rectangle::from_size(output_size)])?;
+
+-    draw_elements(&elements, &mut frame, scale, screen_w, screen_h)?;
++    if !direct { draw_elements(&elements, &mut frame, scale, screen_w, screen_h)?; }
+
+     let _ = frame.finish()?;
+     drop(target);
+     egl_surface.swap_buffers(None)?;
++    if direct { host.direct.background(output_size); } else { host.direct.composed(); }
+     Ok(())
+ }
+
+--- a/compositor/src/event_loop.rs
++++ b/compositor/src/event_loop.rs
+@@ -1392,7 +1392,7 @@
+     let Some(mut host) = data.hosts.remove(&id) else {
+         return false;
+     };
+-    let rendered = match render::render_frame(data, &mut host) {
++    let rendered = match crate::uml_present::direct::with_hint(data.output_refresh_period(), || render::render_frame(data, &mut host)) {
+         Ok(()) => true,
+         Err(e) => {
+             error!("Render error on host {}: {}", id, e);

@@ -6,6 +6,7 @@ from pathlib import Path
 
 def measure(lines):
     history = []
+    ready = {}
     for line in lines:
         fields = line.split()
         if not fields:
@@ -16,6 +17,9 @@ def measure(lines):
             present = int(fields[1])
             if 0 < present < 2**63 - 1:
                 history[-1].add(present)
+                completed = int(fields[2])
+                if 0 < completed <= present:
+                    ready[present] = max(ready.get(present, 0), completed)
         elif len(fields) == 2 and len(history) == 1:
             # Optional /proc/uptime marker. Its clock includes deep sleep.
             continue
@@ -32,9 +36,13 @@ def measure(lines):
     frames = sorted(t for t in set.union(*history) if start <= t <= start + 1_300_000_000)
     if frames[-1] - start < 1_200_000_000:
         raise ValueError('insufficient coverage, sample for at least 1.3 seconds')
-    gaps = [((b - a) / 1e6, (b - start) / 1e6) for a, b in zip(frames, frames[1:])]
-    peak, offset = max(gaps)
-    return f'{len(gaps)} intervals, peak {peak:.1f} ms at +{offset:.1f} ms'
+    prev, current = max(zip(frames, frames[1:]), key=lambda pair: pair[1] - pair[0])
+    peak, offset = (current - prev) / 1e6, (current - start) / 1e6
+    result = f'{len(frames)-1} intervals, peak {peak:.1f} ms at +{offset:.1f} ms'
+    if current in ready and prev in ready:
+        result += (f', ready-to-present {(current-ready[current])/1e6:.1f} ms'
+                   f' (previous {(prev-ready[prev])/1e6:.1f} ms)')
+    return result
 
 
 if __name__ == '__main__':

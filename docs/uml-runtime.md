@@ -130,6 +130,14 @@ uml-gpu-bench
 3. 客体在 `wl_buffer.release` 后销毁本次提交的代理。Smithay 释放最后一个引用后，TAWC 在合成线程插入 EGL fence，事件循环在 GPU 完成采样后通知生产者。VirGL 还要求本次资源已销毁，按 EGLDisplay 和尺寸复用 AHB 与 EGLImage。每个渲染子进程最多缓存 6 个，合计按 RGBA 估算上限为 64 MiB。TAWC 在系统提供 `AHardwareBuffer_getId` 时按分配 ID 缓存最多 8 个外部纹理，按同样方法限制为 64 MiB，闲置 5 秒后可淘汰。实际 gralloc 对齐、在用图像及其他驱动对象另计。后台无 Android Surface 时仍清理 Smithay 的延迟删除队列。此处直显仅指 GPU 共享渲染结果，仍需 TAWC 合成。
 4. 关闭直显、协商失败、局部更新或导入失败时保留 `wl_shm` 路径。应用主动调用 `glReadPixels` 仍返回像素。`adb logcat -s UmlDisplay:I UmlWayland:I tawc-native:I` 可查看渲染器的 AHB 与回退计数、合成器的 `UML-WL AHB import` 和 X11 状态。两端计数的时点不同，须结合窗口内容判断。`uml-gpu-bench` 对两个模式各提交 120 帧，`vec0` 包含整个客体的其他网络流量。
 
+### beta17 宿主呈现
+
+参考 [iDroid 显示协议](https://github.com/tiann/iDroid/blob/b8ea48182cfe902732d334400d9440bcad430fc5/kernel/display_link.h) 的注册和逐次释放设计。实现沿用 `uml_scanout_v1` 和每帧一次性随机键。Android 私有 socket 的 Wayland 深度字新增互斥位 `0x10`（注册）和 `0x20`（复用）。两者都在七个小端 32 位字后追加小端 64 位 `AHardwareBuffer_getId`，再传本次 eventfd 和可选 acquire fence。首次注册再传 AHB 句柄，由接收端核对分配 ID、格式和尺寸。只有确认导入后两端才更新最近使用顺序，每连接最多 8 个分配和 64 MiB 名义 RGBA 容量。断线清表，无法取得稳定 ID 时逐帧传句柄。UML 客体和 X11 帧格式不变。
+
+`upstream/tawc-uml-direct.patch` 把图层与各自的 ANativeWindow 绑定。API 36 起，单个完整、无旋转、无调试着色的 Wayland AHB 使用 `ASurfaceTransaction_setBufferWithRelease`，沿用窗口的缩放和位置。父层只在路径切换或尺寸变化时刷新背景。多元素、对话框、裁剪或低版本回到 EGL。每次提交独占一份引用。Binder 回调只转交 release fence，事件循环等它可读，Smithay 与显示层都释放后再等待 EGL 采样完成。失败时放弃该次复用。提交仍需一次同步导入确认，EGLImage 缓存仍用于回退。
+
+合成线程动态加载 Android ADPF，目标为刷新周期的一半，限制在 2 至 16.67 ms，报告 `render_frame` 的实际墙钟耗时。独立窗口改变尺寸时临时请求最高 120 Hz，最后一次变动后 1.4 秒撤销。系统可以忽略请求。该会话不覆盖 UML 中的浏览器脚本线程。
+
 ### 旧盘启用原生 Wayland
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。

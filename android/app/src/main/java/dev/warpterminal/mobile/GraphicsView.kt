@@ -16,6 +16,20 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private var ready = false
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+    private var hasRateVote = false
+    private val endResize = Runnable {
+        if (hasRateVote) requestRate(0f)
+        hasRateVote = false
+    }
+
+    // A freeform transition can switch refresh rates while the guest is
+    // redrawing. Vote only during the resize burst, never pin a display mode.
+    private fun requestRate(rate: Float) {
+        if (android.os.Build.VERSION.SDK_INT >= 30 && holder.surface.isValid) {
+            runCatching { holder.surface.setFrameRate(rate, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+        }
+    }
+
     private val resize = Runnable {
         if (ready && NativeBridge.isAttached(this)) {
             NativeBridge.nativeOnActivitySurfaceChanged(windowId, surfaceWidth, surfaceHeight)
@@ -60,7 +74,20 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
             removeCallbacks(resize)
             // Send the final size from this layout pass without waiting for
             // a second vsync before the client can start its first redraw.
-            if (detached) post(resize) else postOnAnimation(resize)
+            if (detached) {
+                post(resize)
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    removeCallbacks(endResize)
+                    if (!hasRateVote) {
+                        val peak = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+                        if (peak > 60f) {
+                            requestRate(minOf(peak, 120f))
+                            hasRateVote = true
+                        }
+                    }
+                    postDelayed(endResize, 1400L)
+                }
+            } else postOnAnimation(resize)
         } else {
             ready = true
             NativeBridge.attach(this)
@@ -77,6 +104,8 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     }
 
     private fun releaseSurface() {
+        removeCallbacks(endResize)
+        endResize.run()
         removeCallbacks(resize)
         gestures.cancel()
         if (ready && NativeBridge.isAttached(this)) {

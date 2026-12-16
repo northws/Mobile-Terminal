@@ -12,7 +12,7 @@ static int AHardwareBuffer_sendHandleToUnixSocket(AHardwareBuffer *b, int fd) {
 STUB
 cc -D_GNU_SOURCE -Wall -Wextra -Werror -I"$work" "$root/test-uml-sync.c" -o "$work/sync"
 UML_DISPLAY_SOCKET="$work/socket" "$work/sync"
-echo 'UML scanout sync fds, rejection, retirement and idle reconnect passed'
+echo 'UML scanout registration, reuse, eviction, rejection, late release and idle reconnect passed'
 mkdir "$work/epoxy"
 : >"$work/android/hardware_buffer.h"
 : >"$work/epoxy/egl.h"
