@@ -8,6 +8,23 @@ import sys
 source_path = Path(sys.argv[1])
 source = source_path.read_text(encoding="utf-8")
 replacements = (
+    # Use larger segments only on the private VirGL, Wayland and video sockets.
+    # Match the BESS receive MTU in UmlEnvironment. Leave UDP, Docker and
+    # all other TCP flows at 1500 and keep their advertised MSS unchanged.
+    (
+        'static const int MAX_FRAME = 14 + 1500;',
+        'static const int BRIDGE_MTU = 7600;\n'
+        'static const int MAX_FRAME = 14 + BRIDGE_MTU;',
+    ),
+    (
+        '    size_t chunk_limit = (size_t)MAX_FRAME - ETH_HLEN - IP_HLEN_MIN - TCP_HLEN_MIN;',
+        '    const bool bridge = c.h_ip == g_gw_ip && c.h_port >= 4050 && c.h_port <= 4052;\n'
+        '    size_t chunk_limit = (bridge ? BRIDGE_MTU : MTU) - IP_HLEN_MIN - TCP_HLEN_MIN;',
+    ),
+    (
+        '        size_t mss = (size_t)MAX_FRAME - ETH_HLEN - IP_HLEN_MIN - TCP_HLEN_MIN;',
+        '        size_t mss = MTU - IP_HLEN_MIN - TCP_HLEN_MIN;',
+    ),
     # A SYN without an MSS option makes Linux use 536-byte IPv4 segments.
     # Match the MTU of vec0, particularly for Chromium texture transfers.
     (
@@ -20,7 +37,8 @@ replacements = (
         '    t[12] = (uint8_t)((header / 4) << 4);\n'
         '    if (flags & TCP_SYN) {\n'
         '        t[20] = 2; t[21] = 4;\n'
-        '        wr16(t + 22, MTU - IP_HLEN_MIN - TCP_HLEN_MIN);\n'
+        '        const bool bridge = src_ip == g_gw_ip && sport >= 4050 && sport <= 4052;\n'
+        '        wr16(t + 22, (bridge ? BRIDGE_MTU : MTU) - IP_HLEN_MIN - TCP_HLEN_MIN);\n'
         '    }',
     ),
     (

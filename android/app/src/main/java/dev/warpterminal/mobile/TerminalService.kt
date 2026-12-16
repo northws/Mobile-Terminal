@@ -331,7 +331,7 @@ class TerminalService : Service() {
                     } else if (native && !uml.hasCurrentGpuTools()) {
                         // Existing guests can keep using their original WSI and VirGL protocol.
                         uml.offerWaylandGpu()
-                        umlNotice = "已提供离线升级包。更新客体工具可启用 Chromium WebGPU 兼容模式、视频播放和 Vulkan 描述符索引。"
+                        umlNotice = "已提供离线升级包。更新客体工具和启动脚本后可使用新的视频播放命令。AHB 直显需要 Android 13 或更高版本。"
                     } else {
                         umlNotice = if (gpuBrowser) "正在通过 VirGL 启动 WebGL 示例。"
                             else "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"

@@ -71,7 +71,13 @@ static void packet(size_t size, int encode) {
             frames = length();
             unsigned rendered = length();
             if (!rendered || rendered > frames) die("invalid rendered count");
-            fprintf(stderr,"Surface submitted=%u rendered=%u pixel_bytes=0\n",frames,rendered);
+            if (playing == 5 && getenv("UML_VIDEO_OUTPUT") && !strcmp(getenv("UML_VIDEO_OUTPUT"), "ahb")) {
+                uint32_t counts[] = {htonl(frames), htonl(rendered)};
+                if (fwrite(counts, sizeof(counts), 1, sink) != 1) die("report write failed");
+            }
+            if (playing == 5)
+                fprintf(stderr,"AHB submitted=%u committed=%u pixel_bytes=0\n",frames,rendered);
+            else fprintf(stderr,"Surface submitted=%u rendered=%u pixel_bytes=0\n",frames,rendered);
             continue;
         }
         if (len > LIMIT || (!encode && len != pixels*3/2)) die("bad output packet size");
@@ -149,8 +155,9 @@ int main(int argc, char **argv) {
     testing = argc == 2 && !strcmp(argv[1],"--check");
     int enc = argc == 6 && !strcmp(argv[1],"encode");
     int dec = argc == 5 && !strcmp(argv[1],"decode");
-    playing = argc == 5 && !strcmp(argv[1],"play");
-    if (!testing && !enc && !dec && !playing) die("use --check | encode W H FPS BPS < in.i420 > out.h264 | decode W H FPS < in.h264 > out.i420 | play W H FPS < in.h264");
+    if (argc == 5 && !strcmp(argv[1],"play")) playing = 3;
+    if (argc == 5 && !strcmp(argv[1],"play-ahb")) playing = 5;
+    if (!testing && !enc && !dec && !playing) die("use --check | encode W H FPS BPS < in.i420 > out.h264 | decode W H FPS < in.h264 > out.i420 | play W H FPS < in.h264 | play-ahb W H FPS < in.h264");
     unsigned w=testing?320:number(argv[2],64,1920), h=testing?240:number(argv[3],64,1080);
     unsigned fps=testing?30:number(argv[4],1,60), rate=enc?number(argv[5],64000,20000000):1000000;
     if ((w|h)&1) die("even dimensions required");
@@ -163,7 +170,7 @@ int main(int argc, char **argv) {
     }
     if (dec || playing || testing) {
         if (testing) rewind(sink);
-        open_codec(playing ? 3 : 2,w,h,fps,rate);
+        open_codec(playing ? playing : 2,w,h,fps,rate);
         decode(testing?sink:stdin);
     }
     if (testing) { fclose(sink); puts("MediaCodec AVC: 12 I420 frames verified."); }

@@ -68,9 +68,9 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
     private fun stream(peer: LocalSocket, input: DataInputStream, output: DataOutputStream) {
         require(input.readInt() == 0x554d5631) // UMV1, big endian
         val mode = input.readInt()
-        require(mode in 1..4)
+        require(mode in 1..5 && (mode != 5 || android.os.Build.VERSION.SDK_INT >= 33))
         val encode = mode == 1
-        val play = mode == 3
+        val play = mode == 3 || mode == 5
         val width = input.readInt()
         val height = input.readInt()
         val fps = input.readInt()
@@ -97,27 +97,35 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
         val video = if (play) UmlVideo(width.toFloat() / height) {
             runCatching { peer.shutdownInput() }
         } else null
+        var hardware: UmlVideoOutput? = null
         try {
             if (video != null) player.active = video
-            codec.configure(fmt, video?.awaitSurface(), null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
+            val target = video?.awaitSurface()
+            if (mode == 5 && android.os.Build.VERSION.SDK_INT >= 33) {
+                hardware = UmlHardwareVideo(checkNotNull(video), width, height)
+            }
+            codec.configure(fmt, hardware?.surface ?: target, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
             val rendered = java.util.concurrent.atomic.AtomicInteger()
-            if (play) codec.setOnFrameRenderedListener({ _, _, _ -> rendered.incrementAndGet() },
+            if (mode == 3) codec.setOnFrameRenderedListener({ _, _, _ -> rendered.incrementAndGet() },
                 android.os.Handler(android.os.Looper.getMainLooper()))
             codec.start()
             val id = codec.name.toByteArray(Charsets.US_ASCII)
             output.writeInt(id.size)
             output.write(id)
             output.flush()
-            pump(codec, input, output, encode, width, height, fps, video, rendered, mode == 4)
+            pump(codec, input, output, encode, width, height, fps, video, hardware?.committed ?: rendered, mode == 4, hardware)
         } finally {
-            if (video != null && player.active === video) player.active = null
-            codec.release()
+            try { codec.release() } finally {
+                try { hardware?.close() } finally {
+                    if (video != null && player.active === video) player.active = null
+                }
+            }
         }
     }
 
     private fun pump(codec: MediaCodec, input: DataInputStream, output: DataOutputStream,
                      encode: Boolean, w: Int, h: Int, fps: Int, video: UmlVideo?,
-                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean) {
+                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?) {
         val frame = ByteArray(if (video == null) w * h * 3 / 2 else 0)
         var nextFrame = 0L
         var submitted = 0
@@ -167,7 +175,10 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                         Thread.sleep(3)
                     }
                     check(!stopped && !video.cancelled)
-                    codec.releaseOutputBuffer(slot, nextFrame)
+                    if (hardware != null) {
+                        codec.releaseOutputBuffer(slot, true)
+                        hardware.present()
+                    } else codec.releaseOutputBuffer(slot, nextFrame)
                     nextFrame += 1_000_000_000L / fps
                     submitted++
                 } else try {
@@ -195,6 +206,10 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                             SystemClock.elapsedRealtime() < until) Thread.sleep(10)
                         val count = rendered.get()
                         check(!video.cancelled && !stopped && count in 1..submitted)
+                        if (hardware != null) {
+                            android.util.Log.i("UmlMedia", "AHB submitted=$submitted committed=$count pixel_bytes=0")
+                            Thread.sleep(1000L / fps)
+                        }
                         output.writeInt(8)
                         output.writeInt(submitted)
                         output.writeInt(count)

@@ -10,9 +10,11 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认 1 核、2048 MiB 内存、16 GiB 稀疏磁盘。首次安装或正常关机后，在「设置 → Linux 环境」按整数填写 CPU 核心数和内存（MiB），点击「保存核心数和内存」后启动。可选 1 至设备逻辑核心数，内核上限 64。内存可选 256 MiB 至 Android 报告的物理内存总量。请给 Android 留足内存。详见[多核验证](docs/uml-runtime.md#多核和客体内存)。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta15 新盘默认以 `desktop` 登录。** 预装 `sudo`，`~/Downloads` 对应系统选择器的交换目录。为便于离线使用，`desktop` 可免密 `sudo` 并加入 `docker` 组。该账号下的应用也能获得客体 root 权限，请只运行可信软件。Android 无需 root。旧盘保留原登录设置，未改动的 beta13 盘可[手动离线升级](docs/uml-runtime.md#升级-beta13-桌面)。
+**0.3.0-beta16** 在 Android 13 及以上增加本地 H.264 的 [AHardwareBuffer 直显](docs/uml-chromium.md#视频验收)。用 `uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/clip.h264` 打开控制页，参数需与实际裸流一致。画面由 Android 独立图层合成。普通网页视频仍经 I420 返回 Chromium，Bing 首页首次滚动仍可能卡顿。[实测记录](docs/verification.md) 分开列出各条路径的结果。
 
-首次启动 UML 后，程序坞自动收录带可见 `.desktop` 入口的图形应用。安装、卸载或修改图标后，保持程序坞打开即可看到更新。独立窗口失去焦点后，只要 Android 仍保留显示表面，TAWC 就会继续呈现。最大化时会合并同一帧内的尺寸变化。
+**新盘默认以 `desktop` 登录。** 预装 `sudo`，`~/Downloads` 对应系统选择器的交换目录。为便于离线使用，`desktop` 可免密 `sudo` 并加入 `docker` 组。该账号下的应用也能获得客体 root 权限，请只运行可信软件。Android 无需 root。旧盘保留原登录设置，未改动的 beta13 盘可[手动离线升级](docs/uml-runtime.md#升级-beta13-桌面)。
+
+首次启动 UML 后，程序坞自动收录带可见 `.desktop` 入口的图形应用。安装、卸载或修改图标后，保持程序坞打开即可看到更新。独立窗口失去焦点后，只要 Android 仍保留显示表面，TAWC 就会继续呈现。最大化和还原时，独立窗口在当前布局结束后发送合并后的尺寸。
 
 **新装 UML 默认使用原生 Wayland。** 客体通过 Waypipe 连接 Android 内的 TAWC 合成器，关闭 Xwayland 和 X11 转发。普通 Mousepad、Chromium 和 Electron 入口保留软件绘制。已有磁盘请先备份并[离线更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)。正常关机后可在「设置 → 硬件加速」切换原生 Wayland 和 X11 兼容模式，后者保留 xeyes 和 GLX。
 

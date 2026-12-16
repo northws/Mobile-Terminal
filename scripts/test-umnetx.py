@@ -104,20 +104,26 @@ def exercise(process, listener, path, port, resolver):
         with peer:
             synack = guest.recv(2048)
             assert synack[47] & 0x12 == 0x12
-            assert synack[46] >> 4 == 6 and synack[54:58] == struct.pack('!BBH', 2, 4, 1460)
+            mss = 7560 if port in (4050, 4051, 4052) else 1460
+            assert synack[46] >> 4 == 6 and synack[54:58] == struct.pack('!BBH', 2, 4, mss)
             ack = (struct.unpack_from('!I', synack, 38)[0] + 1) & 0xffffffff
             guest.sendall(guest_packet(port, 16, ack))
-            peer.sendall(b'hello')
+            payload = bytes(range(256)) * 72
+            peer.sendall(payload)
             peer.shutdown(socket.SHUT_WR)
             data = bytearray()
-            for _ in range(8):
-                packet = guest.recv(2048)
-                data.extend(packet[34 + (packet[46] >> 4) * 4:])
+            largest = 0
+            for _ in range(32):
+                packet = guest.recv(8192)
+                part = packet[34 + (packet[46] >> 4) * 4:]
+                assert len(part) <= mss
+                largest = max(largest, len(part))
+                data.extend(part)
                 if packet[47] & 1:
                     break
             else:
                 raise AssertionError('missing FIN')
-            assert data == b'hello'
+            assert data == payload and largest == mss
             # Keep the guest end open. POLLIN on the host FD is now permanent.
             before = cpu_seconds(process)
             time.sleep(0.8)

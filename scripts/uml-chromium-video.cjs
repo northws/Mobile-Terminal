@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
+const direct = process.env.UML_VIDEO_OUTPUT === 'ahb';
 const [width, height, fps, file, ...args] = process.argv.slice(2);
 if (!file || !args.length || ![width, height, fps].every(x => /^[1-9][0-9]{0,3}$/.test(x)) ||
     width < 64 || width > 1920 || height < 64 || height > 1080 || ((width | height) & 1) || fps > 60) {
@@ -27,16 +28,20 @@ const server = http.createServer((req, res) => {
         res.writeHead(403).end();
     } else if (req.url === token) {
         res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
-        res.end(page.replace('WIDTH, HEIGHT, FPS', [width, height, fps].join(',')));
+        res.end(page.replace('WIDTH, HEIGHT, FPS', [width, height, fps].join(',')).replace('/*AHB*/false', String(direct)));
     } else if (!started && req.url === token + 'frames' && req.headers['sec-fetch-site'] === 'same-origin') {
         started = true;
         const input = fs.openSync(file, 'r');
         try {
-            decoder = spawn('/usr/local/bin/uml-media', ['decode', width, height, fps],
+            decoder = spawn('/usr/local/bin/uml-media', [direct ? 'play-ahb' : 'decode', width, height, fps],
                 {stdio: [input, 'pipe', 'inherit']});
         } finally { fs.closeSync(input); }
         res.writeHead(200, {'Content-Type': 'application/octet-stream'});
         // Do not translate a truncated stream or a codec failure into clean EOF.
+        if (direct) {
+            // In direct mode only two counters reach Chromium after EOS.
+            res.flushHeaders();
+        }
         decoder.stdout.pipe(res, {end:false});
         decoder.stdout.once('error', () => res.destroy());
         decoder.once('close', code => code === 0 ? res.end() : res.destroy());

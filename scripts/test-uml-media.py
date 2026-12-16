@@ -38,7 +38,7 @@ def packet(data):
     return struct.pack('!I', len(data)) + data
 
 
-def run(mode, data, inputs, outputs, *, invalid=False, oversized=False):
+def run(mode, data, inputs, outputs, *, invalid=False, oversized=False, report=False):
     args = [client, mode, '64', '64', '25']
     if mode == 'encode':
         args.append('800000')
@@ -49,12 +49,13 @@ def run(mode, data, inputs, outputs, *, invalid=False, oversized=False):
         host.settimeout(3)
         fd = child.fileno()
         proc = subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                pass_fds=(fd,), env={**os.environ, 'TEST_PEER': str(fd)})
+                                pass_fds=(fd,), env={**os.environ, 'TEST_PEER': str(fd),
+                                                   'UML_VIDEO_OUTPUT': 'ahb' if report else 'canvas'})
         child.close()
         try:
             with host:
                 header = struct.unpack('!6I', read_exact(host, 24))
-                assert header == (0x554d5631, {'encode': 1, 'decode': 2, 'play': 3}[mode], 64, 64, 25,
+                assert header == (0x554d5631, {'encode': 1, 'decode': 2, 'play': 3, 'play-ahb': 5}[mode], 64, 64, 25,
                                   800000 if mode == 'encode' else 1000000)
                 for b in packet(b'test-avc'):
                     host.sendall(bytes([b]))
@@ -69,7 +70,7 @@ def run(mode, data, inputs, outputs, *, invalid=False, oversized=False):
                         host.sendall(b''.join(map(packet, outputs)) + packet(b''))
                 out, err = proc.communicate(timeout=4)
                 assert (proc.returncode == 0) == (not invalid and not oversized), err
-                assert out == (b'' if mode == 'play' else b''.join(outputs))
+                assert out == (b'' if mode.startswith('play') and not report else b''.join(outputs))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -86,6 +87,9 @@ with tempfile.TemporaryDirectory() as tmp:
     run('decode', first + second, [first, second], [picture, picture])
     run('encode', picture * 2, [picture, picture], [first, second])
     run('play', first + second, [first, second], [struct.pack('!II', 2, 2)])
+    run('play-ahb', first + second, [first, second], [struct.pack('!II', 2, 2)])
+    run('play-ahb', first + second, [first, second], [struct.pack('!II', 2, 1)], report=True)
+    run('play-ahb', first, [first], [], oversized=True)
     run('play', first, [first], [], oversized=True)
     run('decode', first, [first], [], oversized=True)
     run('decode', b'not Annex B', [], [], invalid=True)

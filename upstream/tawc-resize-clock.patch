@@ -1,0 +1,53 @@
+--- a/compositor/src/vsync.rs
++++ b/compositor/src/vsync.rs
+@@ -129,6 +129,8 @@
+ /// `query-state`.
+ #[derive(Default)]
+ pub struct FrameClock {
++    /// Bound the low-latency path to the freeform transition.
++    pub resize_until: Option<std::time::Instant>,
+     /// Vsync ticks received. Stays put while idle.
+     pub ticks: u64,
+     /// Estimated vsync count (MSC), advanced across skipped vsyncs.
+--- a/compositor/src/event_loop.rs
++++ b/compositor/src/event_loop.rs
+@@ -1107,7 +1107,10 @@
+     let (vsync, vsync_channel) = crate::vsync::Vsync::spawn()?;
+     loop_handle.insert_source(vsync_channel, |event, _, data: &mut TawcState| {
+         if let ChannelEvent::Msg(VsyncEvent { time_ns }) = event {
+-            frame_tick(data, time_ns);
++            // A late Choreographer callback must not move the clock backwards.
++            if time_ns > data.frame_clock.last_vsync_ns {
++                frame_tick(data, time_ns);
++            }
+         }
+     })?;
+
+@@ -1266,6 +1269,19 @@
+     }
+
+     if (data.needs_render || data.frame_callbacks_pending) && visible_host_renderable(data) {
++        // A mode switch can delay the next Choreographer callback even
++        // when a new client buffer is ready. During resize, deliver that
++        // frame if a full refresh period has already elapsed. EGL and
++        // SurfaceFlinger still pace the actual presentation.
++        if data.needs_render && data.frame_callbacks_pending
++            && data.frame_clock.resize_until.is_some_and(|until| std::time::Instant::now() < until)
++        {
++            let now = monotonic_now().as_nanos() as i64;
++            if now - data.frame_clock.last_vsync_ns >= data.output_refresh_period().as_nanos() as i64 {
++                frame_tick(data, now);
++                if !data.needs_render { return; }
++            }
++        }
+         vsync.request();
+     }
+ }
+@@ -1516,6 +1532,7 @@
+             data.sync_advertised_output_to_host_if_visible(&activity_id);
+             data.sync_desktop_hosts();
+             reconfigure_toplevels(data, Some(&activity_id));
++            data.frame_clock.resize_until = Some(std::time::Instant::now() + Duration::from_millis(900));
+             data.dirty_hosts.insert(activity_id);
+             data.needs_render = true;
+         }

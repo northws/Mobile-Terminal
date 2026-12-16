@@ -37,7 +37,7 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             else -> AndroidView(
-                factory = { context -> GraphicsView(context, tab.windowId).also { view = it } },
+                factory = { context -> GraphicsView(context, tab.windowId, actions.detached).also { view = it } },
                 modifier = Modifier.fillMaxSize(), onRelease = { view = null },
             )
         }

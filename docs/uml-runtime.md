@@ -45,7 +45,9 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 点击条目仅传递 `.desktop` ID 的 SHA-256。客体重新校验可见性，由 GIO 解析参数并启动应用。普通用户无法直接访问控制目录。需要特定 X11 扩展的程序仍可能需要切换兼容模式。调试时可用 `uml-desktop scan` 查看当前列表。
 
-独立窗口各自绑定 Android Surface。TAWC 对仍绑定的窗口发送帧回调，按窗口记录损伤、绘制和呈现反馈。焦点控制输入。Android 销毁 Surface 后停止呈现，重建后再绑定。最大化时 Android 每帧最多提交一次新尺寸，合成器只重新配置对应窗口，保留原始分辨率。
+独立窗口各自绑定 Android Surface。TAWC 对仍绑定的窗口发送帧回调，按窗口记录损伤、绘制和呈现反馈。焦点控制输入。Android 销毁 Surface 后停止呈现，重建后再绑定。最大化和还原时 Android 合并同一轮布局中的新尺寸，合成器只重新配置对应窗口，保留原始分辨率。
+
+`upstream/tawc-resize-clock.patch` 只在尺寸改变后 900 毫秒内检查待处理的帧。如果客体已经提交画面且距离上次回调已超过一个刷新周期，TAWC 可以先处理该帧，并跳过随后到达的过期回调。呈现仍由 EGL 和 SurfaceFlinger 调度。没有新的客体提交时不会为了缩放轮询绘制。
 
 ## 升级 beta13 桌面
 
@@ -68,9 +70,11 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 ## 网络与 Docker
 
+Beta16 的 BESS `vec0` 支持 7600 字节 MTU。umnetx 只在通往私有网关 4050、4051 和 4052 的 VirGL、Waypipe 和媒体 TCP 连接上使用 7560 字节 MSS。其他 TCP 连接继续使用 1460，UDP 仍受 1500 字节 MTU 限制。新启动脚本将默认路由 MTU 设为 1500。旧盘保留旧路由设置，升级启动脚本后生效。
+
 [umnetx](https://github.com/AAQWQ11/umnetx/tree/b8a0db56d827bd21f776cb5ef1835383bfcf1d9b) 先在私有目录建立 `AF_UNIX/SOCK_SEQPACKET` 监听。UML 的 `vec0:transport=bess` 通过该连接交付以太网帧。客体使用 `10.0.2.15/24`、MAC `02:00:00:00:00:01`、网关 `10.0.2.2` 和 DNS `10.0.2.3`。辅助进程负责 ARP、DNS、TCP 和 UDP，使用 Android 普通网络套接字，无需宿主 TAP 或管理宿主 iptables。IPv6 未转发。ICMP 回应由辅助程序合成，不能用 ping 判断互联网可用性。
 
-Beta13 的 `scripts/patch-umnetx.py` 引入 `umnetx-udp.inc`。网络线程用同一个 `poll` 等待 UDP、TCP、Waypipe、VirGL 和媒体流。DNS 请求逐个尝试配置的上游，每次最多等待约 3 秒，核对响应标记和事务 ID。普通 UDP 按四元组复用，空闲 30 秒回收。总计最多保留 128 条，超过上限丢弃新请求。UDP 不再同步等回包，避免拖住并行的 TCP 和图形流。平板连续滚动 Bing 时曾触发 `vec0: Budget exhausted after napi rescheduled`。`upstream/uml-vector-napi.patch` 修复 UML 驱动的轮询预算处理。零预算时只处理发送，收满预算时将重新轮询交给网络核心，避免驱动同时完成并重新调度。两个页大小的内核共用此补丁。虚拟网卡 MTU 为 1500，SYN 应答声明 MSS 1460，减少客体使用 536 字节保守分段的开销。
+Beta13 的 `scripts/patch-umnetx.py` 引入 `umnetx-udp.inc`。网络线程用同一个 `poll` 等待 UDP、TCP、Waypipe、VirGL 和媒体流。DNS 请求逐个尝试配置的上游，每次最多等待约 3 秒，核对响应标记和事务 ID。普通 UDP 按四元组复用，空闲 30 秒回收。总计最多保留 128 条，超过上限丢弃新请求。UDP 不再同步等回包，避免拖住并行的 TCP 和图形流。平板连续滚动 Bing 时曾触发 `vec0: Budget exhausted after napi rescheduled`。`upstream/uml-vector-napi.patch` 修复 UML 驱动的轮询预算处理。零预算时只处理发送，收满预算时将重新轮询交给网络核心，避免驱动同时完成并重新调度。两个页大小的内核共用此补丁。Beta13 的虚拟网卡 MTU 为 1500，SYN 应答声明 MSS 1460，减少客体使用 536 字节保守分段的开销。
 
 构建脚本合并上游 Docker 配置，显式检查 namespaces、cgroup BPF、overlayfs、veth、bridge、iptables 和 nftables 等选项。Docker 的网络规则作用在客体内核。首次点击 Docker 或执行 `mobile-terminal-docker` 时，脚本取得启动锁，先等待 containerd 套接字出现，再通过 `--containerd` 启动 dockerd，轮询本地 Unix API。服务就绪后可执行以下命令。
 
@@ -130,7 +134,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-Beta14 等已有 `wayland-gpu-v13` 标记的磁盘不会自动收到新工具。请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+Beta16 用 `wayland-gpu-v16` 标记识别新版工具。Beta13 至 Beta15 也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -146,19 +150,19 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '2ca7e16881b8b531a8a3bf1696616e759b42398589aea1c4815ed61726a74973  virgl-guest.tar' | sha256sum -c -
-    echo '8241852ac7d3a2d21b45d6bc2a61c995100d40cf73770099397353e414453fc1  wayland-guest.tar' | sha256sum -c -
+    echo '31fa28f4dfdaa5c9223c2d2ee63ffe958b1e8ca11eb29a4602493e992e84682b  virgl-guest.tar' | sha256sum -c -
+    echo 'b9c84319262c1ee6816090f370c26e83297dc7000b1c5a891ebf7066d3d9f246  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v15
+    test ! -e /umarm-init.before-wayland-v16
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v15
+    ln /umarm-init /umarm-init.before-wayland-v16
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -246,6 +250,8 @@ uml-media play 640 360 24 < /host/Downloads/clip.h264
 ```
 
 umnetx 把客体 `10.0.2.2:4052` 转发到本应用私有 `media.sock`，宿主核对连接端 UID，不对外开放 TCP。`UmlMediaBridge` 只选择系统报告为硬件加速的 AVC 编解码器。`encode` 和 `decode` 还要求灵活 YUV420，按裁剪范围、行距和像素步长转换 Android Image。流末尾发送 EOS 并排空缓冲区，失败或断开时释放编解码器。UMV1 模式 1、2 分别接收、发送 I420，模式 3 直接送入 Android Surface。Beta13 新增模式 4，输入为按解码顺序排列的 Annex B 访问单元，输出为 I420。双向非空包在 32 位大端长度后插入 64 位大端有符号微秒 PTS，长度只计算负载。零长度输入表示 EOS，零长度输出结束本轮，可有零帧或多帧。Chromium 适配器使用实际输出时间戳处理 B 帧。详见[视频验收](uml-chromium.md#视频验收)。
+
+Beta16 在 API 33 起支持 UMV1 模式 5。`uml-media play-ahb` 将压缩访问单元发给 MediaCodec。`ImageReader` 用 `PRIVATE` 格式接收帧，按裁剪、尺寸和色彩空间通过 `SurfaceControl.Transaction` 提交硬件缓冲区和获取栅栏。释放栅栏在单独线程等待，持有图片直到合成器归还。EOS 时返回一个 8 字节负载，两个大端无符号 32 位整数分别记录提交帧数和已确认事务数。整个过程中不会把解码后的像素传回 UML。普通网页视频仍使用模式 4。
 
 ### Chromium 和 Electron 关窗
 
@@ -345,7 +351,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '2ca7e16881b8b531a8a3bf1696616e759b42398589aea1c4815ed61726a74973  virgl-guest.tar' | sha256sum -c -
+    echo '31fa28f4dfdaa5c9223c2d2ee63ffe958b1e8ca11eb29a4602493e992e84682b  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

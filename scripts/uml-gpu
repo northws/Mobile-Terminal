@@ -2,7 +2,7 @@
 # Restrict virpipe to the requested program. The normal desktop stays on software GL.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-video-ahb W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
@@ -50,7 +50,7 @@ if [[ $1 == --vulkan || $1 == --turnip || $1 == --vulkan14 || $1 == --turnip14 ]
 fi
 if [[ $1 == --vulkan-check ]]; then exec /usr/local/bin/uml-vk-check; fi
 if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
-      $1 == --chromium-webgpu || $1 == --chromium-video || $1 == --chromium-uml ]]; then
+      $1 == --chromium-webgpu || $1 == --chromium-video || $1 == --chromium-video-ahb || $1 == --chromium-uml ]]; then
     # Do not inherit root's profile. Re-enter after runuser has sanitized the
     # dynamic loader environment. Keep the renderer sandbox enabled.
     if (( EUID == 0 )); then
@@ -106,9 +106,14 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
             flags+=(--use-webgpu-adapter=opengles --force-webgpu-compat)
             profile+=-webgpu
             (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgpu.html
-        elif [[ $browser == --chromium-video ]]; then
-            (( $# == 4 )) || { echo 'Usage: uml-gpu --chromium-video W H FPS /absolute/path.h264' >&2; exit 2; }
+        elif [[ $browser == --chromium-video || $browser == --chromium-video-ahb ]]; then
+            (( $# == 4 )) || { echo "Usage: uml-gpu $browser W H FPS /absolute/path.h264" >&2; exit 2; }
             flags+=(--no-first-run --disable-background-mode)
+            if [[ $browser == --chromium-video-ahb ]]; then
+                export UML_VIDEO_OUTPUT=ahb
+            else
+                export UML_VIDEO_OUTPUT=canvas
+            fi
             set -- /usr/local/lib/uml-webgpu/node /usr/local/lib/uml-webgpu/uml-chromium-video.cjs "$@" "${flags[@]}"
         fi
         (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
@@ -124,7 +129,7 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
             export LD_LIBRARY_PATH=/usr/local/lib/uml-vk14${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
             export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml14.json VK_ICD_FILENAMES=/usr/local/lib/uml-gpu/uml14.json
             set -- "$binary" --user-data-dir="$profile-uml" --no-first-run "${flags[@]}" "$@"
-        elif [[ $browser != --chromium-video ]]; then
+        elif [[ $browser != --chromium-video && $browser != --chromium-video-ahb ]]; then
             set -- chromium --user-data-dir="$profile" --no-first-run "${flags[@]}" "$@"
         fi
     else

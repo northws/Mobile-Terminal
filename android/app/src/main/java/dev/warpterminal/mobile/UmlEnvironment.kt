@@ -169,7 +169,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         prepareRunner()
         val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
             UmlAction.entries.map { "req-${it.request}" } +
-            listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13",
+            listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13", "wayland-gpu-v16",
                 "draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
@@ -220,7 +220,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             "rw",
             "init=/umarm-init",
             "hostfs=${shared.path}",
-            "vec0:transport=bess,src=${umlSocket.path},dst=${netSocket.path},mac=02:00:00:00:00:01",
+            "vec0:transport=bess,mtu=7600,src=${umlSocket.path},dst=${netSocket.path},mac=02:00:00:00:00:01",
             "panic=-1",
             "con=null",
             "con0=fd:0,fd:1",
@@ -369,7 +369,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     fun booted() = guest?.isAlive == true
-    fun hasCurrentGpuTools() = File(control, "wayland-gpu-v13").isFile
+    fun hasCurrentGpuTools() = File(control, "wayland-gpu-v16").isFile
     fun hasWaylandGpu() = File(control, "wayland-gpu-v7").isFile
 
     suspend fun offerWaylandGpu() {

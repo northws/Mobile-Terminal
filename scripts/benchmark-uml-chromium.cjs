@@ -178,9 +178,15 @@ async function run() {
             const middle = await seek(video.duration / 2);
             if (!middle || !video.paused) throw Error('Paused seek failed');
             await seek(0);
+            // Seek preroll is included in the cumulative browser counters.
+            const before = video.getVideoPlaybackQuality();
+            const start = performance.now();
             const done = new Promise((resolve, reject) => {
                 video.onended = () => resolve({width:video.videoWidth, height:video.videoHeight,
-                    middle, frames:video.getVideoPlaybackQuality().totalVideoFrames,
+                    middle, playbackMs:Math.round(performance.now()-start), duration:video.duration,
+                    playbackFrames:video.getVideoPlaybackQuality().totalVideoFrames - before.totalVideoFrames,
+                    playbackDropped:video.getVideoPlaybackQuality().droppedVideoFrames - before.droppedVideoFrames,
+                    frames:video.getVideoPlaybackQuality().totalVideoFrames,
                     dropped:video.getVideoPlaybackQuality().droppedVideoFrames});
                 video.onerror = () => reject(Error('Decode failed'));
             });

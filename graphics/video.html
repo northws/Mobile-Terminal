@@ -10,14 +10,25 @@ p {margin:0}
 <script>
 'use strict';
 const [width, height, fps] = [WIDTH, HEIGHT, FPS];
+const direct = /*AHB*/false;
 const canvas = document.querySelector('canvas');
 const info = document.querySelector('p');
 canvas.width = width;
 canvas.height = height;
-const ctx = canvas.getContext('2d', {alpha:false});
+if (direct) canvas.remove();
+const ctx = direct ? null : canvas.getContext('2d', {alpha:false});
 async function play() {
+    if (direct) info.textContent = '正在 Android 窗口播放 · 关闭此页可停止';
     const response = await fetch('frames');
     if (!response.ok) throw Error('请从终端重新打开视频');
+    if (direct) {
+        const report = new DataView(await response.arrayBuffer());
+        if (report.byteLength !== 8 || !report.getUint32(0)) throw Error('未收到硬件播放结果');
+        const submitted = report.getUint32(0), committed = report.getUint32(4);
+        info.textContent = `Android 硬件播放完成 · 提交 ${submitted} 帧 · 合成器确认 ${committed} 帧`;
+        document.title = `MediaCodec AHB ${committed}/${submitted}`;
+        return;
+    }
     const stream = response.body.getReader();
     const frame = new Uint8Array(width * height * 3 / 2);
     let filled = 0, count = 0, start;

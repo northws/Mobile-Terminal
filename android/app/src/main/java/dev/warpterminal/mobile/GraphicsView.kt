@@ -12,7 +12,7 @@ import android.view.inputmethod.InputConnection
 import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.compositor.TawcInputConnection
 
-internal class GraphicsView(context: Context, val windowId: String) : SurfaceView(context), SurfaceHolder.Callback {
+internal class GraphicsView(context: Context, val windowId: String, private val detached: Boolean) : SurfaceView(context), SurfaceHolder.Callback {
     private var ready = false
     private var surfaceWidth = 0
     private var surfaceHeight = 0
@@ -58,7 +58,9 @@ internal class GraphicsView(context: Context, val windowId: String) : SurfaceVie
         if (ready) {
             // Freeform maximize can report several intermediate sizes per frame.
             removeCallbacks(resize)
-            postOnAnimation(resize)
+            // Send the final size from this layout pass without waiting for
+            // a second vsync before the client can start its first redraw.
+            if (detached) post(resize) else postOnAnimation(resize)
         } else {
             ready = true
             NativeBridge.attach(this)

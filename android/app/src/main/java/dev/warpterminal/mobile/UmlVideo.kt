@@ -26,6 +26,9 @@ import java.util.concurrent.TimeUnit
 internal class UmlVideo(val aspect: Float, private val interrupt: () -> Unit) {
     private val ready = CountDownLatch(1)
     @Volatile private var surface: Surface? = null
+    @Volatile var parent: android.view.SurfaceControl? = null
+    @Volatile var bounds = 0 to 0
+        private set
     @Volatile var cancelled = false
         private set
 
@@ -44,9 +47,11 @@ internal class UmlVideo(val aspect: Float, private val interrupt: () -> Unit) {
     val callback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
             surface = holder.surface
+        }
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            bounds = width to height
             ready.countDown()
         }
-        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
         override fun surfaceDestroyed(holder: SurfaceHolder) = cancel()
     }
 }
@@ -63,7 +68,12 @@ internal fun UmlVideoDialog(player: UmlVideoPlayer) {
         Dialog(onDismissRequest = video::cancel) {
             Column(Modifier.background(Color.Black)) {
                 AndroidView(factory = { context -> SurfaceView(context).apply {
-                    holder.addCallback(video.callback)
+                    holder.addCallback(object : SurfaceHolder.Callback by video.callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            video.parent = surfaceControl
+                            video.callback.surfaceCreated(holder)
+                        }
+                    })
                     keepScreenOn = true
                 } }, modifier = Modifier.fillMaxWidth().aspectRatio(video.aspect))
                 TextButton(onClick = video::cancel) { Text("停止播放", color = Color.White) }

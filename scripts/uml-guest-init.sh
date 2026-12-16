@@ -26,7 +26,9 @@ ip link set lo up
 if ip link show vec0 >/dev/null 2>&1; then
     ip link set vec0 up
     ip address replace 10.0.2.15/24 dev vec0
-    ip route replace default via 10.0.2.2
+    # vec0 supports larger local display transfers. Keep external traffic
+    # within umnetx's ordinary Ethernet datagram limit.
+    ip route replace default via 10.0.2.2 mtu 1500
     rm -f /etc/resolv.conf
     printf 'nameserver 10.0.2.3\n' >/etc/resolv.conf
 else
@@ -171,6 +173,9 @@ if [[ -f $control/native-wayland ]]; then
                     touch "$control/wayland-gpu-v10"
                     if [[ -s /usr/local/lib/uml-gpu/webgpu.html && -s /usr/local/lib/uml-webgpu/uml-chromium-video.cjs ]]; then
                         touch "$control/wayland-gpu-v13"
+                        if [[ -x /usr/local/bin/uml-media ]] && grep -q -- '--chromium-video-ahb' /usr/local/bin/uml-gpu; then
+                            touch "$control/wayland-gpu-v16"
+                        fi
                     fi
                     if [[ -x /usr/local/bin/uml-webgpu ]]; then touch "$control/wayland-gpu-v12"; fi
                     if [[ -x /usr/local/bin/uml-media ]]; then touch "$control/wayland-gpu-v11"; fi

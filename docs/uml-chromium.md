@@ -1,6 +1,6 @@
 # UML 下的 Chromium GPU
 
-Beta15 调试 APK 的新盘同时保留 Debian Chromium 和重编的 Chromium ARM64 156.0.8078.149。原生 Wayland 下，程序坞「Chromium GPU」检测到 `/opt/chromium-uml/chrome` 后使用重编版，默认走 ANGLE GLES 和 VirGL。普通「Chromium」使用 Debian 版。覆盖安装 APK 保留旧磁盘和浏览器配置。本文的 `uml-` 测试模式选择重编版，其他模式选择 Debian 版。
+Beta16 调试 APK 的新盘同时保留 Debian Chromium 和重编的 Chromium ARM64 156.0.8078.149。原生 Wayland 下，程序坞「Chromium GPU」检测到 `/opt/chromium-uml/chrome` 后使用重编版，默认走 ANGLE GLES 和 VirGL。普通「Chromium」使用 Debian 版。覆盖安装 APK 保留旧磁盘和浏览器配置。本文的 `uml-` 测试模式选择重编版，其他模式选择 Debian 版。
 
 先在「设置 → 硬件加速」选择原生 Wayland。需要 Vulkan 时，在关机状态同时启用「客体 Vulkan ICD」。启动「VirGL 加速」，关闭示例窗口，保留控制台。旧盘请先[更新客体工具和启动脚本](uml-runtime.md#旧盘启用原生-wayland)。这些实验入口使用进程内 GPU，保留渲染进程沙箱，限可信客体。
 
@@ -82,7 +82,21 @@ uml-wayland uml-gpu --chromium-video 352 288 24 "$video/clip.h264"
 
 `--chromium-video` 只接收指定的本地逐行 Annex B H.264 裸流，尺寸须与码流相符。它以 `desktop` 身份运行 `uml-media decode`，通过客体内部回环地址的随机路径向单个 Chromium 窗口提供一次数据流，使用 `VideoFrame` 和 Canvas 显示。此路径没有音频和跳转，仍有 I420 拷贝。要求看到硬件解码器名称和「播放完毕 · 24 帧」。第二条测试 UMV1 模式 4，验证每个输出帧的 PTS、EOS 排空、帧数和整个 I420 流的 SHA-256。普通网页的 `<video>` 使用下述重编版单独验证。
 
-若要单独检查网页解码，另准备 `desktop` 可读的 H.264 MP4，例如 `/tmp/clip.mp4`。脚本使用 Chromium 的原生视频文档，暂停后跳到中点，等待跳转完成，再回到开头播放至结束。它记录总帧数、丢帧数，通过 DevTools 的 Media 事件检查解码器名字和平台状态。只有总帧数大于丢帧数且报告 `MediaCodecVideoDecoder` 和 `platform true` 才返回成功。Debian 版作为软件对照，应返回非零。通过选择器导入上面生成的 MP4。视频统计包含跳转期间的解码，不能将总计直接除以 96。较小的视频可能选择软件解码，352×288 样本实测使用 FFmpeg。
+Android 13 以上可用同一段 720p 测试片比较两种呈现路径。在构建机转换封装，不重编码。通过系统选择器导入 `avc720.h264`，在 UML 控制台依次测试。执行后一条前先关闭前一条的窗口。
+
+```sh
+ffmpeg -i avc720.mp4 -c:v copy -bsf:v h264_mp4toannexb -an -f h264 avc720.h264
+```
+
+```sh
+install -m 644 /host/Downloads/avc720.h264 /tmp/avc720.h264
+uml-media play-ahb 1280 720 24 </tmp/avc720.h264
+uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/avc720.h264
+```
+
+两条命令都用 Android MediaCodec 解码，第二条额外打开 Debian Chromium 控制页。Android 独立图层显示视频。检查图像、播放时长、解码器名、`submitted=96 committed=96 pixel_bytes=0` 和页面报告。合成器提交回调只证明事务已接收，实际呈现需另查 SurfaceFlinger 的 `UML-AVC` 图层。Android 可选择硬件叠加或 GPU 合成。两种入口均要求逐行、固定帧率 Annex B，暂不支持音频和跳转。关闭控制页或点击「停止播放」可中止播放。
+
+若要单独检查网页解码，另准备 `desktop` 可读的 H.264 MP4，例如 `/tmp/clip.mp4`。脚本使用 Chromium 的原生视频文档，暂停后跳到中点，等待跳转完成，再回到开头播放至结束。它记录总帧数、丢帧数，通过 DevTools 的 Media 事件检查解码器名字和平台状态。只有总帧数大于丢帧数且报告 `MediaCodecVideoDecoder` 和 `platform true` 才返回成功。Debian 版作为软件对照，应返回非零。通过选择器导入上面生成的 MP4。`frames` 和 `dropped` 包含跳转期间的解码。`playbackFrames` 和 `playbackDropped` 取回到开头后、开始播放前至结束的计数差，`playbackMs` 是这段播放的实际耗时。不要把总计直接除以 96。较小的视频可能选择软件解码，352×288 样本实测使用 FFmpeg。
 
 ```sh
 install -m 644 /host/Downloads/avc720.mp4 /tmp/clip.mp4
