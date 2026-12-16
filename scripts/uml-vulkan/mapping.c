@@ -9,10 +9,19 @@
 #include <time.h>
 #define CHECK(expr) do { VkResult r_ = (expr); if (r_) { fprintf(stderr,"line %d: %s returned %d\n",__LINE__,#expr,r_); return 1; } } while (0)
 #include "lifetime.h"
-struct job { VkDevice device; VkSemaphore sem; PFN_vkSignalSemaphore signal; VkResult result; };
+struct job { VkDevice device; VkQueue producer; VkSemaphore sem; PFN_vkSignalSemaphore signal; VkResult result; };
 static void *signal_later(void *data) {
     struct job *j = data;
     nanosleep(&(struct timespec){.tv_nsec=50000000}, NULL);
+    if (j->producer) {
+        uint64_t value = 3;
+        VkTimelineSemaphoreSubmitInfo timeline = {.sType=VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+            .signalSemaphoreValueCount=1,.pSignalSemaphoreValues=&value};
+        VkSubmitInfo submit = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.pNext=&timeline,
+            .signalSemaphoreCount=1,.pSignalSemaphores=&j->sem};
+        j->result = vkQueueSubmit(j->producer,1,&submit,VK_NULL_HANDLE);
+        return NULL;
+    }
     VkSemaphoreSignalInfo info = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore=j->sem, .value=3};
     j->result = j->signal(j->device, &info);
     return NULL;
@@ -44,6 +53,39 @@ static int timeline_test(VkDevice d) {
     puts("timeline: timeouts and concurrent signal passed");
     return 0;
 }
+/* An idle wait must leave the connection usable by a signal from another
+ * thread. A still-unsignalled fence also catches a premature idle return. */
+static int test_idle(VkDevice d, VkQueue q, int whole_device, VkQueue producer) {
+    struct job j = {.device=d, .producer=producer, .signal=(PFN_vkSignalSemaphore)vkGetDeviceProcAddr(d, "vkSignalSemaphore")};
+    VkSemaphoreTypeCreateInfo type = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+        .semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE};
+    VkSemaphoreCreateInfo sc = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,.pNext=&type};
+    VkFenceCreateInfo fc = {.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence;
+    CHECK(vkCreateSemaphore(d, &sc, NULL, &j.sem));
+    CHECK(vkCreateFence(d, &fc, NULL, &fence));
+    uint64_t value = 3;
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkTimelineSemaphoreSubmitInfo timeline = {.sType=VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .waitSemaphoreValueCount=1, .pWaitSemaphoreValues=&value};
+    VkSubmitInfo sub = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext=&timeline,
+        .waitSemaphoreCount=1, .pWaitSemaphores=&j.sem, .pWaitDstStageMask=&stage};
+    CHECK(vkQueueSubmit(q, 1, &sub, fence));
+    if (vkGetFenceStatus(d, fence) != VK_NOT_READY) return 2;
+    if (!producer) fprintf(stderr, "pending %s idle before delayed signal\n", whole_device ? "device" : "queue");
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, signal_later, &j)) return 3;
+    VkResult result = whole_device ? vkDeviceWaitIdle(d) : vkQueueWaitIdle(q);
+    VkResult completed = vkGetFenceStatus(d, fence);
+    pthread_join(thread, NULL);
+    CHECK(j.result);
+    CHECK(result);
+    CHECK(completed);
+    if (producer) CHECK(vkQueueWaitIdle(producer));
+    vkDestroyFence(d, fence, NULL);
+    vkDestroySemaphore(d, j.sem, NULL);
+    return 0;
+}
 int main(void) {
     const int modern = getenv("UML_VK_API") && !strcmp(getenv("UML_VK_API"), "1.4");
     VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -60,9 +102,10 @@ int main(void) {
     uint32_t family = 0;
     while (family < n && !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++family;
     if (family == n) return 2;
-    float priority = 1;
+    float priorities[2] = {1,1};
+    uint32_t count = modern && families[family].queueCount > 1 ? 2 : 1;
     VkDeviceQueueCreateInfo queue = {.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex=family, .queueCount=1, .pQueuePriorities=&priority};
+        .queueFamilyIndex=family, .queueCount=count, .pQueuePriorities=priorities};
     VkDeviceCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount=1, .pQueueCreateInfos=&queue};
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
     VkPhysicalDevice8BitStorageFeatures storage = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES,
@@ -97,8 +140,21 @@ int main(void) {
     VkQueue q;
     vkGetDeviceQueue(d, family, 0, &q);
     if (modern) {
+        VkQueue last;
+        vkGetDeviceQueue(d, family, count-1, &last);
+        if (test_idle(d, q, 0, VK_NULL_HANDLE) || test_idle(d, last, 1, VK_NULL_HANDLE)) return 14;
+        if (count == 2) {
+            unsigned rounds = getenv("UML_VK_STRESS") ? 32 : 1;
+            for (unsigned i=0; i<rounds; ++i)
+                if (test_idle(d, i%2 ? q : last, 0, i%2 ? last : q)) return 15;
+            printf("cross-queue: %u delayed timeline submits passed\n",rounds);
+        }
+        printf("timeline: queue and device idle passed (queue count %u)\n", count);
         int line = resources_test(instance, gpu, d, q);
-        if (!line && hc.hostImageCopy) line = host_copy_test(gpu, d);
+        if (!line && hc.hostImageCopy) {
+            line = host_copy_test(gpu, d, 0);
+            if (!line) line = host_copy_test(gpu, d, 1);
+        }
         else if (!hc.hostImageCopy) puts("hostImageCopy unavailable on this driver");
         if (line) { fprintf(stderr,"resource test failed at %d\n", line); return 13; }
     }

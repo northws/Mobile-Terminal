@@ -15,12 +15,12 @@ struct copy_region {
 };
 struct copy_request { uint64_t device, image; VkImageLayout layout; uint32_t count; };
 struct packed_rows { size_t bytes, rows, slices, total; };
-static bool copy_size(struct copy_region r, struct texel_block b, struct packed_rows *p) {
+static bool copy_size(struct copy_region r, struct texel_block b, size_t limit, struct packed_rows *p) {
     if (!b.bytes || !r.extent.width || !r.extent.height || !r.extent.depth || !r.layers.layerCount) return false;
     p->bytes = (1ul+(r.extent.width-1)/b.x)*b.bytes;
     p->rows = 1ul+(r.extent.height-1)/b.y;
     p->slices = (1ul+(r.extent.depth-1)/b.z)*r.layers.layerCount;
-    if (p->bytes > MAX_PACKET/p->rows || p->slices > MAX_PACKET/(p->bytes*p->rows)) return false;
+    if (p->bytes > limit/p->rows || p->slices > limit/(p->bytes*p->rows)) return false;
     p->total = p->bytes*p->rows*p->slices;
     return true;
 }
@@ -62,7 +62,7 @@ static void image_transfer(uint32_t op) {
         struct copy_region r;
         input(&r, sizeof(r));
         struct packed_rows p;
-        if (!copy_size(r, block_info(obj->format, r.layers.aspectMask), &p)) fail();
+        if (!copy_size(r, block_info(obj->format, r.layers.aspectMask), MAX_PACKET, &p)) fail();
         lengths[i] = p.total;
         if (upload) src[i] = (VkMemoryToImageCopy){.sType=VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY,
             .pHostPointer=pull(p.total), .imageSubresource=r.layers, .imageOffset=r.offset, .imageExtent=r.extent};
@@ -80,72 +80,127 @@ static void image_transfer(uint32_t op) {
 }
 #else
 static VkFormat image_formats[MAX_OBJECTS];
+struct row_plan {
+    struct copy_region region;
+    struct texel_block block;
+    struct packed_rows packed;
+    uint8_t *ptr;
+    size_t pitch, slice;
+};
+/* Keep room for aligned region metadata and the server's scratch arrays.
+ * No transient allocation is proportional to image size. */
+#define COPY_BATCH 64u
+#define COPY_PAYLOAD (MAX_PACKET - COPY_BATCH * 256u)
+static bool plan_rows(VkFormat format, const VkMemoryToImageCopy *src, const VkImageToMemoryCopy *dst,
+                      uint32_t i, struct row_plan *v) {
+    uint32_t row, height;
+    if (src) {
+        v->region = (struct copy_region){src[i].imageSubresource,src[i].imageOffset,src[i].imageExtent};
+        row = src[i].memoryRowLength; height = src[i].memoryImageHeight;
+        v->ptr = (uint8_t *)src[i].pHostPointer;
+    } else {
+        v->region = (struct copy_region){dst[i].imageSubresource,dst[i].imageOffset,dst[i].imageExtent};
+        row = dst[i].memoryRowLength; height = dst[i].memoryImageHeight;
+        v->ptr = dst[i].pHostPointer;
+    }
+    struct copy_region r = v->region;
+    struct texel_block b = v->block = block_info(format, r.layers.aspectMask);
+    if (!v->ptr || !copy_size(r,b,SIZE_MAX,&v->packed) || v->packed.bytes > COPY_PAYLOAD ||
+        (row && (row < r.extent.width || row%b.x)) || (height && (height < r.extent.height || height%b.y)) ||
+        r.offset.y < 0 || r.offset.z < 0 || r.extent.height-1 > (uint32_t)(INT32_MAX-r.offset.y) ||
+        r.extent.depth-1 > (uint32_t)(INT32_MAX-r.offset.z) ||
+        r.layers.layerCount-1 > UINT32_MAX-r.layers.baseArrayLayer) return false;
+    v->pitch = row ? (size_t)(row/b.x)*b.bytes : v->packed.bytes;
+    size_t span;
+    return !__builtin_mul_overflow(v->pitch,height ? height/b.y : v->packed.rows,&v->slice) &&
+           !__builtin_mul_overflow(v->slice,v->packed.slices,&span) && span <= UINTPTR_MAX-(uintptr_t)v->ptr;
+}
+static void copy_lines(const struct row_plan *v, bool upload) {
+    uint8_t *packed;
+    struct packed_rows p = v->packed;
+    if (upload) {
+        uint32_t pos = (outgoing.len+7u)&~7u;
+        if (p.total > MAX_PACKET-pos) fail();
+        memset(outgoing.data+outgoing.len, 0, pos-outgoing.len);
+        packed = outgoing.data+pos;
+        outgoing.len = pos+p.total;
+    } else packed = pull(p.total);
+    for (size_t z=0; z<p.slices; ++z) for (size_t y=0; y<p.rows; ++y) {
+        uint8_t *line = v->ptr + z*v->slice + y*v->pitch;
+        if (upload) memcpy(packed,line,p.bytes);
+        else memcpy(line,packed,p.bytes);
+        packed += p.bytes;
+    }
+}
+static VkResult send_rows(struct copy_request q, const struct row_plan *plans, bool upload) {
+    input(&q,sizeof(q));
+    for (uint32_t i=0; i<q.count; ++i) {
+        input(&plans[i].region,sizeof(plans[i].region));
+        if (upload) copy_lines(&plans[i],true);
+    }
+    call_host(upload ? COPY_FROM_HOST : COPY_TO_HOST);
+    VkResult status;
+    output(&status,sizeof(status));
+    if (!status && !upload) for (uint32_t i=0; i<q.count; ++i) copy_lines(&plans[i],false);
+    check_end();
+    return status;
+}
+/* Split at texel-block boundaries. Keep a partial block only at the end
+ * of its original extent, even for array layers and compressed 3D images. */
+static VkResult split_rows(struct copy_request q, const struct row_plan *v, bool upload) {
+    const struct texel_block b = v->block;
+    const size_t depth = v->packed.slices / v->region.layers.layerCount;
+    const size_t step = COPY_PAYLOAD / v->packed.bytes;
+    q.count = 1;
+    for (size_t z=0; z<v->packed.slices; ++z) for (size_t y=0; y<v->packed.rows; y+=step) {
+        struct row_plan tile = *v;
+        struct copy_region *r = &tile.region;
+        r->layers.baseArrayLayer += z/depth;
+        r->layers.layerCount = 1;
+        r->offset.z += (z%depth)*b.z;
+        r->offset.y += y*b.y;
+        r->extent.depth -= (z%depth)*b.z;
+        r->extent.height -= y*b.y;
+        if (r->extent.depth > b.z) r->extent.depth = b.z;
+        if (r->extent.height > step*b.y) r->extent.height = step*b.y;
+        tile.ptr += z*v->slice + y*v->pitch;
+        if (!copy_size(*r,b,COPY_PAYLOAD,&tile.packed)) fail();
+        VkResult status = send_rows(q,&tile,upload);
+        if (status) return status;
+    }
+    return VK_SUCCESS;
+}
 static VkResult transfer_rows(VkDevice device, VkImage image, VkImageLayout layout, uint32_t n,
         const VkMemoryToImageCopy *src, const VkImageToMemoryCopy *dst) {
     uintptr_t id = (uintptr_t)image;
-    if (!id || id >= MAX_OBJECTS || !n || n > 4096) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (!id || id >= MAX_OBJECTS || !n || n > 4096 || (!src && !dst)) return VK_ERROR_FORMAT_NOT_SUPPORTED;
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
-    struct copy_request q = {object_id((uintptr_t)device, true), id, layout, n};
-    size_t budget = MAX_PACKET - sizeof(q);
-    input(&q,sizeof(q));
+    struct copy_request q = {object_id((uintptr_t)device,true),id,layout,0};
+    struct row_plan plans[COPY_BATCH], v;
     VkResult status = VK_SUCCESS;
-    /* Validate every region before calling the driver. For downloads, replay
-     * the same pitches only after the whole operation has succeeded. */
-    for (int pass=0; pass<2; ++pass) {
-        for (uint32_t i=0; i<n; ++i) {
-            struct copy_region r;
-            uint32_t row, height;
-            uint8_t *ptr;
-            if (src) {
-                r = (struct copy_region){src[i].imageSubresource, src[i].imageOffset, src[i].imageExtent};
-                row = src[i].memoryRowLength; height = src[i].memoryImageHeight;
-                ptr = (uint8_t *)src[i].pHostPointer;
-            } else {
-                r = (struct copy_region){dst[i].imageSubresource, dst[i].imageOffset, dst[i].imageExtent};
-                row = dst[i].memoryRowLength; height = dst[i].memoryImageHeight;
-                ptr = dst[i].pHostPointer;
-            }
-            struct texel_block b = block_info(image_formats[id], r.layers.aspectMask);
-            struct packed_rows p;
-            if (!ptr || !copy_size(r,b,&p) || (row && (row < r.extent.width || row%b.x)) ||
-                (height && (height < r.extent.height || height%b.y))) goto unsupported;
-            size_t pitch = row ? (size_t)(row/b.x)*b.bytes : p.bytes;
-            size_t slice, span;
-            if (__builtin_mul_overflow(pitch, height ? height/b.y : p.rows, &slice) ||
-                __builtin_mul_overflow(slice, p.slices, &span) || span > UINTPTR_MAX-(uintptr_t)ptr) goto unsupported;
-            if (!pass) {
-                size_t charge = sizeof(VkImageToMemoryCopy)+sizeof(size_t)+p.total+16;
-                if (charge > budget) { status = VK_ERROR_OUT_OF_HOST_MEMORY; goto abort_copy; }
-                budget -= charge;
-                input(&r, sizeof(r));
-                if (dst) continue;
-            }
-            uint8_t *packed;
-            if (src) {
-                uint32_t pos = (outgoing.len+7u)&~7u;
-                if (p.total > MAX_PACKET-pos) fail();
-                memset(outgoing.data+outgoing.len, 0, pos-outgoing.len);
-                packed = outgoing.data+pos;
-                outgoing.len = pos+p.total;
-            } else packed = pull(p.total);
-            for (size_t z=0; z<p.slices; ++z) for (size_t y=0; y<p.rows; ++y) {
-                uint8_t *line = ptr + z*slice + y*pitch;
-                if (src) memcpy(packed,line,p.bytes);
-                else memcpy(line,packed,p.bytes);
-                packed += p.bytes;
-            }
-        }
-        if (pass) break;
-        call_host(src ? COPY_FROM_HOST : COPY_TO_HOST);
-        output(&status,sizeof(status));
-        if (src || status) break;
+    size_t left = COPY_PAYLOAD;
+    /* Check the entire request before issuing the first partial transfer. */
+    for (uint32_t i=0; i<n; ++i) if (!plan_rows(image_formats[id],src,dst,i,&v)) {
+        end_call();
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
-    end_call();
-    return status;
-unsupported:
-    status = VK_ERROR_FORMAT_NOT_SUPPORTED;
-abort_copy:
-    outgoing.len = 0;
+    for (uint32_t i=0; i<n; ++i) {
+        if (!plan_rows(image_formats[id],src,dst,i,&v)) fail();
+        if (q.count && (q.count==COPY_BATCH || v.packed.total>left)) {
+            status = send_rows(q,plans,src != NULL);
+            if (status) break;
+            q.count = 0;
+            left = COPY_PAYLOAD;
+        }
+        if (v.packed.total>left) {
+            status = split_rows(q,&v,src != NULL);
+            if (status) break;
+        } else {
+            plans[q.count++] = v;
+            left -= v.packed.total;
+        }
+    }
+    if (!status && q.count) status = send_rows(q,plans,src != NULL);
     end_call();
     return status;
 }

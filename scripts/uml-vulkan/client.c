@@ -220,7 +220,11 @@ static void sync_one(struct mapping *m, bool upload) {
     }
     check_end();
 }
+/* A tail fence has no guest-visible memory operations. Skip its redundant
+ * upload/download scans. Other threads and the final idle call still sync. */
+static _Thread_local bool internal_tail;
 static void sync_mappings(VkDevice device, bool upload) {
+    if (internal_tail) return;
     uintptr_t id = object_id((uintptr_t)device, true);
     for (struct mapping *m=maps; m; m=m->next)
         if (m->r.device == id) sync_one(m, upload);
@@ -344,12 +348,23 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
     return enumerate(n, p, props, count, sizeof(*p));
 }
 // Each live device has its own dispatch wrapper. Reset metadata on allocation.
-struct wsi_device { VkPhysicalDevice gpu; uint32_t family; };
+struct wsi_device { VkPhysicalDevice gpu; uint32_t family, first_queue; bool timeline; };
 static struct wsi_device devices[MAX_OBJECTS];
 struct wsi_queue { VkDevice device; uint32_t family, index; };
 static struct wsi_queue queues[MAX_OBJECTS];
-static void wsi_register(VkDevice device, VkPhysicalDevice gpu, uint32_t family) {
-    devices[(VK_LOADER_DATA *)device - handles] = (struct wsi_device){gpu, family};
+static uint32_t next_queue[MAX_OBJECTS];
+static void wsi_register(VkDevice device, VkPhysicalDevice gpu, uint32_t family, bool timeline) {
+    devices[(VK_LOADER_DATA *)device - handles] = (struct wsi_device){.gpu=gpu,.family=family,.timeline=timeline};
+}
+/* Called under the connection lock. Repeated queries preserve queue identity.
+ * Reset the head when a device ID is recycled; old links are unreachable. */
+static void register_queue(VkQueue queue, VkDevice device, uint32_t family, uint32_t index) {
+    struct wsi_device *d = &devices[(VK_LOADER_DATA *)device - handles];
+    uint32_t id = (VK_LOADER_DATA *)queue - handles;
+    for (uint32_t i=d->first_queue; i; i=next_queue[i]) if (i==id) return;
+    queues[id] = (struct wsi_queue){device,family,index};
+    next_queue[id] = d->first_queue;
+    d->first_queue = id;
 }
 static VkResult wrap_vkEnumerateInstanceLayerProperties(uint32_t *n, VkLayerProperties *p) {
     (void)p;

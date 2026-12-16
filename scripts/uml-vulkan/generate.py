@@ -438,7 +438,7 @@ class Generator:
         else:
             error = '0' if address else 'VK_ERROR_DEVICE_LOST' if result else ''
             sliced = cmd in ('vkWaitForFences', 'vkWaitSemaphores')
-            prefix = 'slice' if sliced else 'wrap'
+            prefix = 'slice' if sliced else 'direct' if cmd in ('vkQueueWaitIdle','vkDeviceWaitIdle') else 'wrap'
             body = [f'static {ret} {prefix}_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
@@ -470,11 +470,11 @@ class Generator:
                 body.append(f'{ret} result; output(&result,sizeof(result));')
             body.extend(out)
             if cmd == 'vkCreateDevice':
-                body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family);')
+                body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family, requested.v12.timelineSemaphore);')
             if cmd == 'vkCreateImage':
                 body.append('if (!result) image_formats[(uintptr_t)*pImage] = pCreateInfo->format;')
             if cmd == 'vkGetDeviceQueue':
-                body.append('if (*pQueue) queues[(VK_LOADER_DATA *)*pQueue - handles] = (struct wsi_queue){device,queueFamilyIndex,queueIndex};')
+                body.append('if (*pQueue) register_queue(*pQueue, device, queueFamilyIndex, queueIndex);')
             if cmd in ('vkWaitForFences','vkWaitSemaphores','vkGetSemaphoreCounterValue','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus'):
                 owner = 'queues[(VK_LOADER_DATA *)queue - handles].device' if cmd == 'vkQueueWaitIdle' else 'device'
                 body.append(f'if (result == VK_SUCCESS) sync_mappings({owner}, false);')
@@ -513,7 +513,7 @@ for host in (True, False):
         calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
         calls = promoted_features() + validate_features() + calls
-        calls += '\n#include "queries.h"\n#include "wsi.h"\n#include "device11.h"\n'
+        calls += '\n#include "idle.h"\n#include "queries.h"\n#include "wsi.h"\n#include "device11.h"\n'
         calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
         for cmd in api:
             if cmd not in modern:

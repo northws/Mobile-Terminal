@@ -1,5 +1,22 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · 跨队列等待及大图分块，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vksync-arm64-debug.apk` | `a740e2f682dcc410191211c43348bd64cf876d0e3f758cc6404e90460370da06` |
+| `mobile-terminal-beta17-vksync-desktop-qa.apk`，平板回读一致 | `40938c0e71e43a2aa2664d5ee618a6fd044577980cbbe04fcc0b17420f6dbff1` |
+| `libvulkan_uml.so` | `4957329f33e973eba72c0f0cd1e65fdbc547e4ab7242fd075406c227953233c1` |
+| `uml-vk-mapping` | `bd83d8be68d1441dd9d72946acb8f1c41574c864af13e99959097148fd748b5d` |
+| `debian-docker.imgz` | `778e3d74695b4d6efd524920d1f2e86232fc6cc918aaea4d0a6cfd5658edab5b` |
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，Adreno 840。无线 ADB 覆盖隔离包，从离线工具包临时加载新 ICD，保留 6 核、4096 MiB 测试盘。标准包只构建与校验。未使用模拟器。
+
+- 旧 ICD 在 Lavapipe 下等待队列空闲时阻塞了同进程的延迟信号线程，超出 15 秒的测试时限。新 ICD 的队尾 fence 允许信号线程继续执行。Lavapipe、高通、Turnip 的队列和设备等待测试均通过。高通再做同一队列族的双队列压力，两队列交替提交等待和延迟信号，32/32 通过。Turnip 此队列族只提供一个队列。
+- 三套驱动各验证 73×31 和 3200×2136 RGBA8。大图的有效像素共 27,340,800 字节，按两区域上传、图像间复制并下载，逐一检查 6,835,200 个像素及 21,360 个行尾填充字。没有测多平面和压缩纹理。此处统计的是显式复制，不能推算浏览器性能。
+- 真机新工具 14/14、旧盘和 v17r2 兼容 4/4、池复用压力 2/2、独立 Dawn 与原生 Wayland 4/4 均通过。两驱动各呈现 90 帧，映射传输为零，退出时 `socat` 仍记录 `Broken pipe`。测试盘已正常关机。WSL 主机全套、Windows Node 退出测试、两个 APK 的签名和镜像校验通过。
+- 另行加载 Debian 的 `VK_LAYER_KHRONOS_validation` 1.4.309。只验证渲染服务端时，计算和映射用例未报错。只验证客体时，发现 1.1 聚合属性中多视图上限、最大内存分配为零，图像创建时还有主机传输格式能力报错。常规回归和验证层分开记录。
+
 ## 0.3.0-beta17 · Vulkan 核心入口、图像传输与设备地址，2026-12-17
 
 | 产物 | SHA-256 |

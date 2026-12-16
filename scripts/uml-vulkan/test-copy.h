@@ -1,6 +1,6 @@
 /* Standard-loader test. Exercise different input and output strides, two
  * independently packed regions, an intermediate image and untouched padding. */
-static int host_copy_test(VkPhysicalDevice gpu, VkDevice d) {
+static int host_copy_test(VkPhysicalDevice gpu, VkDevice d, int large) {
     DEVICE_FUNC(vkCopyMemoryToImage);
     DEVICE_FUNC(vkCopyImageToImage);
     DEVICE_FUNC(vkCopyImageToMemory);
@@ -26,7 +26,8 @@ static int host_copy_test(VkPhysicalDevice gpu, VkDevice d) {
     VkFormatProperties2 fmts = {.sType=VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext=&fp};
     vkGetPhysicalDeviceFormatProperties2(gpu, VK_FORMAT_R8G8B8A8_UNORM, &fmts);
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT)) return __LINE__;
-    enum { width=73, height=31, in_pitch=79, out_pitch=83 };
+    const uint32_t width=large ? 3200 : 73, height=large ? 2136 : 31;
+    const uint32_t in_pitch=width+6, out_pitch=width+10;
     VkImageCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType=VK_IMAGE_TYPE_2D,
         .extent={width,height,1}, .format=VK_FORMAT_R8G8B8A8_UNORM, .samples=VK_SAMPLE_COUNT_1_BIT, .mipLevels=1,
         .arrayLayers=1, .tiling=VK_IMAGE_TILING_OPTIMAL, .usage=VK_IMAGE_USAGE_HOST_TRANSFER_BIT};
@@ -48,9 +49,11 @@ static int host_copy_test(VkPhysicalDevice gpu, VkDevice d) {
             .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
     }
     CHECK(vkTransitionImageLayout(d,2,t));
-    uint32_t input[height][in_pitch], output[height][out_pitch];
-    memset(output,0x77,sizeof(output));
-    for (uint32_t y=0; y<height; ++y) for (uint32_t x=0; x<in_pitch; ++x) input[y][x]=y*1000+x+0x52345600;
+    uint32_t (*input)[in_pitch] = malloc(height*sizeof(*input));
+    uint32_t (*output)[out_pitch] = malloc(height*sizeof(*output));
+    if (!input || !output) return __LINE__;
+    memset(output,0x77,height*sizeof(*output));
+    for (uint32_t y=0; y<height; ++y) for (uint32_t x=0; x<in_pitch; ++x) input[y][x]=y*65537+x+0x52345600;
     VkMemoryToImageCopy upload[2];
     VkImageToMemoryCopy download[2];
     VkImageSubresourceLayers layer = {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
@@ -74,10 +77,12 @@ static int host_copy_test(VkPhysicalDevice gpu, VkDevice d) {
         .srcImageLayout=VK_IMAGE_LAYOUT_GENERAL, .regionCount=2, .pRegions=download};
     CHECK(vkCopyImageToMemory(d,&down));
     for (int i=0; i<2; ++i) { vkDestroyImage(d, images[i], NULL); vkFreeMemory(d, memory[i], NULL); }
-    for (int y=0; y<height; ++y) for (int x=0; x<out_pitch; ++x)
+    for (uint32_t y=0; y<height; ++y) for (uint32_t x=0; x<out_pitch; ++x)
         if (output[y][x] != (x < width ? input[y][x] : 0x77777777u)) {
-            fprintf(stderr,"host copy mismatch (%d,%d) got %08x\n",x,y,output[y][x]); return __LINE__;
+            fprintf(stderr,"host copy mismatch (%u,%u) got %08x\n",x,y,output[y][x]); return __LINE__;
         }
-    puts("host copy 2263 pixels and 310 padding words passed");
+    free(input);
+    free(output);
+    printf("host copy %u pixels and %u padding words passed\n",width*height,(out_pitch-width)*height);
     return 0;
 }
