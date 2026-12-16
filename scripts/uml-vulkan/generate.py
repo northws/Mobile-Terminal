@@ -120,6 +120,29 @@ def validate_features():
                       *checks, '    return true;', '}\n'])
 
 
+def promoted_properties():
+    # Match fixed-size standalone properties to the aggregate by field name
+    # and type. Variable-length layout arrays have separate capacity rules.
+    body = ['static void fill_promoted_properties(void *chain, const struct property14 *props) {']
+    for v in (12, 13, 14):
+        fields = {name(m): typename(m) for m in types[f'VkPhysicalDeviceVulkan{v}Properties'].findall('member')}
+        for node in registry.findall(f'./feature[@number="1.{v % 10}"]/require/type'):
+            t = node.get('name')
+            if not t.startswith('VkPhysicalDevice') or not t.endswith('Properties') or 'Vulkan' in t:
+                continue
+            members = types[t].findall('member')
+            if len(members) <= 2 or any('*' in declaration(m) or fields.get(name(m)) != typename(m) for m in members[2:]):
+                continue
+            stype = members[0].get('values')
+            body.append(f'    if (find_next(chain, {stype})) {{ {t} p = {{.sType={stype}}};')
+            for m in members[2:]:
+                field = name(m)
+                body.append(f'        _Static_assert(sizeof(p.{field}) == sizeof(props->v{v}.{field}), "property size");')
+                body.append(f'        memcpy(&p.{field}, &props->v{v}.{field}, sizeof(p.{field}));')
+            body.append('        fill_chain(chain, &p, sizeof(p)); }')
+    return '\n'.join([*body, '}\n'])
+
+
 def promoted_features():
     # Only structures promoted to core. Match field names and VkBool32 types
     # from vk.xml, then use the same filter as aggregate device creation.
@@ -443,7 +466,7 @@ class Generator:
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
                 body.insert(1, 'struct feature14 requested = empty_features14();')
-                body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (!valid_features14(requested) || ((requested.v12.bufferDeviceAddress || requested.v12.bufferDeviceAddressCaptureReplay) && !addresses_supported(physicalDevice, &requested))) return VK_ERROR_FEATURE_NOT_PRESENT; }')
+                body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (protected_requested(pCreateInfo->pNext) || !valid_features14(requested) || ((requested.v12.bufferDeviceAddress || requested.v12.bufferDeviceAddressCaptureReplay) && !addresses_supported(physicalDevice, &requested))) return VK_ERROR_FEATURE_NOT_PRESENT; }')
                 body.insert(1, 'VkDeviceCreateInfo ci = *pCreateInfo; uint32_t bits = device_features(&ci); pCreateInfo = &ci;')
             if cmd == 'vkAllocateMemory':
                 body.insert(1, 'if (pAllocateInfo->pNext) return allocate_chain(device, pAllocateInfo, pMemory);')
@@ -512,7 +535,7 @@ for host in (True, False):
     if host:
         calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
-        calls = promoted_features() + validate_features() + calls
+        calls = promoted_features() + promoted_properties() + validate_features() + calls
         calls += '\n#include "idle.h"\n#include "queries.h"\n#include "wsi.h"\n#include "device11.h"\n'
         calls += '\nstatic PFN_vkVoidFunction lookup(const char *name) {\n'
         for cmd in api:

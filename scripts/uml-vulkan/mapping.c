@@ -86,6 +86,31 @@ static int test_idle(VkDevice d, VkQueue q, int whole_device, VkQueue producer) 
     vkDestroySemaphore(d, j.sem, NULL);
     return 0;
 }
+static int compare_properties(VkPhysicalDevice gpu) {
+    VkPhysicalDeviceVulkan14Properties a14 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES};
+    VkPhysicalDeviceVulkan13Properties a13 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,.pNext=&a14};
+    VkPhysicalDeviceVulkan12Properties a12 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,.pNext=&a13};
+    VkPhysicalDeviceVulkan11Properties a11 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,.pNext=&a12};
+    VkPhysicalDeviceProperties2 p = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&a11};
+    vkGetPhysicalDeviceProperties2(gpu,&p);
+    VkPhysicalDevicePushDescriptorProperties push = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES};
+    VkPhysicalDeviceMaintenance4Properties m4 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,.pNext=&push};
+    VkPhysicalDeviceDriverProperties driver = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,.pNext=&m4};
+    VkPhysicalDeviceMaintenance3Properties m3 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,.pNext=&driver};
+    VkPhysicalDeviceMultiviewProperties views = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,.pNext=&m3};
+    VkPhysicalDeviceSubgroupProperties group = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,.pNext=&views};
+    VkPhysicalDeviceIDProperties id = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,.pNext=&group};
+    p.pNext = &id;
+    vkGetPhysicalDeviceProperties2(gpu,&p);
+    if (!a11.maxMemoryAllocationSize || !a11.maxMultiviewViewCount || !a11.subgroupSize ||
+        a11.maxMemoryAllocationSize != m3.maxMemoryAllocationSize || a11.maxMultiviewViewCount != views.maxMultiviewViewCount ||
+        a11.subgroupSize != group.subgroupSize || memcmp(id.deviceUUID,a11.deviceUUID,VK_UUID_SIZE) ||
+        strncmp(driver.driverName,a12.driverName,VK_MAX_DRIVER_NAME_SIZE) || driver.driverID != a12.driverID ||
+        m4.maxBufferSize != a13.maxBufferSize || push.maxPushDescriptors != a14.maxPushDescriptors ||
+        a11.pNext != &a12 || id.pNext != &group || m4.pNext != &push) return 1;
+    printf("aggregate properties match: views=%u subgroup=%u push=%u\n",views.maxMultiviewViewCount,group.subgroupSize,push.maxPushDescriptors);
+    return 0;
+}
 int main(void) {
     const int modern = getenv("UML_VK_API") && !strcmp(getenv("UML_VK_API"), "1.4");
     VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -118,11 +143,19 @@ int main(void) {
     VkPhysicalDeviceMaintenance5Features m5 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES,.pNext=&m4};
     VkPhysicalDevicePrivateDataFeatures pd = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES,.pNext=&m5};
     VkPhysicalDeviceHostImageCopyFeatures hc = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES,.pNext=&pd};
+    VkPhysicalDeviceVulkan11Features f11 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     VkDevice d;
     if (modern) {
+        if (compare_properties(gpu)) return 16;
         VkPhysicalDeviceVulkan12Features all = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceFeatures2 caps = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&all};
         vkGetPhysicalDeviceFeatures2(gpu, &caps);
+        caps.pNext = &f11;
+        vkGetPhysicalDeviceFeatures2(gpu, &caps);
+        VkPhysicalDeviceMultiviewFeatures views = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+        caps.pNext = &views;
+        vkGetPhysicalDeviceFeatures2(gpu, &caps);
+        if (views.multiview != f11.multiview || f11.protectedMemory) return 17;
         caps.pNext = &hc;
         vkGetPhysicalDeviceFeatures2(gpu, &caps);
         if (!timeline.timelineSemaphore || scalar.pNext != &shader || storage.pNext != &timeline ||
@@ -133,7 +166,9 @@ int main(void) {
         ci.pNext = &address;
         if (vkCreateDevice(gpu, &ci, NULL, &d) != VK_ERROR_FEATURE_NOT_PRESENT) return 4;
         if (!m4.maintenance4 || !m5.maintenance5 || !pd.privateData) return 12;
-        ci.pNext = &hc;
+        f11 = (VkPhysicalDeviceVulkan11Features){.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+            .multiview=views.multiview, .pNext=&hc};
+        ci.pNext = &f11;
     }
     CHECK(vkCreateDevice(gpu, &ci, NULL, &d));
     if (modern && timeline_test(d)) return 5;

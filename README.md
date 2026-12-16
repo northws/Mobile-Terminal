@@ -10,7 +10,7 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认 1 核、2048 MiB 内存、16 GiB 稀疏磁盘。首次安装或正常关机后，在「设置 → Linux 环境」按整数填写 CPU 核心数和内存（MiB），点击「保存核心数和内存」后启动。可选 1 至设备逻辑核心数，内核上限 64。内存可选 256 MiB 至 Android 报告的物理内存总量。请给 Android 留足内存。详见[多核验证](docs/uml-runtime.md#多核和客体内存)。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta17** 在 Android 12 及以上按连接复用 AHB 句柄，Android 16 及以上可将单个原生 Wayland 图像直接交给 SurfaceControl。合成线程按系统支持启用 ADPF。构建和验证入口为 `scripts/build-debug`、`scripts/test-host` 和 `scripts/test-device`。本轮真机使用隔离包。Vulkan 更新增加 128 MiB 映射、差量传输和跨线程信号等待。已有磁盘可按[升级说明](docs/uml-runtime.md)安装客体工具。窗口动画、Bing 首页首滚和网页视频仍有长帧，详见[验证记录](docs/verification.md)。
+**0.3.0-beta17** 在 Android 12 及以上按连接复用 AHB 句柄，Android 16 及以上可将单个原生 Wayland 图像直接交给 SurfaceControl。合成线程按系统支持启用 ADPF。构建和验证入口为 `scripts/build-debug`、`scripts/test-host` 和 `scripts/test-device`。本轮真机使用隔离包。Vulkan 更新支持 128 MiB 映射、差量传输、分块复制大图和跨队列时间线信号。已有磁盘可按[升级说明](docs/uml-runtime.md)安装客体工具。窗口动画、Bing 首页首滚和网页视频仍有长帧，详见[验证记录](docs/verification.md)。
 
 **0.3.0-beta16** 在 Android 13 及以上增加本地 H.264 的 [AHardwareBuffer 直显](docs/uml-chromium.md#视频验收)。用 `uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/clip.h264` 打开控制页，参数需与实际裸流一致。画面由 Android 独立图层合成。普通网页视频仍经 I420 返回 Chromium，Bing 首页首次滚动仍可能卡顿。[实测记录](docs/verification.md) 分开列出各条路径的结果。
 
@@ -48,6 +48,8 @@ uml-wayland uml-gpu --chromium-vulkan turnip
 ```
 
 **Vulkan 1.4 实验入口** `--vulkan14` 和 `--turnip14` 分别使用系统驱动和 Turnip。两者均使用私有加载器，普通入口保留 1.1 兼容路径。实验 ICD 可查询锁定的 `vk.xml` 中 234 个核心命令入口。功能取决于驱动、支持的格式和 `pNext` 链，尚未通过 CTS。`uml-webgpu` 用随盘安装的 Node 和 Dawn 验证独立 WGSL 计算与三角形像素，两套驱动均已验证可变数量描述符。浏览器 WebGPU 另走下面的实验入口。
+
+构建机装有支持 Vulkan 1.4 的 Lavapipe、加载器和 Khronos 验证层时，可执行 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan`。验证层未加载、跳过 1.4 属性测试或发现验证错误都会导致测试失败。可同时设置 `WARP_TEST_WAYLAND_WSI=1` 以使用本机 Wayland 显示。
 
 原生 Wayland 的 RGBA8 FIFO 交换链优先让 `VkImage` 和 TAWC 共享同一个 AHardwareBuffer。系统驱动直接导入 AHB，Turnip 通过 Android 本地的线性 dma-buf 导入。BGRA8 在宿主 GPU 上转换到 RGBA8。直显不可用时，小窗口可回退到 `wl_shm`。程序坞仍使用 ANGLE GLES。`--chromium-vulkan` 用 ANGLE Vulkan 加速 WebGL 1/2，窗口合成和页面光栅化走软件。两个驱动各用独立浏览器配置目录，命令末尾可以加网址。详见[接口与限制](docs/uml-runtime.md#vulkan-和-turnip-的范围)。
 

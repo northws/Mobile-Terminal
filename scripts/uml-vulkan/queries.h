@@ -46,6 +46,14 @@ static uint32_t device_features(VkDeviceCreateInfo *ci) {
             const VkPhysicalDeviceProvokingVertexFeaturesEXT *pv = (const void *)p;
             if (pv->provokingVertexLast) bits |= LAST_VERTEX;
             if (pv->transformFeedbackPreservesProvokingVertex) bits |= XFB_PRESERVE;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES) {
+            const VkPhysicalDeviceVulkan11Features *v = (const void *)p;
+            bits |= (!!v->storageBuffer16BitAccess) | ((!!v->uniformAndStorageBuffer16BitAccess) << 1) |
+                    ((!!v->storagePushConstant16) << 2) | ((!!v->storageInputOutput16) << 3) |
+                    ((!!v->variablePointersStorageBuffer) << 4) | ((!!v->variablePointers) << 5) |
+                    ((!!v->samplerYcbcrConversion) << 6) | ((!!v->shaderDrawParameters) << 7) |
+                    ((!!v->multiview) << 8) | ((!!v->multiviewGeometryShader) << 9) |
+                    ((!!v->multiviewTessellationShader) << 10);
         } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
             ci->pEnabledFeatures = &((const VkPhysicalDeviceFeatures2 *)p)->features;
         } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES) {
@@ -146,10 +154,7 @@ static void read14(uint64_t id, uint32_t op, void *chain) {
     } else {
         struct property14 p;
         output(&p, sizeof(p));
-        VkPhysicalDeviceDescriptorIndexingProperties indexing = {
-            .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
-        COPY_INDEX(indexing, p.v12, maxUpdateAfterBindDescriptorsInAllPools, maxDescriptorSetUpdateAfterBindInputAttachments);
-        fill_chain(chain, &indexing, sizeof(indexing));
+        fill_promoted_properties(chain, &p);
         fill_chain(chain, &p.v12, sizeof(p.v12));
         fill_chain(chain, &p.v13, sizeof(p.v13));
         VkPhysicalDeviceVulkan14Properties *dst = (void *)find_next(chain, p.v14.sType);
@@ -190,8 +195,14 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
     input(&q, sizeof(q));
     call_host(QUERY_11);
     output(&props->properties, sizeof(props->properties));
-    fill_chain(props->pNext, pull(sizeof(VkPhysicalDeviceIDProperties)), sizeof(VkPhysicalDeviceIDProperties));
-    fill_chain(props->pNext, pull(sizeof(VkPhysicalDeviceSubgroupProperties)), sizeof(VkPhysicalDeviceSubgroupProperties));
+    VkPhysicalDeviceIDProperties id;
+    VkPhysicalDeviceSubgroupProperties group;
+    output(&id,sizeof(id));
+    output(&group,sizeof(group));
+    fill_chain(props->pNext,&id,sizeof(id));
+    fill_chain(props->pNext,&group,sizeof(group));
+    VkPhysicalDeviceVulkan11Properties all = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
+    bool aggregate = find_next(props->pNext,all.sType) != NULL;
     if (props->pNext) {
         q.type = QUERY_PROPERTIES_11;
         input(&q, sizeof(q));
@@ -200,17 +211,35 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
         output(&extra, sizeof(extra));
         fill_chain(props->pNext, &extra.views, sizeof(extra.views));
         fill_chain(props->pNext, &extra.clipping, sizeof(extra.clipping));
+        VkPhysicalDeviceProtectedMemoryProperties pm = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES};
+        fill_chain(props->pNext,&pm,sizeof(pm));
+        if (aggregate) {
+            memcpy(all.deviceUUID,id.deviceUUID,sizeof(all.deviceUUID));
+            memcpy(all.driverUUID,id.driverUUID,sizeof(all.driverUUID));
+            memcpy(all.deviceLUID,id.deviceLUID,sizeof(all.deviceLUID));
+            all.deviceNodeMask = id.deviceNodeMask;
+            all.deviceLUIDValid = id.deviceLUIDValid;
+            all.subgroupSize = group.subgroupSize;
+            all.subgroupSupportedStages = group.supportedStages;
+            all.subgroupSupportedOperations = group.supportedOperations;
+            all.subgroupQuadOperationsInAllStages = group.quadOperationsInAllStages;
+            all.pointClippingBehavior = extra.clipping.pointClippingBehavior;
+            all.maxMultiviewViewCount = extra.views.maxMultiviewViewCount;
+            all.maxMultiviewInstanceIndex = extra.views.maxMultiviewInstanceIndex;
+        }
     }
     fill_provoking(q, props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
     if (guest_api() >= VK_API_VERSION_1_2 && props->pNext) read14(q.id, PROPERTIES_14, props->pNext);
-    VkBaseOutStructure *p = props->pNext;
-    for (int i = 0; p && i < 32; ++i, p = p->pNext) {
-        if (p->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES) continue;
+    if (aggregate || find_next(props->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)) {
+        VkPhysicalDeviceMaintenance3Properties m;
         q.type = QUERY_MAINTENANCE_3;
         input(&q, sizeof(q));
         call_host(QUERY_11);
-        fill_chain(p, pull(sizeof(VkPhysicalDeviceMaintenance3Properties)), sizeof(VkPhysicalDeviceMaintenance3Properties));
-        break;
+        output(&m,sizeof(m));
+        fill_chain(props->pNext,&m,sizeof(m));
+        all.maxPerSetDescriptors = m.maxPerSetDescriptors;
+        all.maxMemoryAllocationSize = m.maxMemoryAllocationSize;
+        fill_chain(props->pNext,&all,sizeof(all));
     }
     end_call();
 }
@@ -250,6 +279,16 @@ static void wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDe
     fill_chain(features->pNext, &extra.views, sizeof(extra.views));
     fill_chain(features->pNext, &chain.storage, sizeof(chain.storage));
     fill_chain(features->pNext, &chain.pointers, sizeof(chain.pointers));
+    VkPhysicalDeviceVulkan11Features all = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+        .storageBuffer16BitAccess=chain.storage.storageBuffer16BitAccess,
+        .uniformAndStorageBuffer16BitAccess=chain.storage.uniformAndStorageBuffer16BitAccess,
+        .storagePushConstant16=chain.storage.storagePushConstant16, .storageInputOutput16=chain.storage.storageInputOutput16,
+        .multiview=extra.views.multiview, .multiviewGeometryShader=extra.views.multiviewGeometryShader,
+        .multiviewTessellationShader=extra.views.multiviewTessellationShader,
+        .variablePointersStorageBuffer=chain.pointers.variablePointersStorageBuffer,
+        .variablePointers=chain.pointers.variablePointers, .samplerYcbcrConversion=extra.ycbcr.samplerYcbcrConversion,
+        .shaderDrawParameters=extra.draw.shaderDrawParameters};
+    fill_chain(features->pNext,&all,sizeof(all));
     if (guest_api() >= VK_API_VERSION_1_2) read14(q.id, FEATURES_14, features->pNext);
     end_call();
 }

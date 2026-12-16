@@ -1,5 +1,22 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · Vulkan 聚合属性与 Khronos 验证层，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vkprops-arm64-debug.apk` | `70837ad43f23c1f78adde99c7305a4f37bcb27eb67d1b0ce485cde29ceba999f` |
+| `mobile-terminal-beta17-vkprops-desktop-qa.apk`，平板回读一致 | `5b47103c92cca9501554372e195ab06a8400b38ba47435d768274df7b5faba1f` |
+| `libvulkan_uml.so` | `75b85cb52347295f0a07f6063c496a4bcbf76e25577411f872fd694b77aa11de` |
+| `uml-vk-mapping` | `35bafd7fc780443f037778d0ebb1eefd6089e1cbf896bbbc5d5d977da3f6a766` |
+| `debian-docker.imgz` | `7a4bec8e6b5ff782bf85996363bf50705de9d1a6c078bd47d2be52c65a482b0c` |
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，Adreno 840，隔离包 v17r5。无线 ADB 覆盖安装后沿用 6 核、4096 MiB 测试盘，以 `desktop` 临时加载离线工具包中的新 ICD。已核对应用、ICD、测试程序的 SHA-256。标准包未安装，未用模拟器。
+
+- 重新组合 1.1 属性并在 1.4 路径公布 `VK_KHR_format_feature_flags2` 后，在 WSL 用 Lavapipe 和 Khronos 验证层 1.4.309 检查计算与映射，客体和宿主均未再出现上一轮的格式、多视图和分配上限报错。`WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan` 通过。再加 `VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT WARP_TEST_WAYLAND_WSI=1` 通过。此项仅覆盖测试所用参数，未跑完整 CTS。
+- 新增 1.1 至 1.4 的聚合和独立属性对照，检查设备 UUID、子组、视图数、最大分配、驱动名与 ID、缓冲区上限、推送描述符上限以及 `pNext`。高通和 Turnip 的视图数上限均为 6，子组大小 64，推送描述符上限 32。Lavapipe 分别为 6、8、32。新 ICD 的 1.1、1.4 映射、计算、模板和地址用例 14/14 通过，包含 3200×2136 大图逐像素校验。原装 ICD 与 v17r2 兼容用例 4/4 通过。
+- 双驱动池复用压力 2/2，各累计创建 66,560 个命令缓冲区和 66,560 个描述符集。高通双队列交替延迟提交 32/32。Turnip 单队列完成跨线程唤醒。独立 Dawn 和 Wayland 4/4，每个驱动校验 1,024 项 WGSL 结果及 3,790 个像素、呈现 90 帧。窗口上行和下行映射均为零。两次退出都有 `socat Broken pipe`，程序均返回 0。隔离盘正常关机。
+- 两个 APK 的签名与离线镜像校验通过，Windows Node 的 Electron 退出测试通过。首次 WSL 全套回归在 `backend/tests/session.py` 第 128 行 Ctrl+C 后等待提示符超时。未改代码复跑 `scripts/test-host` 全套通过，间歇超时仍待定位。此轮没有重编 Chromium 或复测网页播放与首滚。
+
 ## 0.3.0-beta17 · 跨队列等待及大图分块，2026-12-17
 
 | 产物 | SHA-256 |

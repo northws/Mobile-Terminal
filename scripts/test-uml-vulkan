@@ -2,6 +2,19 @@
 # Independent standard Vulkan loader, ICD and host renderer processes. Uses
 # Lavapipe to exercise the protocol without requiring any Android hardware.
 source "$(dirname "$0")/common"
+# Opt in to validating both loader boundaries. The layer reports faults on
+# stdout even for successful Vulkan calls. Check the log as well as status.
+if [[ ${WARP_TEST_VK_VALIDATION:-0} == 1 ]]; then
+    log=$(mktemp)
+    trap 'rm -f -- "$log"' EXIT
+    WARP_TEST_VK_VALIDATION=0 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LOADER_DEBUG=layer \
+        bash "$0" >"$log" 2>&1 || { tail -50 "$log"; exit 1; }
+    grep -q 'Insert instance layer "VK_LAYER_KHRONOS_validation"' "$log" || { echo 'Khronos validation layer unavailable'; exit 1; }
+    if grep -E 'Validation Error:|VUID-|ERROR / SPEC' "$log"; then exit 1; fi
+    grep -q 'aggregate properties match:' "$log" || { echo 'Missing Vulkan 1.4 coverage'; exit 1; }
+    echo 'Vulkan guest and renderer validation passed.'
+    exit 0
+fi
 mesa="$cache/virgl/mesa_$UML_MESA_VERSION.orig.tar.gz"
 modern="$cache/virgl/mesa-$UML_TURNIP_VERSION.tar.xz"
 compiler="${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}/shader-tools/linux-x86_64/glslc"

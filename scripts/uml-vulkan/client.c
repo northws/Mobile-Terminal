@@ -321,6 +321,7 @@ static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, u
     };
     return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
 }
+static uint32_t guest_api(void);
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
@@ -330,7 +331,7 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
     uint32_t bits;
     output(&bits, sizeof(bits));
     end_call();
-    VkExtensionProperties props[12] = {
+    VkExtensionProperties props[13] = {
         {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
         {VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION},
         {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION},
@@ -342,7 +343,9 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         {VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION},
         {VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_SPEC_VERSION},
     };
-    unsigned count = sizeof(props)/sizeof(*p) - 2;
+    unsigned count = sizeof(props)/sizeof(*p) - 3;
+    if (guest_api() >= VK_API_VERSION_1_4) props[count++] = (VkExtensionProperties){
+        VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME, VK_KHR_FORMAT_FEATURE_FLAGS_2_SPEC_VERSION};
     if (bits & FORMAT_LIST) props[count++] = (VkExtensionProperties){VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION};
     if (bits & PROVOKING) props[count++] = (VkExtensionProperties){VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, VK_EXT_PROVOKING_VERTEX_SPEC_VERSION};
     return enumerate(n, p, props, count, sizeof(*p));

@@ -25,13 +25,11 @@ static VkResult wrap_vkUnmapMemory2(VkDevice device, const VkMemoryUnmapInfo *in
     end_call();
     return VK_SUCCESS;
 }
-/* Promoted structures share the same contiguous fields, excluding headers
- * and padding. Validate both ranges at compile time against the pinned XML. */
-#define COPY_INDEX(dst, src, start, last) do { \
-    enum { bytes = offsetof(__typeof__(src), last) - offsetof(__typeof__(src), start) + 4 }; \
-    _Static_assert(bytes == offsetof(__typeof__(dst), last) - offsetof(__typeof__(dst), start) + 4, "indexing layout"); \
-    memcpy(&(dst).start, &(src).start, bytes); \
-} while (0)
+static bool protected_requested(const void *chain) {
+    const VkPhysicalDeviceVulkan11Features *all = find_next(chain,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES);
+    const VkPhysicalDeviceProtectedMemoryFeatures *pm = find_next(chain,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES);
+    return (all && all->protectedMemory) || (pm && pm->protectedMemory);
+}
 static void unpack_promoted(struct feature14 *f, const void *chain);
 static void fill_chain(void *chain, const void *value, size_t bytes);
 static uint64_t now_ns(void) {

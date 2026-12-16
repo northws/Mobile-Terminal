@@ -142,7 +142,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-Beta17 的 Vulkan 更新用 `wayland-gpu-v17r4` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2` 或 `wayland-gpu-v17r3` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+Beta17 的 Vulkan 更新用 `wayland-gpu-v17r5` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3` 或 `wayland-gpu-v17r4` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -158,19 +158,19 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '4562dd8e4652a46f84229c93af1df3a0a8f10ae9fd0896c9c77e28d05990545d  virgl-guest.tar' | sha256sum -c -
-    echo '4037e74e18a001995b3ebcbf5e4157a240a16dff5fb3561a68b47ac2d6bf4a0d  wayland-guest.tar' | sha256sum -c -
+    echo '5d0ebbe21a5c494ddacecf99125f3a1f509b87af5b42802e0835eb200a27320f  virgl-guest.tar' | sha256sum -c -
+    echo '293d03a099dac61cb6b33b8d95cd3d6b94585342374a32fd4740b52193abb3e4  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v17r4
+    test ! -e /umarm-init.before-wayland-v17r5
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v17r4
+    ln /umarm-init /umarm-init.before-wayland-v17r5
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -291,6 +291,7 @@ Beta17 的 Vulkan 更新为系统驱动和 Turnip 增加以下功能。旧盘按
 - `vkFlushMappedMemoryRanges` 和 `vkInvalidateMappedMemoryRanges` 在新协议中只同步指定范围。提交和完成时仍扫描对应设备的映射。两端按上次传输的内容合并同一页不同字节的修改。该机制需要显式同步，不能替代跨内核共享内存。非一致内存、多队列下持续改写同一缓冲区仍需测试。`UML_VK_MAP_STATS=1 uml-gpu --vulkan14 uml-vk-dispatch` 在进程退出时输出累计差量包体长度，包含页偏移和对齐，不含请求头、网络开销和其他命令。`wl_shm` 暂存回退仍用原窗口大小限制。
 - `vkWaitForFences` 最多占用连接锁约一个 4 ms 等待片段加传输时间。`vkWaitSemaphores` 以零超时查询驱动，在客体用单调时钟计算剩余时间，允许同一进程的其他线程发信号。启用时间线信号量的设备在 `vkQueueWaitIdle` 前向队尾提交临时 fence，在 `vkDeviceWaitIdle` 前对每个已取得的队列做同样的处理。等待 fence 时分段让出连接锁，允许其他线程在同一连接发信号或向另一队列提交。最后仍调用驱动的原生等待并同步映射。临时 fence 省去重复的映射扫描，仍有额外的同步往返。未启用时间线的设备保留直接等待。
 - `vk.xml` 生成 Vulkan 1.2 至 1.4 共 38 种独立布尔特性结构与聚合结构的双向转换，查询和创建设备使用同一组过滤规则。请求未开放的 `bufferDeviceAddressMultiDevice` 会返回 `VK_ERROR_FEATURE_NOT_PRESENT`。结构数不代表已支持的特性数。未覆盖任意扩展链、跨内核外部 fd 和完整 CTS。
+- 1.4 路径支持 `VkPhysicalDeviceVulkan11Features`、`VkPhysicalDeviceVulkan11Properties`，从 ID、子组、多视图、维护属性等独立查询组合结果。受保护内存保持关闭。生成器还根据 `vk.xml` 将 1.2 至 1.4 聚合属性回填到 17 种定长结构，主机图像复制的变长布局数组单独处理。`VK_KHR_format_feature_flags2` 只在 1.4 路径公布，允许使用 `VkFormatProperties3` 查询 64 位格式能力。
 - ICD 只合并录制时没有输出的 `vkCmd*`，每组最多 64 条且不超过 64 KiB。每条命令仍使用原协议，按序核对所有空回复。超出组大小的命令、结束录制和其他同步调用会先发完前一组。`UML_VK_COMMAND_STATS=1` 在退出时输出合并的命令数及组数。`UML_VK_SERIAL_CMDS=1` 关闭合并。
 
 在构建机运行 `bash scripts/build-uml-vk-triangle --mapping`，通过文件选择器导入 `build/uml-vk-mapping` 后，在已启用 ICD 和 VirGL 的 UML 控制台执行以下命令。测试录制 515 条命令并验证 GPU 写入结果。计时包含 `vkEndCommandBuffer`，不含提交和显示。
@@ -381,7 +382,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '4562dd8e4652a46f84229c93af1df3a0a8f10ae9fd0896c9c77e28d05990545d  virgl-guest.tar' | sha256sum -c -
+    echo '5d0ebbe21a5c494ddacecf99125f3a1f509b87af5b42802e0835eb200a27320f  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )
