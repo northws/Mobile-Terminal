@@ -15,14 +15,8 @@ import xml.etree.ElementTree as ET
 missing = {
     '1.2': {'vkGetBufferDeviceAddress', 'vkGetBufferOpaqueCaptureAddress',
             'vkGetDeviceMemoryOpaqueCaptureAddress'},
-    '1.3': {'vkCreatePrivateDataSlot', 'vkDestroyPrivateDataSlot', 'vkSetPrivateData',
-            'vkGetPrivateData', 'vkGetPhysicalDeviceToolProperties',
-            'vkGetDeviceBufferMemoryRequirements', 'vkGetDeviceImageMemoryRequirements',
-            'vkGetDeviceImageSparseMemoryRequirements'},
     '1.4': {'vkCopyImageToImage', 'vkCopyImageToMemory', 'vkCopyMemoryToImage',
-            'vkGetDeviceImageSubresourceLayout', 'vkGetImageSubresourceLayout2',
-            'vkTransitionImageLayout', 'vkCmdPushDescriptorSetWithTemplate',
-            'vkCmdPushDescriptorSetWithTemplate2'},
+            'vkTransitionImageLayout'},
 }
 
 

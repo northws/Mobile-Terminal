@@ -2,6 +2,7 @@
  * Keep the template in the guest and marshal its expanded typed writes. */
 struct uml_template {
     uint32_t count;
+    VkPipelineBindPoint bind;
     VkDescriptorUpdateTemplateEntry entries[];
 };
 static size_t descriptor_bytes(VkDescriptorType t) {
@@ -23,7 +24,8 @@ static size_t descriptor_bytes(VkDescriptorType t) {
 static VkResult wrap_vkCreateDescriptorUpdateTemplate(VkDevice device,
         const VkDescriptorUpdateTemplateCreateInfo *ci, const VkAllocationCallbacks *a,
         VkDescriptorUpdateTemplate *out) {
-    if (ci->templateType != VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET || ci->flags)
+    bool push = ci->templateType == VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS;
+    if ((push ? guest_api() < VK_API_VERSION_1_4 : ci->templateType != VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET) || ci->flags)
         return VK_ERROR_FEATURE_NOT_PRESENT;
     uint32_t n = ci->descriptorUpdateEntryCount;
     if (n > MAX_OBJECTS) return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -37,13 +39,15 @@ static VkResult wrap_vkCreateDescriptorUpdateTemplate(VkDevice device,
     struct uml_template *t = malloc(sizeof(*t) + n * sizeof(*t->entries));
     if (!t) return VK_ERROR_OUT_OF_HOST_MEMORY;
     t->count = n;
+    t->bind = push ? ci->pipelineBindPoint : VK_PIPELINE_BIND_POINT_GRAPHICS;
     if (n) memcpy(t->entries, ci->pDescriptorUpdateEntries, n*sizeof(*t->entries));
     *out = (VkDescriptorUpdateTemplate)t;
     return VK_SUCCESS;
 }
 static void wrap_vkDestroyDescriptorUpdateTemplate(VkDevice d, VkDescriptorUpdateTemplate t,
-                                                    const VkAllocationCallbacks *a) { free((void *)t); }
-static void wrap_vkUpdateDescriptorSetWithTemplate(VkDevice d, VkDescriptorSet set,
+                                                    const VkAllocationCallbacks *a) { release_local((void *)t); }
+static void expand_template(VkDevice d, VkDescriptorSet set, VkCommandBuffer cmd,
+        VkPipelineLayout layout, uint32_t index, bool second,
         VkDescriptorUpdateTemplate handle, const void *data) {
     const struct uml_template *t = (const void *)handle;
     for (uint32_t i = 0; i < t->count; ++i) {
@@ -60,9 +64,27 @@ static void wrap_vkUpdateDescriptorSetWithTemplate(VkDevice d, VkDescriptorSet s
         if (e->descriptorType <= 3 || e->descriptorType == 10) w.pImageInfo = values;
         else if (e->descriptorType <= 5) w.pTexelBufferView = values;
         else w.pBufferInfo = values;
-        wrap_vkUpdateDescriptorSets(d, 1, &w, 0, NULL);
+        if (!cmd) wrap_vkUpdateDescriptorSets(d, 1, &w, 0, NULL);
+        else if (!second) wrap_vkCmdPushDescriptorSet(cmd, t->bind, layout, index, 1, &w);
+        else {
+            VkPushDescriptorSetInfo info = {.sType=VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO,
+                .stageFlags=t->bind == VK_PIPELINE_BIND_POINT_COMPUTE ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS,
+                .layout=layout, .set=index, .descriptorWriteCount=1, .pDescriptorWrites=&w};
+            wrap_vkCmdPushDescriptorSet2(cmd, &info);
+        }
         free(values);
     }
+}
+static void wrap_vkUpdateDescriptorSetWithTemplate(VkDevice d, VkDescriptorSet set,
+        VkDescriptorUpdateTemplate handle, const void *data) {
+    expand_template(d, set, NULL, NULL, 0, false, handle, data);
+}
+static void wrap_vkCmdPushDescriptorSetWithTemplate(VkCommandBuffer cmd, VkDescriptorUpdateTemplate handle,
+        VkPipelineLayout layout, uint32_t set, const void *data) {
+    expand_template(NULL, NULL, cmd, layout, set, false, handle, data);
+}
+static void wrap_vkCmdPushDescriptorSetWithTemplate2(VkCommandBuffer cmd, const VkPushDescriptorSetWithTemplateInfo *info) {
+    expand_template(NULL, NULL, cmd, info->layout, info->set, true, info->descriptorUpdateTemplate, info->pData);
 }
 /* A physical device group contains precisely one virtual device. */
 static VkResult wrap_vkAcquireNextImage2KHR(VkDevice d, const VkAcquireNextImageInfoKHR *info, uint32_t *i) {

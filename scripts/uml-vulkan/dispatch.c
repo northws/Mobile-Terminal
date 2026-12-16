@@ -12,6 +12,7 @@ static const uint32_t kernel[] =
 int main(void)
 {
    int modern = getenv("UML_VK_API") && !strcmp(getenv("UML_VK_API"), "1.4");
+   int pushMode = modern && getenv("UML_VK_PUSH") ? atoi(getenv("UML_VK_PUSH")) : 0;
    uint32_t maskValue = 0x31415926u;
    VkSemaphore timeline = VK_NULL_HANDLE;
    uint32_t items[COUNT], initial[COUNT];
@@ -137,6 +138,8 @@ int main(void)
    CHECK(vkCreateDevice(gpu, &dc, NULL, &device));
 #define LOAD(name) PFN_##name call_##name = (PFN_##name)vkGetDeviceProcAddr(device, #name); \
    if (modern && !call_##name) { fprintf(stderr, "Missing %s\n", #name); goto done; }
+   LOAD(vkCmdPushDescriptorSetWithTemplate);
+   LOAD(vkCmdPushDescriptorSetWithTemplate2);
    LOAD(vkMapMemory2);
    LOAD(vkUnmapMemory2);
    LOAD(vkCmdBindDescriptorSets2);
@@ -247,7 +250,7 @@ int main(void)
    status = 4;
    VkDescriptorSetLayoutBinding binding = {.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
-   VkDescriptorBindingFlags bindingFlags = v12.descriptorBindingVariableDescriptorCount ?
+   VkDescriptorBindingFlags bindingFlags = !pushMode && v12.descriptorBindingVariableDescriptorCount ?
       VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT : 0;
    VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo = {
       .sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
@@ -261,6 +264,10 @@ int main(void)
    VkDescriptorSetLayoutSupport layoutSupport = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
    VkDescriptorSetVariableDescriptorCountLayoutSupport variable = {
       .sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT};
+   if (pushMode) {
+      if (!v14.pushDescriptor) goto done;
+      lc.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+   }
    if (bindingFlags) { lc.pNext = &flagsInfo; layoutSupport.pNext = &variable; }
    support(device, &lc, &layoutSupport);
    if (bindingFlags && (variable.maxVariableDescriptorCount < 4 || layoutSupport.pNext != &variable)) goto done;
@@ -282,17 +289,14 @@ int main(void)
       .descriptorSetCount=1, .pDescriptorCounts=&actual};
    if (bindingFlags) sa.pNext = &counts;
    VkDescriptorSet set;
-   CHECK(vkAllocateDescriptorSets(device, &sa, &set));
+   if (!pushMode) CHECK(vkAllocateDescriptorSets(device, &sa, &set));
    VkDescriptorBufferInfo bi = {buffer, 0, sizeof(items)};
    VkDescriptorUpdateTemplateEntry entry = {.descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       .offset = 8, .stride = sizeof(bi)};
    VkDescriptorUpdateTemplateCreateInfo tc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO,
       .descriptorUpdateEntryCount = 1, .pDescriptorUpdateEntries = &entry, .descriptorSetLayout = bindings};
    VkDescriptorUpdateTemplate update;
-   CHECK(vkCreateDescriptorUpdateTemplate(device, &tc, NULL, &update));
    struct { uint64_t padding; VkDescriptorBufferInfo data; } payload = {0, bi};
-   vkUpdateDescriptorSetWithTemplate(device, set, update, &payload);
-   vkDestroyDescriptorUpdateTemplate(device, update, NULL);
    VkShaderModuleCreateInfo sc = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
       .codeSize = sizeof(kernel), .pCode = kernel};
    CHECK(vkCreateShaderModule(device, &sc, NULL, &shader));
@@ -315,12 +319,25 @@ int main(void)
    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
    CHECK(vkBeginCommandBuffer(cmd, &begin));
    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+   if (pushMode) {
+      tc.templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS;
+      tc.pipelineBindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
+      tc.pipelineLayout = layout;
+   }
+   CHECK(vkCreateDescriptorUpdateTemplate(device, &tc, NULL, &update));
+   if (pushMode == 1) call_vkCmdPushDescriptorSetWithTemplate(cmd, update, layout, 0, &payload);
+   else if (pushMode == 2) {
+      VkPushDescriptorSetWithTemplateInfo info = {.sType=VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_WITH_TEMPLATE_INFO,
+         .descriptorUpdateTemplate=update, .layout=layout, .pData=&payload};
+      call_vkCmdPushDescriptorSetWithTemplate2(cmd, &info);
+   } else vkUpdateDescriptorSetWithTemplate(device, set, update, &payload);
+   vkDestroyDescriptorUpdateTemplate(device, update, NULL);
    if (modern) {
       VkBindDescriptorSetsInfo db = {.sType=VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO,
          .stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .layout=layout, .descriptorSetCount=1, .pDescriptorSets=&set};
       VkPushConstantsInfo push = {.sType=VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO,
          .stageFlags=VK_SHADER_STAGE_COMPUTE_BIT, .layout=layout, .size=4, .pValues=&maskValue};
-      call_vkCmdBindDescriptorSets2(cmd, &db);
+      if (!pushMode) call_vkCmdBindDescriptorSets2(cmd, &db);
       call_vkCmdPushConstants2(cmd, &push);
    } else {
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
@@ -374,6 +391,7 @@ int main(void)
       map = NULL;
       puts("map2, bind2, push2, barrier2, submit2, timeline=3, unmap2 verified");
    }
+   if (pushMode) printf("push template %d verified\n", pushMode);
    printf("Guest SPIR-V: %u results verified.\n", COUNT);
    status = 0;
 done:

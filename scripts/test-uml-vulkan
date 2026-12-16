@@ -54,6 +54,9 @@ for test in dispatch triangle mapping; do
     VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 15 "./$test"
     wait "$worker"
 done
+start
+UML_VK_STRESS=1 VK_DRIVER_FILES=$work/uml.json VK_ICD_FILENAMES=$work/uml.json timeout 18 ./mapping
+wait "$worker"
 # Only exercise the 1.4 profile on a capable native loader and driver.
 cat >version.c <<'C'
 #include <vulkan/vulkan.h>
@@ -76,6 +79,11 @@ if VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe ./version; then
     for test in dispatch mapping; do
         start
         UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 "./$test"
+        wait "$worker"
+    done
+    for mode in 1 2; do
+        start
+        UML_VK_PUSH=$mode UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 ./dispatch
         wait "$worker"
     done
 else

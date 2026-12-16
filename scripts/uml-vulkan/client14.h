@@ -7,7 +7,8 @@ static bool negotiate_api(void) {
     uint32_t version;
     call_host(NEGOTIATE_API);
     output(&version, sizeof(version));
-    return version >= VK_API_VERSION_1_4;
+    /* Do not dispatch new opcodes into a pre-resource renderer. */
+    return (version & UML_RESOURCE_BIT) && (version & ~UML_RESOURCE_BIT) >= VK_API_VERSION_1_4;
 }
 static VkResult wrap_vkMapMemory2(VkDevice device, const VkMemoryMapInfo *info, void **out) {
     if (!info || info->pNext || info->flags) return VK_ERROR_FEATURE_NOT_PRESENT;

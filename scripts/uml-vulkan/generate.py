@@ -45,11 +45,16 @@ CmdSetRasterizerDiscardEnable CmdSetDepthBiasEnable CmdSetPrimitiveRestartEnable
 CmdPushDescriptorSet CmdBindDescriptorSets2 CmdPushConstants2
 CmdPushDescriptorSet2 CmdSetLineStipple CmdBindIndexBuffer2
 GetRenderingAreaGranularity CmdSetRenderingAttachmentLocations CmdSetRenderingInputAttachmentIndices
+GetDeviceBufferMemoryRequirements GetDeviceImageMemoryRequirements
+GetDeviceImageSparseMemoryRequirements GetDeviceImageSubresourceLayout
+GetImageSubresourceLayout2 GetPhysicalDeviceToolProperties
 """.split()]
 for node in registry.findall('commands/command'):
     if node.findtext('proto/name') in modern:
         commands[node.findtext('proto/name')] = node
 api.extend(modern)
+local_modern = ['vkCreatePrivateDataSlot', 'vkDestroyPrivateDataSlot', 'vkSetPrivateData', 'vkGetPrivateData',
+                'vkCmdPushDescriptorSetWithTemplate', 'vkCmdPushDescriptorSetWithTemplate2']
 handles = sorted(t for t, n in types.items() if n.get('category') == 'handle')
 custom = {'vkGetInstanceProcAddr', 'vkGetDeviceProcAddr', 'vkMapMemory', 'vkUnmapMemory',
           'vkEnumerateInstanceExtensionProperties', 'vkEnumerateDeviceExtensionProperties',
@@ -180,6 +185,10 @@ class Generator:
             cond = v
         data = f'pull(bytes)' if self.host else f'push({v}, bytes)'
         set_data = f'{v} = {data};'
+        if self.host and not prefix and n in ('pCommandBuffers', 'pDescriptorSets') and self.free_list:
+            set_data += f' freed = memcpy(alloc_zero(bytes), {v}, bytes);'
+        if self.host and n == 'pAllocateInfo' and self.pool_field:
+            set_data += f' parent = (uintptr_t){v}->{self.pool_field};'
         if not self.host and prefix:
             inner += f' {v} = NULL;'
         if self.host:
@@ -228,6 +237,15 @@ class Generator:
         proto = ', '.join(declaration(p) for p in params)
         out = []
         pre, post = [], []
+        self.pool_field = {'vkAllocateCommandBuffers': 'commandPool',
+                           'vkAllocateDescriptorSets': 'descriptorPool'}.get(cmd)
+        self.free_list = cmd in ('vkFreeCommandBuffers', 'vkFreeDescriptorSets')
+        if self.host and self.pool_field:
+            pre.append('uintptr_t parent = 0;')
+        if self.host and self.free_list:
+            pre.append('uintptr_t *freed = NULL;')
+            post.append('if (!result) forget_list(freed, descriptorSetCount, parent);' if result else
+                        'forget_list(freed, commandBufferCount, parent);')
         for p in params:
             t, n = typename(p), name(p)
             if self.host:
@@ -236,6 +254,12 @@ class Generator:
                 continue
             if not pointer(p):
                 pre.append(f'input(&{n}, sizeof({n}));')
+                if self.host and ((n in ('descriptorPool', 'commandPool') and self.free_list) or
+                                  (cmd == 'vkResetDescriptorPool' and n == 'descriptorPool') or
+                                  (cmd == 'vkEnumeratePhysicalDevices' and n == 'instance')):
+                    pre.append(f'uintptr_t parent = (uintptr_t){n};')
+                    if cmd == 'vkResetDescriptorPool':
+                        post.append('if (!result) forget_children(parent);')
                 if self.host and cmd == 'vkGetDeviceQueue' and n == 'device':
                     pre.append('uintptr_t queue_device = (uintptr_t)device;')
                     post.append('register_queue(queue_device, *pQueue, queueFamilyIndex);')
@@ -250,7 +274,9 @@ class Generator:
                 if amount.startswith('*') and not self.host:
                     amount = 'capacity'
                 unit = '1' if t == 'void' else f'sizeof({t})'
-                if self.host or cmd != 'vkGetDescriptorSetLayoutSupport':
+                header_output = t in ('VkSubresourceLayout2', 'VkMemoryRequirements2',
+                                      'VkSparseImageMemoryRequirements2', 'VkPhysicalDeviceToolProperties')
+                if self.host or (cmd != 'vkGetDescriptorSetLayoutSupport' and not header_output):
                     pre.append(f'size_t bytes_{n} = checked_size({amount}, {unit});')
                 if self.host:
                     pre.append(f'if (present(false)) {n} = alloc_zero(bytes_{n});')
@@ -265,7 +291,30 @@ class Generator:
                     else:
                         array = name(params[-1])
                         pre.append(f'{t} capacity = {array} ? *{n} : 0; input(&capacity, sizeof(capacity));')
-                if t in handles:
+                if header_output:
+                    # Send only returned contents. The application's sType, pNext
+                    # and array elements beyond the reported count stay intact.
+                    first = name(types[t].findall('member')[2])
+                    if self.host:
+                        stype = types[t].find('member').get('values')
+                        pre.append(f'if ({n}) for (size_t i=0; i<{amount}; ++i) {n}[i].sType = {stype};')
+                    actual = count(p)
+                    if actual.startswith('*'):
+                        limit = f'bytes_{n}/sizeof(*{n})' if self.host else 'capacity'
+                        out.append(f'if ({n} && {actual} > {limit}) fail();')
+                    out.append(f'if ({n}) for (size_t i=0; i<{actual}; ++i) output(&{n}[i].{first}, sizeof({t})-offsetof({t}, {first}));')
+                    if t == 'VkMemoryRequirements2':
+                        if self.host:
+                            pre += ['VkMemoryDedicatedRequirements dedicated = {.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};',
+                                    'pMemoryRequirements->pNext = &dedicated;']
+                            out.append('output(&dedicated, sizeof(dedicated));')
+                        else:
+                            out.append('fill_chain(pMemoryRequirements->pNext, pull(sizeof(VkMemoryDedicatedRequirements)), sizeof(VkMemoryDedicatedRequirements));')
+                elif self.host and t == 'VkDeviceMemory':
+                    out.append('output_memory(result ? VK_NULL_HANDLE : *pMemory, pAllocateInfo->allocationSize);')
+                elif self.host and (self.pool_field or cmd == 'vkEnumeratePhysicalDevices') and t in handles:
+                    out.append(f'if ({n}) output_children({n}, bytes_{n}/8, T_{t}, parent);')
+                elif t in handles:
                     out.append(f'if ({n}) output_objects({n}, bytes_{n}/8, T_{t}, {int(dispatch(t))});')
                 else:
                     out.append(f'if ({n}) output({n}, bytes_{n});')
@@ -303,6 +352,14 @@ class Generator:
                 pre += ['VkRenderPassMultiviewCreateInfo views = {0};', 'receive_multiview(pCreateInfo, &views);']
             else:
                 pre.append('send_multiview(chain);')
+        if cmd in ('vkGetDeviceImageMemoryRequirements', 'vkGetDeviceImageSparseMemoryRequirements',
+                   'vkGetDeviceImageSubresourceLayout'):
+            if self.host:
+                pre += ['VkImageFormatListCreateInfo list = {0};',
+                        'receive_formats(&((VkImageCreateInfo *)pInfo->pCreateInfo)->pNext, &list);']
+            else:
+                pre.insert(0, 'const void *chain = pInfo->pCreateInfo->pNext;')
+                pre.append('send_formats(chain);')
         if cmd == 'vkCreateImage':
             if self.host:
                 pre += ['VkImageFormatListCreateInfo list = {0};', 'receive_formats(&pCreateInfo->pNext, &list);']
@@ -346,8 +403,6 @@ class Generator:
             body.append(('VkResult result = ' if result else '') + call + ';')
             if cmd == 'vkGetPhysicalDeviceProperties':
                 body.append('limit_properties(pProperties);')
-            if cmd == 'vkAllocateMemory':
-                post.append('if (result == VK_SUCCESS) record_size(*pMemory, pAllocateInfo->allocationSize);')
             if result:
                 body.append('output(&result, sizeof(result));')
             body.extend([*out,*post,'break; }'])
@@ -373,6 +428,8 @@ class Generator:
                 body.append('probe_mapping(physicalDevice);')
             if cmd == 'vkFreeMemory':
                 body.append('drop_map(memory);')
+            if cmd.startswith('vkDestroy') or cmd == 'vkFreeMemory':
+                body.append(f'clear_private((uintptr_t){name(params[-2])});')
             if cmd == 'vkCreateInstance':
                 body.append('if (guest_api() > VK_API_VERSION_1_1 && !negotiate_api()) { end_call(); return VK_ERROR_INCOMPATIBLE_DRIVER; }')
             send = 'call_host'
@@ -431,10 +488,10 @@ for host in (True, False):
             if cmd not in modern:
                 calls += f'    ENTRY({cmd});\n'
         calls += '    if (guest_api() >= VK_API_VERSION_1_2) {\n'
-        for cmd in modern:
+        for cmd in modern + local_modern:
             calls += f'        ENTRY({cmd});\n'
         for alias in registry.findall('commands/command[@alias]'):
-            if alias.get('alias') in modern:
+            if alias.get('alias') in modern + local_modern:
                 calls += f'        if (!strcmp(name, "{alias.get("name")}")) return (PFN_vkVoidFunction)wrap_{alias.get("alias")};\n'
         calls += '        ENTRY(vkMapMemory2); ENTRY(vkUnmapMemory2);\n    }\n'
         calls += '    PFN_vkVoidFunction extra = lookup_device11(name); if (extra) return extra;\n'

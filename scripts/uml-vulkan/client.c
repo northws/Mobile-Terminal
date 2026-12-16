@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <time.h>
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+#include "private.h"
 static jmp_buf failed;
 static bool lost;
 static VK_LOADER_DATA handles[MAX_OBJECTS];
@@ -126,9 +127,23 @@ static void output_objects(void *p, size_t count, unsigned type, bool dispatchab
     for (size_t i=0; i<count; i++) {
         uintptr_t id;
         output(&id, 8);
+        bool fresh = (id & UML_FRESH_HANDLE) != 0;
+        if (fresh) {
+            if (type != T_VkPhysicalDevice && type != T_VkQueue) fail();
+            id &= ~UML_FRESH_HANDLE;
+        }
         if (id >= MAX_OBJECTS) fail();
+        /* Reuse can change type, including dispatchable vs. plain. Drop
+         * both representations before publishing a replacement object. */
+        if (id && (fresh || (type != T_VkPhysicalDevice && type != T_VkQueue))) {
+            clear_private(id);
+            clear_private((uintptr_t)(handles + id));
+        }
         if (id && dispatchable) {
-            if (!handles[id].loaderMagic) set_loader_magic_value(handles + id);
+            /* A recycled index may hold the dispatch pointer of a previous
+             * device. Only repeated queue and GPU queries retain identity. */
+            if (fresh || (type != T_VkPhysicalDevice && type != T_VkQueue) || !handles[id].loaderMagic)
+                set_loader_magic_value(handles + id);
             id = (uintptr_t)(handles + id);
         }
         memcpy((uint8_t *)p + 8*i, &id, 8);
@@ -144,7 +159,7 @@ struct mapping {
     struct mapping *next;
 };
 static struct mapping *maps;
-static bool use_delta;
+static bool use_delta, resources;
 static uint64_t uploaded, downloaded;
 static void probe_mapping(VkPhysicalDevice gpu) {
     struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
@@ -152,6 +167,11 @@ static void probe_mapping(VkPhysicalDevice gpu) {
     call_host(QUERY_11);
     uint32_t bits;
     output(&bits, sizeof(bits));
+    if (!resources && (bits & UML_RESOURCE_BIT)) {
+        call_host(ENABLE_REUSE);
+        check_end();
+        resources = true;
+    }
     recording.enabled = !getenv("UML_VK_SERIAL_CMDS");
     use_delta = (bits & UML_MAP_DELTA_BIT) && !getenv("UML_VK_LEGACY_MAP");
 }
@@ -323,7 +343,7 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
     if (bits & PROVOKING) props[count++] = (VkExtensionProperties){VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, VK_EXT_PROVOKING_VERTEX_SPEC_VERSION};
     return enumerate(n, p, props, count, sizeof(*p));
 }
-// Each device has its own dispatch wrapper, never reused in this connection.
+// Each live device has its own dispatch wrapper. Reset metadata on allocation.
 struct wsi_device { VkPhysicalDevice gpu; uint32_t family; };
 static struct wsi_device devices[MAX_OBJECTS];
 struct wsi_queue { VkDevice device; uint32_t family, index; };

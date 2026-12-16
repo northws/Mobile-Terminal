@@ -92,7 +92,7 @@ static void query_11(void) {
     if (q.type == QUERY_EXTENSIONS) {
         VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
         VkExtensionProperties props[512];
-        uint32_t count = 512, bits = UML_MAP_DELTA_BIT;
+        uint32_t count = 512, bits = UML_MAP_DELTA_BIT | UML_RESOURCE_BIT;
         VkResult r = DRIVER(vkEnumerateDeviceExtensionProperties)(gpu, NULL, &count, props);
         if (!r || r == VK_INCOMPLETE) for (uint32_t i=0; i<count; ++i) {
             if (!strcmp(props[i].extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) bits |= FORMAT_LIST;
@@ -195,7 +195,6 @@ static void dedicated_allocate(void) {
     VkResult r = DRIVER(vkAllocateMemory)(d, &alloc, NULL, &memory);
     output(&r, sizeof(r));
     if (!r) {
-        output_objects(&memory, 1, T_VkDeviceMemory, false);
-        record_size(memory, alloc.allocationSize);
+        output_memory(memory, alloc.allocationSize);
     }
 }

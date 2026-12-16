@@ -125,6 +125,12 @@ static VkResult wsi_scan(struct wsi_chain *c, struct wsi_slot *s, uint32_t op, V
     call_host(op);
     struct scan_reply reply;
     output(&reply, sizeof(reply));
+    if (!reply.status && (op == SCAN_ALLOC || op == SCAN_ALLOC_BGRA)) {
+        if (!reply.image || reply.image >= MAX_OBJECTS) fail();
+        clear_private(reply.image);
+        clear_private((uintptr_t)(handles + reply.image));
+    }
+    if (!reply.status && op == SCAN_FREE) clear_private((uintptr_t)s->image);
     end_call();
     if (!reply.status) {
         if (key) memcpy(key, reply.key, sizeof(reply.key));
@@ -155,7 +161,7 @@ static void wrap_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain
     if (c->surface) wl_proxy_wrapper_destroy(c->surface);
     if (c->shm) wl_shm_destroy(c->shm);
     if (c->events) wl_event_queue_destroy(c->events);
-    free(c);
+    release_local(c);
 }
 static VkResult wsi_memory(struct wsi_chain *c, VkMemoryRequirements req, VkMemoryPropertyFlags flags,
                            VkDeviceMemory *out) {

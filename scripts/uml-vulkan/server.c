@@ -62,13 +62,15 @@ static VkPhysicalDevice scan_gpu;
 struct object {
     uintptr_t handle;
     unsigned type, family;
-    bool scan, sync_fd;
+    unsigned parent, child, prev, sibling;
+    bool scan, sync_fd, fresh;
     VkPhysicalDevice gpu;
     uint64_t allocation, mapped, owner;
     uint8_t *ptr, *shadow;
 };
 static struct object table[MAX_OBJECTS];
-static unsigned next = 1;
+static unsigned next = 1, free_head;
+static bool recycle;
 static struct object *lookup(uint64_t id, unsigned type) {
     if (!id || id >= next || !table[id].handle || table[id].type != type) fail();
     return &table[id];
@@ -80,10 +82,38 @@ static void drop_shadow(struct object *obj) {
     free(obj->shadow);
     obj->shadow = NULL;
 }
+/* Parent links cover implicit frees (pool reset/destruction, queues and
+ * physical devices). ResetCommandPool preserves command buffer identities. */
+static void adopt(unsigned parent, unsigned id) {
+    if (!id || !parent || table[id].parent == parent) return;
+    if (table[id].parent || parent == id || parent >= next || !table[parent].handle) fail();
+    unsigned old = table[parent].child;
+    if (old) table[old].prev = id;
+    table[id].sibling = old;
+    table[id].parent = parent;
+    table[parent].child = id;
+}
 static void forget(uintptr_t id) {
-    if (id >= next) fail();
-    drop_shadow(&table[id]);
-    table[id] = (struct object){0};
+    if (!id) return;
+    if (id >= next || !table[id].handle) fail();
+    struct object *obj = &table[id];
+    while (obj->child) forget(obj->child);
+    if (obj->prev) table[obj->prev].sibling = obj->sibling;
+    else if (obj->parent) table[obj->parent].child = obj->sibling;
+    if (obj->sibling) table[obj->sibling].prev = obj->prev;
+    drop_shadow(obj);
+    *obj = (struct object){.sibling = free_head};
+    if (recycle) free_head = id;
+}
+static void forget_children(uintptr_t id) {
+    while (table[id].child) forget(table[id].child);
+}
+static void forget_list(const uintptr_t *ids, uint32_t count, uintptr_t parent) {
+    for (uint32_t i=0; i<count; ++i) {
+        if (!ids[i]) continue;
+        if (ids[i] >= next || table[ids[i]].parent != parent) fail();
+        forget(ids[i]);
+    }
 }
 static void objects(void *p, size_t count, unsigned type, bool dispatchable) {
     (void)dispatchable;
@@ -100,31 +130,45 @@ static uintptr_t store(uintptr_t handle, unsigned type) {
     if (type == T_VkPhysicalDevice || type == T_VkQueue)
         for (unsigned i=1; i<next; ++i)
             if (table[i].handle == handle && table[i].type == type) return i;
-    if (next >= MAX_OBJECTS) fail();
-    table[next] = (struct object){ .handle=handle, .type=type,
+    unsigned id = free_head;
+    if (id) free_head = table[id].sibling;
+    else {
+        if (next >= MAX_OBJECTS) fail();
+        id = next++;
+    }
+    table[id] = (struct object){ .handle=handle, .type=type, .fresh=true,
         .gpu=type == T_VkDevice ? scan_gpu : NULL,
         .scan=type == T_VkDevice && scan_enabled, .sync_fd=type == T_VkDevice && sync_enabled };
-    return next++;
+    return id;
 }
-static void output_objects(void *p, size_t count, unsigned type, bool dispatchable) {
-    (void)dispatchable;
+static void output_children(void *p, size_t count, unsigned type, uintptr_t parent) {
     for (size_t i=0; i<count; i++) {
         uintptr_t handle;
         memcpy(&handle, (uint8_t *)p + 8*i, 8);
         uintptr_t id = store(handle, type);
+        adopt(parent, id);
+        if (recycle && table[id].fresh && (type == T_VkPhysicalDevice || type == T_VkQueue)) {
+            table[id].fresh = false;
+            id |= UML_FRESH_HANDLE;
+        }
         output(&id, 8);
     }
+}
+static void output_objects(void *p, size_t count, unsigned type, bool dispatchable) {
+    (void)dispatchable;
+    output_children(p, count, type, 0);
 }
 static void register_queue(uintptr_t id, VkQueue queue, uint32_t family) {
     if (!queue) return;
     struct object *obj = lookup(store((uintptr_t)queue, T_VkQueue), T_VkQueue);
+    adopt(id, obj - table);
     obj->owner = id;
     obj->family = family;
 }
-static void record_size(VkDeviceMemory memory, uint64_t size) {
-    struct object *obj = lookup(next - 1, T_VkDeviceMemory);
-    if (obj->handle != (uintptr_t)memory) fail();
-    obj->allocation = size;
+static void output_memory(VkDeviceMemory memory, uint64_t size) {
+    uintptr_t id = store((uintptr_t)memory, T_VkDeviceMemory);
+    if (id) table[id].allocation = size;
+    output(&id, sizeof(id));
 }
 static void mapping(uint32_t op) {
     struct mapping_request r;
@@ -210,6 +254,7 @@ void uml_icd_serve(int fd, uint32_t driver) {
         used = outgoing.len = 0;
         if (op >= SCAN_ALLOC) scanout(op);
         else if (op >= MAP || (op >= MAP_DELTA && op <= DOWNLOAD_DELTA)) mapping(op);
+        else if (op == ENABLE_REUSE) { check_end(); recycle = true; }
         else if (op == NEGOTIATE_API) negotiate_api();
         else if (op == PROPERTIES_14 || op == FEATURES_14) query14(op);
         else if (op == IMAGE_FORMAT_2) image_format_2();

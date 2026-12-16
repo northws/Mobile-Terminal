@@ -8,7 +8,10 @@ static void negotiate_api(void) {
         enumerate(&version) == VK_SUCCESS && version >= VK_API_VERSION_1_4) {
         active_api = VK_API_VERSION_1_4;
     }
-    output(&active_api, sizeof(active_api));
+    /* The original 1.4 client compares the entire word with >= 1.4. */
+    uint32_t reply = active_api;
+    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT;
+    output(&reply, sizeof(reply));
 }
 static void query14(uint32_t op) {
     if (active_api < VK_API_VERSION_1_4) fail();

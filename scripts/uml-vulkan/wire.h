@@ -159,6 +159,8 @@ static inline struct feature14 filter_features14(const struct feature14 *f) {
     KEEP(v12.storagePushConstant8);
     KEEP(v12.scalarBlockLayout);
     KEEP(v12.uniformBufferStandardLayout);
+    KEEP(v13.privateData);
+    KEEP(v13.maintenance4);
     KEEP(v13.synchronization2);
     KEEP(v13.dynamicRendering);
     KEEP(v13.shaderDemoteToHelperInvocation);

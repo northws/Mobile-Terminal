@@ -1,5 +1,24 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · Vulkan 资源查询与对象复用，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vkres-arm64-debug.apk` | `31fe97678a9768af1ca529b4160007b98b4f79e956e06988100df41b6693219d` |
+| `mobile-terminal-beta17-vkres-desktop-qa.apk`，平板回读一致 | `68190c1dbe414c448cb52e3cc645115756312ee08fd7d227d0c42b92f6dd2a20` |
+| `libvulkan_uml.so` | `40a87138e3c8283be120444868246fd719bc091fa5953d04359c8306e748d7a0` |
+| `uml-vk-dispatch` | `763f3ca10acd698847893bd4e7166eb94da21f2b4829efee99e9c274a2592ab3` |
+| `uml-vk-mapping` | `f3c1ac78165ad3b94ad7dcc1b0880e0808d1af1af4149ca2b116505736d9c39e` |
+| `debian-docker.imgz` | `305f7491ce25f77fd022e6952a0f8a0f9f8001b8e7fb8d631886616c16ab5510` |
+
+荣耀 MagicPad3 Pro 13.3，YLP-W00，Android 17 / API 37，Adreno 840。无线 ADB 覆盖安装隔离包，沿用 6 核、4096 MiB 旧测试盘。以 `desktop` 从隔离包提供的 `virgl-guest.tar` 临时加载新 ICD 和 `uml-vk-dispatch`，核对两个文件的摘要。标准包未覆盖安装。启动 VirGL 示例时观察到 AHB 直显、注册表命中和池复用。
+
+- 系统高通和 Turnip 的 1.1 与 1.4 各跑一次映射与计算，8/8 通过。两驱动的 1.4 各跑两种推送描述符模板，4/4 通过，每轮校验 1,024 个 SPIR-V 计算结果。两驱动均返回 0 个工具，普通线性图像的稀疏需求数是 0，未测实际稀疏驻留。123×71 RGBA8 图像的创建前查询、创建后查询和旧接口均返回 512 字节行跨度。高通大小为 36,352 字节，Turnip 为 36,864 字节。私有数据槽隔离和重建缓冲区后读零均通过。
+- `UML_VK_STRESS=1` 两驱动各在单连接中分配 66,560 个命令缓冲区和 66,560 个描述符集，显式释放一半，另一半通过销毁命令池、重置描述符池释放。重置命令池后继续录制，重复查询队列保持身份。再录制 515 条命令，提交后验证 GPU 写入、24 MiB 映射和短重映射。此项只验证累计对象数超过上限，并发存活对象仍有 65,535 个的上限。
+- 原生 Dawn 两驱动各校验 1,024 项 WGSL 计算和 3,790 个三角形像素。Wayland 1260×840 各呈现 90 帧，三图像 FIFO，高通双队列、Turnip 单队列，映射传输为零。两次 `socat` 在退出时记录 `Broken pipe`，应用返回 0。
+- WSL Lavapipe、协议拒绝用例、两种 APK 构建、签名与镜像验证通过。首次全套主机回归在 PTY 的 Ctrl+C 后等待提示符超时，原样复跑通过。WSL 跳过 Node 用例，Windows 单独运行 `node scripts/test-uml-electron-drain.cjs` 通过。本轮未使用 Android 模拟器。
+- 1.4 实验 ICD 的 1.0 至 1.4 核心命令路由为 137/137、28/28、10/13、37/37、15/19，合计 227/234。仍缺三个设备地址相关入口与四个主机图像复制相关入口。入口计数仅表示可查询，未通过 CTS。
+
 ## 0.3.0-beta17 · Vulkan 命令合并，2026-12-17
 
 | 本轮产物 | SHA-256 |

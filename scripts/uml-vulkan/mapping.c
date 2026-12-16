@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 #define CHECK(expr) do { VkResult r_ = (expr); if (r_) { fprintf(stderr,"line %d: %s returned %d\n",__LINE__,#expr,r_); return 1; } } while (0)
+#include "lifetime.h"
 struct job { VkDevice device; VkSemaphore sem; PFN_vkSignalSemaphore signal; VkResult result; };
 static void *signal_later(void *data) {
     struct job *j = data;
@@ -70,12 +71,15 @@ int main(void) {
         .pNext=&storage, .shaderFloat16=42};
     VkPhysicalDeviceScalarBlockLayoutFeatures scalar = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
         .pNext=&shader, .scalarBlockLayout=42};
+    VkPhysicalDeviceMaintenance4Features m4 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES,.pNext=&scalar};
+    VkPhysicalDeviceMaintenance5Features m5 = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES,.pNext=&m4};
+    VkPhysicalDevicePrivateDataFeatures pd = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES,.pNext=&m5};
     VkDevice d;
     if (modern) {
         VkPhysicalDeviceVulkan12Features all = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceFeatures2 caps = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&all};
         vkGetPhysicalDeviceFeatures2(gpu, &caps);
-        caps.pNext = &scalar;
+        caps.pNext = &pd;
         vkGetPhysicalDeviceFeatures2(gpu, &caps);
         if (!timeline.timelineSemaphore || scalar.pNext != &shader || storage.pNext != &timeline ||
             storage.storageBuffer8BitAccess != all.storageBuffer8BitAccess || shader.shaderFloat16 != all.shaderFloat16 ||
@@ -84,12 +88,18 @@ int main(void) {
             .bufferDeviceAddress=VK_TRUE};
         ci.pNext = &address;
         if (vkCreateDevice(gpu, &ci, NULL, &d) != VK_ERROR_FEATURE_NOT_PRESENT) return 4;
-        ci.pNext = &scalar;
+        if (!m4.maintenance4 || !m5.maintenance5 || !pd.privateData) return 12;
+        ci.pNext = &pd;
     }
     CHECK(vkCreateDevice(gpu, &ci, NULL, &d));
     if (modern && timeline_test(d)) return 5;
     VkQueue q;
     vkGetDeviceQueue(d, family, 0, &q);
+    if (modern) {
+        int line = resources_test(instance, gpu, d, q);
+        if (line) { fprintf(stderr,"resource test failed at %d\n", line); return 13; }
+    }
+    if (getenv("UML_VK_STRESS") && exercise_pools(d, family, q)) return 11;
     const uint32_t base = 65536, size = (24u << 20) + base, first = base / 4, end = size / 4 - 1;
     VkBufferCreateInfo bc = {.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size=size,
         .usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
