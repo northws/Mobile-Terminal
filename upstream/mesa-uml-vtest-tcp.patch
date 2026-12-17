@@ -1,0 +1,90 @@
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
+@@ -25,6 +25,9 @@
+ #include <errno.h>
+ #include <stdio.h>
+ #include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <fcntl.h>
++#include <poll.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+ 
+@@ -241,25 +244,61 @@
+    return 0;
+ }
+ 
++/* In UML the private gateway carries vtest 0 to the Android renderer.
++ * Direct TCP avoids copying every command through a guest socat process. */
++static int uml_connect(void)
++{
++   const char *direct = getenv("UML_VTEST_TCP");
++   const char *present = getenv("UML_GPU_PRESENT");
++   if (!direct || strcmp(direct, "1") || !present || strcmp(present, "wayland"))
++      return -1;
++
++   const struct sockaddr_in address = {
++      .sin_family = AF_INET,
++      .sin_addr.s_addr = htonl(0x0a000202),
++      .sin_port = htons(4050),
++   };
++   int sock = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++   if (sock < 0)
++      return -1;
++   int result = connect(sock, (const struct sockaddr *)&address, sizeof(address));
++   if (result < 0 && errno == EINPROGRESS) {
++      struct pollfd wait = { .fd = sock, .events = POLLOUT };
++      int error = 0;
++      socklen_t length = sizeof(error);
++      if (poll(&wait, 1, 1000) == 1 &&
++          !getsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &length) && !error)
++         result = 0;
++   }
++   const int enabled = 1;
++   if (result < 0 || fcntl(sock, F_SETFL, 0) ||
++       setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled))) {
++      close(sock);
++      return -1;
++   }
++   if (getenv("UML_GPU_STATS"))
++      fprintf(stderr, "UML-VTEST direct TCP to guest gateway\n");
++   return sock;
++}
++
+ int virgl_vtest_connect(struct virgl_vtest_winsys *vws)
+ {
+-   struct sockaddr_un un;
+-   int sock, ret;
+-
+-   sock = socket(PF_UNIX, SOCK_STREAM, 0);
+-   if (sock < 0)
+-      return -1;
+-
+-   memset(&un, 0, sizeof(un));
+-   un.sun_family = AF_UNIX;
+-   snprintf(un.sun_path, sizeof(un.sun_path), "%s", VTEST_DEFAULT_SOCKET_NAME);
+-
+-   do {
+-      ret = 0;
+-      if (connect(sock, (struct sockaddr *)&un, sizeof(un)) < 0) {
+-         ret = -errno;
++   int sock = uml_connect();
++   if (sock < 0) {
++      struct sockaddr_un un = { .sun_family = AF_UNIX };
++      sock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++      if (sock < 0)
++         return -1;
++      snprintf(un.sun_path, sizeof(un.sun_path), "%s", VTEST_DEFAULT_SOCKET_NAME);
++      int result;
++      do {
++         result = connect(sock, (const struct sockaddr *)&un, sizeof(un));
++      } while (result < 0 && errno == EINTR);
++      if (result < 0) {
++         close(sock);
++         return -1;
+       }
+-   } while (ret == -EINTR);
++   }
+ 
+    vws->sock_fd = sock;
+    virgl_vtest_send_init(vws);

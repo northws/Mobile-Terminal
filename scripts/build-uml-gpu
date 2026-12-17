@@ -105,6 +105,7 @@ patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml
 patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-wayland.patch"
 patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-angle.patch"
 patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-video.patch"
+patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-vtest-tcp.patch"
 bash "$root/scripts/build-uml-glx" "mesa-$UML_MESA_VERSION"
 # Debian's gears clients do not handle WM_DELETE_WINDOW. Build private
 # versions so the compositor can request a clean exit from either demo.

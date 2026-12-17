@@ -71,6 +71,8 @@ WSL2 Debian 13 x86_64，Lavapipe `llvmpipe (LLVM 19.1.7, 256 bits)`。下表每�
 
 [`turnip-uml.patch`](../upstream/turnip-uml.patch) 将 Adreno 840（芯片 ID `0x44050a31`、`0x44050a21`）原有的单采样 2D `R32_SFLOAT` 修复扩展到 `R8G8B8A8_UNORM`。Turnip 在显式图像清除时选用 CP 2D，在同类 GMEM 存储中也会跳过 `STORE_AND_CLEAR` 合并。其他图像格式、采样数、维度和芯片继续使用原路径。尚未测量该选择对大图频繁清除的性能影响，也未确认硬件内部丢失颜色的具体步骤。
 
+在同一台 Adreno 840 平板和同一 Turnip 库复测低频 BGRA8 透明黑，客体 ICD 使用更新构建。14 个原版 BGRA8 清除与渲染通道用例全部通过，原版动态偏移图形与计算用例各重复八次也全部通过。对 Amber 加入清除后和每次绘制后的像素断言，BGRA8 和 RGBA8 各通过八次。完整描述符组按原顺序跑三轮，每轮 313 通过、67 不支持、0 失败。暂未复现透明黑，保留现有补丁。Amber 在通用队列的第 0 个队列中通过 `vkCmdClearAttachments` 清除，后续若复现，须继续区分渲染通道内清除与后续 `LOAD` 或 `STORE`。
+
 ### v17r8 实测范围和结果
 
 两份隔离包使用相同的 ARM64 `deqp-vk` 1.4.1.1 和客体 ICD，ICD 的 SHA-256 为 `5820657b2d051eb3096ee8ef3a0e51a555712bed0b4146629072f79e8813ceef`。修复前的 APK 为 `ecff64364318a60a4694506f8804d2fe263b44ac695ede234cacb586829f06ce`，复测 APK 为 `b59f9a89e1ac25acf294c085f74a5d336716019c8b462923a5d457ba598e8471`。复测 APK 内 `libvulkan_freedreno.so` 的 SHA-256 为 `c6687d24f24397d5e6c7c7811e7c635376d15c8c0d0aed6f4fea4ce283b602d0`。
