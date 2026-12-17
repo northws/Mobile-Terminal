@@ -1,3 +1,13 @@
+#include <sys/ioctl.h>
+#include <linux/sync_file.h>
+/* A failed fence is readable too. Only acknowledge a completed submission.
+ * EOF propagates an error to /dev/uml-sync without fabricating a signal. */
+static bool sync_file_succeeded(int fd) {
+    struct sync_file_info info={0};
+    int r;
+    do { r=ioctl(fd,SYNC_IOC_FILE_INFO,&info); } while (r<0 && errno==EINTR);
+    return !r && info.status>0;
+}
 /* The lease remains alive while any guest process holds this sync reference.
  * Publishing and importing use separate sockets. Only completion writes a
  * byte to the guest, so poll(POLLIN) works even before a Vulkan import. */
@@ -11,6 +21,7 @@ static void serve_sync(struct native_lease *l,uint32_t driver) {
         if (n<0 && errno==EINTR) continue;
         if (n<0 || (fds[0].revents & (POLLERR|POLLHUP|POLLNVAL))) return;
         if (!notified && (l->fd<0 || (fds[1].revents&POLLIN))) {
+            if (l->fd>=0 && !sync_file_succeeded(l->fd)) return;
             if (send(stream,"\1",1,MSG_NOSIGNAL)!=1) return;
             notified=true;
         } else if (fds[1].revents) return;
@@ -107,12 +118,28 @@ static VkResult publish_binary(struct object *dev,struct object *obj,const struc
     VkSemaphoreGetFdInfoKHR info={.sType=VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
         .semaphore=(VkSemaphore)obj->handle,.handleType=type};
     struct native_lease l={.meta=lease_meta(dev,0,0,false),.fd=-1};
+    int s=-1;
+    if (type==SEM_SYNC && (s=lease_begin(t,LEASE_RESERVE_SYNC))<0) return VK_ERROR_TOO_MANY_OBJECTS;
     VkResult r=get(d,&info,&l.fd);
-    if (r) return r;
-    l.meta.type=type==SEM_OPAQUE ? EXT_BINARY : l.fd<0 ? EXT_SIGNALED : EXT_SYNC;
-    if (!lease_exchange(t,&l,true)) r=VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (r) { if (s>=0) close(s); return r; }
+    if (type==SEM_SYNC) r=commit_sync_export(s,&l);
+    else {
+        l.meta.type=EXT_BINARY;
+        if (!lease_exchange(t,&l,true)) r=VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
     lease_close(&l);
     return r;
+}
+static bool resolve_sync_handle(struct object *dev,const struct sync_import *req,uint32_t kind,struct native_lease *l) {
+    struct lease_metadata expected=lease_meta(dev,0,0,false);
+    expected.type=kind;
+    if (kind!=EXT_SYNC) {
+        if (!lease_exchange(&req->ticket,l,false)) return false;
+    } else if (req->ticket.magic) {
+        if (!sync_receive(&req->ticket,l)) return false;
+        if (l->fd<0) expected.type=EXT_SIGNALED;
+    } else return true; /* Vulkan defines fd == -1 as already signaled. */
+    return !memcmp(&expected,&l->meta,sizeof(expected));
 }
 static VkResult receive_binary(struct object *dev,struct object *obj,const struct sync_import *req) {
     uint32_t type=req->handle;
@@ -123,16 +150,8 @@ static VkResult receive_binary(struct object *dev,struct object *obj,const struc
     PFN_vkImportSemaphoreFdKHR import=EXT_PROC(d,vkImportSemaphoreFdKHR);
     if (!import) return VK_ERROR_EXTENSION_NOT_PRESENT;
     struct native_lease l={.fd=-1};
-    struct lease_metadata expected=lease_meta(dev,0,0,false);
     VkResult r=VK_ERROR_INVALID_EXTERNAL_HANDLE;
-    expected.type=type==SEM_OPAQUE ? EXT_BINARY : EXT_SYNC;
-    if (type==SEM_OPAQUE) {
-        if (!lease_exchange(&req->ticket,&l,false)) goto out;
-    } else if (req->ticket.magic) {
-        if (!sync_receive(&req->ticket,&l)) goto out;
-        if (l.fd<0) expected.type=EXT_SIGNALED;
-    } else l.meta=expected; /* Vulkan defines fd == -1 as already signaled. */
-    if (memcmp(&expected,&l.meta,sizeof(expected))) goto out;
+    if (!resolve_sync_handle(dev,req,type==SEM_OPAQUE ? EXT_BINARY : EXT_SYNC,&l)) goto out;
     VkImportSemaphoreFdInfoKHR info={.sType=VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
         .semaphore=(VkSemaphore)obj->handle,.handleType=type,.flags=req->flags,.fd=l.fd};
     r=import(d,&info);
@@ -160,7 +179,7 @@ static void sync_dispatch(uint32_t op) {
     } else {
         struct sync_import q;
         input(&q,sizeof(q)); check_end();
-        struct object *dev=lookup(q.device,T_VkDevice),*obj=lookup(q.semaphore,T_VkSemaphore);
+        struct object *dev=lookup(q.device,T_VkDevice),*obj=lookup(q.object,T_VkSemaphore);
         VkResult r=obj->timeline && q.handle==SEM_OPAQUE && !q.flags ? exchange_counter(dev,obj,&q.ticket,false) :
             receive_binary(dev,obj,&q);
         sync_cancel();

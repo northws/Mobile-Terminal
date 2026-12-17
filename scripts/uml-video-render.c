@@ -1,9 +1,11 @@
 /* UMV1 mode 6. The producer keeps the acquired image until our release
- * fence signals. Sample PRIVATE YUV in a separate, shared GLES context to
- * avoid invalidating vrend state. The result is the existing RGBA texture. */
+ * fence signals. Render PRIVATE YUV into the video texture using Vulkan,
+ * or use a separate shared GLES context for non-exportable destinations. */
 #include <arpa/inet.h>
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
+#include <poll.h>
+#include "uml-video-vulkan.h"
 
 static GLuint video_shader(GLenum kind, const char *text)
 {
@@ -60,13 +62,18 @@ static int video_socket(const unsigned char *token)
    return fd;
 }
 
-static bool video_fence(int fd, EGLDisplay display)
+static int video_acquire(EGLDisplay display)
 {
    EGLSyncKHR sync = eglCreateSyncKHR(display,EGL_SYNC_NATIVE_FENCE_ANDROID,NULL);
-   if (sync == EGL_NO_SYNC_KHR) return false;
+   if (sync == EGL_NO_SYNC_KHR) return -1;
    glFlush();
    int fence = eglDupNativeFenceFDANDROID(display,sync);
    eglDestroySyncKHR(display,sync);
+   return fence;
+}
+
+static bool video_send_fence(int fd, int fence)
+{
    if (fence < 0) return false;
    unsigned char status = 2;
    struct iovec iov = {&status,1};
@@ -145,7 +152,7 @@ finish:
    if (image) eglDestroyImageKHR(d,image);
    GLsync done = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
    glFlush();
-   bool async = !result && done && epoxy_has_egl_extension(d,"EGL_ANDROID_native_fence_sync") && video_fence(fd,d);
+   bool async = !result && done && epoxy_has_egl_extension(d,"EGL_ANDROID_native_fence_sync") && video_send_fence(fd,video_acquire(d));
    if (!async) {
       glFinish();
       unsigned char status = result ? 0 : 1;
@@ -157,6 +164,56 @@ finish:
    if (result || ++frames == 1 || frames%60 == 0)
       fprintf(stderr,"UML-DISPLAY video texture frames=%u fence=%d status=%u\n",frames,async,result);
    return result;
+}
+
+/* Queue the Vulkan release on the current vrend context. The decoder owns a
+ * separate reference so it may recycle the input independently of the EGL wait. */
+static bool video_wait_egl(EGLDisplay display, int fence)
+{
+   int copy = fcntl(fence,F_DUPFD_CLOEXEC,0);
+   if (copy < 0) return false;
+   EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID,copy,EGL_NONE};
+   EGLSyncKHR sync = eglCreateSyncKHR(display,EGL_SYNC_NATIVE_FENCE_ANDROID,attrs);
+   if (!sync) { close(copy); return false; }
+   bool ok = eglWaitSyncKHR(display,sync,0) == EGL_TRUE;
+   eglDestroySyncKHR(display,sync);
+   return ok;
+}
+
+static unsigned video_convert(int fd, AHardwareBuffer *input, uint32_t handle,
+                              GLuint texture, uint32_t crop[4])
+{
+   EGLDisplay d = eglGetCurrentDisplay();
+   if (d && eglGetCurrentContext() && epoxy_has_egl_extension(d,"EGL_ANDROID_native_fence_sync") &&
+       epoxy_has_egl_extension(d,"EGL_KHR_wait_sync")) {
+      AHardwareBuffer *output = virgl_uml_video_target(handle,&texture);
+      int ready = output ? video_acquire(d) : -1;
+      if (ready >= 0) {
+         /* On pre-submit failure GLES is still ordered on its own stream by
+          * video_blit. On post-submit failure the Vulkan helper drains first. */
+         int release = video_vk_blit(input,output,crop,ready);
+         if (release >= 0) {
+            bool gpu = video_wait_egl(d,release);
+            bool async = gpu && video_send_fence(fd,fcntl(release,F_DUPFD_CLOEXEC,0));
+            unsigned result = 0;
+            if (!async) {
+               struct pollfd p = {.fd=release,.events=POLLIN};
+               int n;
+               do n = poll(&p,1,-1); while (n<0 && errno==EINTR);
+               unsigned char status = n==1 && (p.revents&POLLIN) ? 1 : 0;
+               if (send(fd,&status,1,MSG_NOSIGNAL)!=1 || !status) result = 16;
+            }
+            close(release);
+            static unsigned frames;
+            ++frames;
+            if (frames == 1 || frames%60 == 0 || result || !async)
+               fprintf(stderr,"UML-DISPLAY video vulkan frames=%u gpu_wait=%d fence=%d status=%u\n",
+                       frames,gpu,async,result);
+            return result;
+         }
+      }
+   }
+   return video_blit(fd,input,texture,crop);
 }
 
 static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
@@ -174,7 +231,7 @@ static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
       for (int i=0; i<4; ++i) crop[i]=ntohl(crop[i]);
       AHardwareBuffer *buffer = NULL;
       if (crop[2]==q[1] && crop[3]==q[2] && !AHardwareBuffer_recvHandleFromUnixSocket(fd,&buffer)) {
-         result = video_blit(fd,buffer,info.tex_id,crop);
+         result = video_convert(fd,buffer,res->res_id,info.tex_id,crop);
          AHardwareBuffer_release(buffer);
       }
    }

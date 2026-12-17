@@ -1,0 +1,275 @@
+--- a/drivers/dma-buf/Makefile
++++ b/drivers/dma-buf/Makefile
+@@ -5,4 +5,7 @@
+ obj-$(CONFIG_DMABUF_HEAPS)	+= heaps/
+ obj-$(CONFIG_SYNC_FILE)		+= sync_file.o
++ifeq ($(CONFIG_UML),y)
++obj-$(CONFIG_SYNC_FILE)		+= uml_sync.o
++endif
+ obj-$(CONFIG_SW_SYNC)		+= sw_sync.o sync_debug.o
+ obj-$(CONFIG_UDMABUF)		+= udmabuf.o
+--- /dev/null
++++ b/drivers/dma-buf/uml_sync.c
+@@ -0,0 +1,206 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* The UML vtest lease transports one completion byte per native sync_file.
++ * Each lease is a separate timeline: two independent GPU submissions can
++ * complete out of order and must not collapse when SYNC_IOC_MERGE is used.
++ */
++#include <linux/dma-fence.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/net.h>
++#include <linux/poll.h>
++#include <linux/sync_file.h>
++#include <linux/workqueue.h>
++#include <net/af_unix.h>
++
++#define UML_SYNC_WRAP _IO('U', 0xf0)
++#define UML_SYNC_UNWRAP _IO('U', 0xf1)
++
++struct uml_sync {
++	struct dma_fence base;
++	spinlock_t lock;
++	struct file *stream;
++	struct socket *socket;
++	bool watching;
++	wait_queue_entry_t wait;
++	struct work_struct notify;
++	struct work_struct cleanup;
++};
++
++static const char *uml_sync_name(struct dma_fence *fence)
++{
++	return "uml-sync";
++}
++
++/* The waitqueue lock serializes removal with the wake callback. Do not
++ * remove the entry inline: the final put can be inside that callback.
++ */
++static void uml_sync_cleanup(struct work_struct *work)
++{
++	struct uml_sync *u = container_of(work, struct uml_sync, cleanup);
++
++	if (u->watching)
++		remove_wait_queue(&u->socket->wq.wait, &u->wait);
++	fput(u->stream);
++	dma_fence_free(&u->base);
++}
++
++static void uml_sync_release(struct dma_fence *base)
++{
++	struct uml_sync *u = container_of(base, struct uml_sync, base);
++
++	schedule_work(&u->cleanup);
++}
++
++static const struct dma_fence_ops uml_sync_ops = {
++	.get_driver_name = uml_sync_name,
++	.get_timeline_name = uml_sync_name,
++	.release = uml_sync_release,
++};
++
++static void uml_sync_notify(struct work_struct *work)
++{
++	struct uml_sync *u = container_of(work, struct uml_sync, notify);
++	struct msghdr msg = {};
++	unsigned char byte;
++	struct kvec vec = { &byte, 1 };
++	int n;
++
++	if (!dma_fence_test_signaled_flag(&u->base)) {
++		n = kernel_recvmsg(u->socket, &msg, &vec, 1, 1,
++				   MSG_DONTWAIT | MSG_PEEK);
++		if (n != -EAGAIN) {
++			if (n != 1 || byte != 1)
++				dma_fence_set_error(&u->base, -EIO);
++			dma_fence_signal(&u->base);
++		}
++	}
++	dma_fence_put(&u->base);
++}
++
++static int uml_sync_wake(wait_queue_entry_t *wait, unsigned int mode,
++			 int flags, void *key)
++{
++	struct uml_sync *u = container_of(wait, struct uml_sync, wait);
++
++	if (!dma_fence_test_signaled_flag(&u->base) && dma_fence_get_rcu(&u->base)) {
++		if (!schedule_work(&u->notify))
++			dma_fence_put(&u->base);
++	}
++	return 0;
++}
++
++static int uml_sync_wrap(int fd)
++{
++	struct file *file = fget(fd);
++	struct socket *sock;
++	struct sock *sk;
++	struct sync_file *sync;
++	struct uml_sync *u;
++	int out;
++
++	if (!file)
++		return -EBADF;
++	sock = sock_from_file(file);
++	if (!sock || sock->type != SOCK_STREAM || !sock->sk ||
++	    sock->sk->sk_family != AF_UNIX) {
++		fput(file);
++		return -EINVAL;
++	}
++	u = kzalloc(sizeof(*u), GFP_KERNEL_ACCOUNT);
++	if (!u) {
++		fput(file);
++		return -ENOMEM;
++	}
++	u->stream = file;
++	u->socket = sock;
++	spin_lock_init(&u->lock);
++	INIT_WORK(&u->cleanup, uml_sync_cleanup);
++	INIT_WORK(&u->notify, uml_sync_notify);
++	dma_fence_init(&u->base, &uml_sync_ops, &u->lock,
++		       dma_fence_context_alloc(1), 1);
++	sync = sync_file_create(&u->base);
++	dma_fence_put(&u->base);
++	if (!sync)
++		return -ENOMEM;
++	out = get_unused_fd_flags(O_CLOEXEC);
++	if (out < 0) {
++		fput(sync->file);
++		return out;
++	}
++
++	/* A sync_file holds an indirect reference to this socket that Unix
++	 * GC cannot see. Commit to a byte-only receive queue before exposing
++	 * the sync_file. The same lock covers rights checks and enqueueing
++	 * in AF_UNIX. Neither dup nor SO_PASSRIGHTS can undo this property.
++	 */
++	sk = sock->sk;
++	unix_state_lock(sk);
++	if (sk->sk_state != TCP_ESTABLISHED ||
++	    atomic_read(&unix_sk(sk)->scm_stat.nr_fds)) {
++		unix_state_unlock(sk);
++		put_unused_fd(out);
++		fput(sync->file);
++		return -EINVAL;
++	}
++	unix_sk(sk)->uml_sync_stream = true;
++	unix_state_unlock(sk);
++
++	init_waitqueue_func_entry(&u->wait, uml_sync_wake);
++	add_wait_queue(&sock->wq.wait, &u->wait);
++	u->watching = true;
++	/* Register before checking readiness so a concurrent signal is kept. */
++	uml_sync_wake(&u->wait, 0, 0, NULL);
++	fd_install(out, sync->file);
++	return out;
++}
++
++static int uml_sync_unwrap(int fd)
++{
++	struct dma_fence *base = sync_file_get_fence(fd);
++	int out = -EINVAL;
++
++	if (!base)
++		return -EINVAL;
++	/* An array or an unrelated fence has no single native sync_file. */
++	if (rcu_access_pointer(base->ops) == &uml_sync_ops) {
++		struct uml_sync *u = container_of(base, struct uml_sync, base);
++
++		out = get_unused_fd_flags(O_CLOEXEC);
++		if (out >= 0)
++			fd_install(out, get_file(u->stream));
++	}
++	dma_fence_put(base);
++	return out;
++}
++
++static long uml_sync_ioctl(struct file *file, unsigned int cmd, unsigned long fd)
++{
++	if (fd > INT_MAX)
++		return -EBADF;
++	switch (cmd) {
++	case UML_SYNC_WRAP:
++		return uml_sync_wrap(fd);
++	case UML_SYNC_UNWRAP:
++		return uml_sync_unwrap(fd);
++	default:
++		return -ENOTTY;
++	}
++}
++
++static const struct file_operations uml_sync_fops = {
++	.unlocked_ioctl = uml_sync_ioctl,
++};
++
++static struct miscdevice uml_sync_device = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "uml-sync",
++	.mode = 0666,
++	.fops = &uml_sync_fops,
++};
++
++static int __init uml_sync_init(void)
++{
++	return misc_register(&uml_sync_device);
++}
++device_initcall(uml_sync_init);
+--- a/include/net/af_unix.h
++++ b/include/net/af_unix.h
+@@ -50,4 +50,7 @@
+ 	int			inq_len;
+ 	bool			recvmsg_inq;
++#ifdef CONFIG_UML
++	bool			uml_sync_stream;
++#endif
+ #if IS_ENABLED(CONFIG_AF_UNIX_OOB)
+ 	struct sk_buff		*oob_skb;
+--- a/net/unix/af_unix.c
++++ b/net/unix/af_unix.c
+@@ -1115,4 +1115,7 @@
+ 	u->listener = NULL;
+ 	u->vertex = NULL;
++#ifdef CONFIG_UML
++	u->uml_sync_stream = false;
++#endif
+ 	u->path.dentry = NULL;
+ 	u->path.mnt = NULL;
+@@ -2047,4 +2050,14 @@
+ }
+
++/* Called with unix_state_lock() held, including the OOB send path. */
++static bool unix_accepts_rights(struct sock *sk)
++{
++#ifdef CONFIG_UML
++	if (unix_sk(sk)->uml_sync_stream)
++		return false;
++#endif
++	return sk->sk_scm_rights;
++}
++
+ static void scm_stat_add(struct sock *sk, struct sk_buff *skb)
+ {
+@@ -2235,5 +2248,5 @@
+ 	}
+
+-	if (UNIXCB(skb).fp && !other->sk_scm_rights) {
++	if (UNIXCB(skb).fp && !unix_accepts_rights(other)) {
+ 		err = -EPERM;
+ 		goto out_unlock;
+@@ -2348,5 +2361,5 @@
+ 	}
+
+-	if (UNIXCB(skb).fp && !other->sk_scm_rights) {
++	if (UNIXCB(skb).fp && !unix_accepts_rights(other)) {
+ 		err = -EPERM;
+ 		goto out_unlock;
+@@ -2475,5 +2488,5 @@
+ 			goto out_pipe_unlock;
+
+-		if (UNIXCB(skb).fp && !other->sk_scm_rights) {
++		if (UNIXCB(skb).fp && !unix_accepts_rights(other)) {
+ 			unix_state_unlock(other);
+ 			err = -EPERM;

@@ -44,7 +44,12 @@ patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-icd.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-scanout.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-pool.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video.patch"
-cp "$root/scripts/uml-video-render.c" "$virgl/vtest/"
+patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video-target.patch"
+cp "$root/scripts/"{uml-video-render.c,uml-video-vulkan.h} "$virgl/vtest/"
+for stage in vert frag; do
+    "$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \
+        "$root/scripts/uml-video.$stage" -o "$virgl/vtest/uml-video.$stage.inc"
+done
 source_dir="mesa-$UML_TURNIP_VERSION"
 archive="$cache/virgl/$source_dir.tar.xz"
 if [[ ! -f $archive ]]; then
@@ -59,7 +64,7 @@ cp -r "$source_dir/include/"{vulkan,vk_video} "$virgl/vtest/"
 icd="$root/scripts/uml-vulkan"
 wire="$virgl/vtest/uml-icd"
 mkdir "$wire"
-cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h,host14.h,host-copy.h,external-host.h,image-host.h,sync-wire.h,sync-host.h} "$wire/"
+cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h,host14.h,host-copy.h,external-host.h,image-host.h,sync-wire.h,sync-host.h,fence-host.h} "$wire/"
 python3 "$icd/generate.py" "mesa-$UML_MESA_VERSION/src/vulkan/registry/vk.xml" "$wire" "$source_dir/src/vulkan/registry/vk.xml"
 cp "$root/scripts/uml-ahb.c" "$virgl/src/vrend/"
 cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c,uml-send-frame.c} "$virgl/vtest/"

@@ -30,6 +30,9 @@ static void gpu_init(unsigned w, unsigned h) {
     glGenTextures(1,&texture);
     glBindTexture(GL_TEXTURE_2D,texture);
     glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,w,h);
+    if (glGetError()) die("texture storage");
+}
+static void attach(void) {
     glGenFramebuffers(1,&fbo);
     glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
@@ -55,6 +58,7 @@ static void send_picture(unsigned size, unsigned w, unsigned h, unsigned index) 
         if (result) { fprintf(stderr,"import failed %d at %u\n",result,frames);exit(1); }
         if (!frames && !import_video(texture,w,h,token)) die("duplicate token accepted");
         if (!getenv("UML_VIDEO_NO_READBACK")) {
+            if (!fbo) attach();
             uint8_t p[4]={0};
             glReadPixels(w/2,h/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,p);
             int red=!(frames&1);
@@ -72,6 +76,7 @@ int main(int argc, char **argv) {
     unsigned previous=0, inversions=0;
     const unsigned w=1280,h=720;
     gpu_init(w,h);
+    if (getenv("UML_VIDEO_PREATTACH")) { attach(); glClear(GL_COLOR_BUFFER_BIT); glFlush(); }
     open_codec(6,w,h,24,1000000);
     /* Input is a big-endian size followed by one complete Annex B AU. */
     uint32_t size;

@@ -1,9 +1,10 @@
 /* Two processes, two devices, one dedicated optimal image. The socket carries
  * external handles, allocation metadata and acknowledgements only. Neither
- * process maps the image. Run image-test [rgba|bgra [width height]], optionally
+ * process maps the image. Run image-test [rgba|bgra|nv12|i420|p010 [width height]], optionally
  * with UML_VK_EXTERNAL_SEMAPHORE=1 for a shared timeline or
  * UML_VK_IMAGE_SYNC_FD=1 for two one-shot binary sync files in place of the ACK.
- * UML_VK_IMAGE_RETRY=1 adds an invalid import probe specific to the UML ICD. */
+ * UML_VK_IMAGE_RETRY=1 adds an invalid import probe specific to the UML ICD.
+ * UML_VK_IMAGE_COPY2=1 exercises the Vulkan 1.3 image-to-buffer command. */
 #include <vulkan/vulkan.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -20,7 +21,11 @@
 #define SEM_FD VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT
 #define SYNC_FD VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT
 #define USAGE (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
-#define PAD 0xdeadbeefu
+#define PAD 0xa5
+#define NV12 VK_FORMAT_G8_B8R8_2PLANE_420_UNORM
+#define I420 VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM
+#define P010 VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16
+static unsigned planes(VkFormat f) { return f==I420 ? 3 : f==NV12 || f==P010 ? 2 : 1; }
 
 struct context {
     VkDevice device;
@@ -32,8 +37,10 @@ struct context {
     VkBuffer staging;
     VkDeviceMemory host;
     VkExtent3D extent;
-    uint32_t family, stride;
-    VkDeviceSize plane;
+    VkFormat format;
+    uint32_t family, texel_bytes[3];
+    VkBufferImageCopy regions[3];
+    VkDeviceSize frame;
 };
 
 /* OPAQUE_FD import requires the exporter's allocation size and memory type.
@@ -92,15 +99,26 @@ static int receive_semaphore(struct context *c,VkSemaphore semaphore,VkExternalS
 
 /* The two halves of the private staging buffer never overlap. Each row has
  * five extra texels so a tight-row copy or a write past the edge is visible. */
-static uint32_t pixel(uint32_t x,uint32_t y,uint32_t phase) {
+static uint32_t pixel(VkFormat format,uint32_t x,uint32_t y,uint32_t phase,uint32_t plane) {
     uint32_t p=(phase<<24)|(y<<12)|x;
+    p^=plane*0x7654321u;
     p*=0x9e3779b1u;
-    return p^(p>>16);
+    p^=p>>16;
+    /* P010 components carry the ten most significant bits in each word. */
+    return format==P010 ? p&0xffc0ffc0u : p;
 }
 static int staging(struct context *c,VkPhysicalDevice gpu,uint32_t phase) {
-    c->stride=c->extent.width+5;
-    c->plane=c->stride*c->extent.height*sizeof(uint32_t);
-    VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=2*c->plane,
+    const unsigned count=planes(c->format);
+    for (unsigned i=0;i<count;++i) {
+        const uint32_t w=c->extent.width>>!!i,h=c->extent.height>>!!i;
+        /* Row lengths and extents count plane texels, not bytes or luma pixels. */
+        c->texel_bytes[i]=count==1 ? 4 : (c->format==P010 ? 2u : 1u)*(i && count==2 ? 2u : 1u);
+        c->regions[i]=(VkBufferImageCopy){.bufferRowLength=w+5,.bufferOffset=c->frame,
+            .imageSubresource={count==1 ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_PLANE_0_BIT<<i,0,0,1},
+            .imageExtent={w,h,1}};
+        c->frame+=((w+5)*h*c->texel_bytes[i]+3u)&~3u;
+    }
+    VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=2*c->frame,
         .usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     CHECK(vkCreateBuffer(c->device,&bc,NULL,&c->staging));
     VkMemoryRequirements req;
@@ -114,23 +132,36 @@ static int staging(struct context *c,VkPhysicalDevice gpu,uint32_t phase) {
     VkMemoryAllocateInfo ai={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=req.size,.memoryTypeIndex=i};
     CHECK(vkAllocateMemory(c->device,&ai,NULL,&c->host));
     CHECK(vkBindBufferMemory(c->device,c->staging,c->host,0));
-    uint32_t *words;
-    CHECK(vkMapMemory(c->device,c->host,0,2*c->plane,0,(void **)&words));
-    for (uint32_t y=0;y<c->extent.height;++y) for (uint32_t x=0;x<c->stride;++x) {
-        uint32_t j=y*c->stride+x;
-        words[j]=x<c->extent.width ? pixel(x,y,phase) : ~PAD;
-        words[j+c->plane/4]=PAD;
+    uint8_t *bytes;
+    CHECK(vkMapMemory(c->device,c->host,0,2*c->frame,0,(void **)&bytes));
+    memset(bytes,~PAD,c->frame);
+    memset(bytes+c->frame,PAD,c->frame);
+    for (unsigned k=0;k<count;++k) {
+        const VkBufferImageCopy *p=&c->regions[k];
+        uint32_t size=c->texel_bytes[k];
+        for (uint32_t y=0;y<p->imageExtent.height;++y) for (uint32_t x=0;x<p->imageExtent.width;++x) {
+            uint32_t sample=pixel(c->format,x,y,phase,k);
+            memcpy(bytes+p->bufferOffset+(y*p->bufferRowLength+x)*size,&sample,size);
+        }
     }
     vkUnmapMemory(c->device,c->host);
     return 0;
 }
 static int verify(struct context *c,uint32_t phase) {
-    uint32_t *words;
-    CHECK(vkMapMemory(c->device,c->host,0,2*c->plane,0,(void **)&words));
-    for (uint32_t y=0;y<c->extent.height;++y) for (uint32_t x=0;x<c->stride;++x) {
-        uint32_t expected=x<c->extent.width ? pixel(x,y,phase) : PAD;
-        uint32_t got=words[c->plane/4+y*c->stride+x];
-        if (got!=expected) FAIL("phase %u at (%u,%u) got %08x expected %08x",phase,x,y,got,expected);
+    uint8_t *bytes;
+    CHECK(vkMapMemory(c->device,c->host,0,2*c->frame,0,(void **)&bytes));
+    for (unsigned k=0;k<planes(c->format);++k) {
+        const VkBufferImageCopy *p=&c->regions[k];
+        uint32_t size=c->texel_bytes[k],mask=UINT32_MAX >> (8*(4-size));
+        for (uint32_t y=0;y<p->imageExtent.height;++y) for (uint32_t x=0;x<p->bufferRowLength;++x) {
+            bool data=x<p->imageExtent.width;
+            uint32_t expected=data ? pixel(c->format,x,y,phase,k) : 0x01010101u*PAD,got=0;
+            memcpy(&got,bytes+c->frame+p->bufferOffset+(y*p->bufferRowLength+x)*size,size);
+            if (data && c->format==P010) got&=0xffc0ffc0u;
+            if (got!=(expected&mask)) FAIL("phase %u plane %u at (%u,%u) got %08x expected %08x",phase,k,x,y,got,expected&mask);
+        }
+        if (planes(c->format)>1) printf("phase %u plane %u: %ux%u, %u bytes/texel verified\n",
+            phase,k,p->imageExtent.width,p->imageExtent.height,size);
     }
     vkUnmapMemory(c->device,c->host);
     return 0;
@@ -151,22 +182,37 @@ static int submit(struct context *c,uint32_t read_phase,uint32_t write_phase) {
     VkCommandBuffer cmd;
     CHECK(vkAllocateCommandBuffers(c->device,&ca,&cmd));
     CHECK(vkBeginCommandBuffer(cmd,&(VkCommandBufferBeginInfo){.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
-    VkBufferImageCopy copy={.bufferRowLength=c->stride,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent=c->extent};
+    const unsigned count=planes(c->format);
     const uint32_t local=VK_QUEUE_FAMILY_IGNORED,external=VK_QUEUE_FAMILY_EXTERNAL;
     const VkImageLayout general=VK_IMAGE_LAYOUT_GENERAL,src=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     const VkAccessFlags read=VK_ACCESS_TRANSFER_READ_BIT,write=VK_ACCESS_TRANSFER_WRITE_BIT;
     if (read_phase) {
         barrier(c,cmd,general,general,0,read,external,c->family);
         barrier(c,cmd,general,src,0,read,local,local);
-        copy.bufferOffset=c->plane;
-        vkCmdCopyImageToBuffer(cmd,c->image,src,c->staging,1,&copy);
+        VkBufferImageCopy readback[3];
+        for (unsigned i=0;i<count;++i) {
+            readback[i]=c->regions[i];
+            readback[i].bufferOffset+=c->frame;
+        }
+        if (getenv("UML_VK_IMAGE_COPY2")) {
+            VkBufferImageCopy2 regions[3];
+            for (unsigned i=0;i<count;i++) {
+                const VkBufferImageCopy *p=readback+i;
+                regions[i]=(VkBufferImageCopy2){.sType=VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
+                    .bufferOffset=p->bufferOffset,.bufferRowLength=p->bufferRowLength,
+                    .bufferImageHeight=p->bufferImageHeight,.imageSubresource=p->imageSubresource,
+                    .imageOffset=p->imageOffset,.imageExtent=p->imageExtent};
+            }
+            VkCopyImageToBufferInfo2 copy={.sType=VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2,
+                .srcImage=c->image,.srcImageLayout=src,.dstBuffer=c->staging,.regionCount=count,.pRegions=regions};
+            vkCmdCopyImageToBuffer2(cmd,&copy);
+        } else vkCmdCopyImageToBuffer(cmd,c->image,src,c->staging,count,readback);
         VkMemoryBarrier host={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,.srcAccessMask=write,.dstAccessMask=VK_ACCESS_HOST_READ_BIT};
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&host,0,NULL,0,NULL);
     }
     if (write_phase) {
         barrier(c,cmd,read_phase ? src : VK_IMAGE_LAYOUT_UNDEFINED,dst,read_phase ? read : 0,write,local,local);
-        copy.bufferOffset=0;
-        vkCmdCopyBufferToImage(cmd,c->staging,c->image,dst,1,&copy);
+        vkCmdCopyBufferToImage(cmd,c->staging,c->image,dst,count,c->regions);
         barrier(c,cmd,dst,general,write,0,local,local);
         barrier(c,cmd,general,general,write,0,c->family,external);
     }
@@ -229,7 +275,8 @@ static int run(int sock,bool producer,VkFormat format,VkExtent3D extent,bool tim
     VkPhysicalDeviceExternalImageFormatInfo external={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,.handleType=OPAQUE};
     VkPhysicalDeviceImageFormatInfo2 fi={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,.pNext=&external,
         .format=format,.type=VK_IMAGE_TYPE_2D,.tiling=VK_IMAGE_TILING_OPTIMAL,.usage=USAGE};
-    VkExternalImageFormatProperties ep={.sType=VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+    VkSamplerYcbcrConversionImageFormatProperties ycbcr={.sType=VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES};
+    VkExternalImageFormatProperties ep={.sType=VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,.pNext=planes(format)>1 ? &ycbcr : NULL};
     VkImageFormatProperties2 fp={.sType=VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,.pNext=&ep};
     result=vkGetPhysicalDeviceImageFormatProperties2(gpu,&fi,&fp);
     if (result && result!=VK_ERROR_FORMAT_NOT_SUPPORTED) FAIL("external image query returned %d",result);
@@ -240,6 +287,10 @@ static int run(int sock,bool producer,VkFormat format,VkExtent3D extent,bool tim
         vkDestroyInstance(instance,NULL); return 77;
     }
     VkImageFormatProperties limits=fp.imageFormatProperties;
+    if (planes(format)>1) {
+        if (!ycbcr.combinedImageSamplerDescriptorCount) FAIL("missing YCbCr descriptor count");
+        if (producer) printf("format=%u combinedImageSamplerDescriptorCount=%u\n",format,ycbcr.combinedImageSamplerDescriptorCount);
+    }
     if (limits.maxExtent.width<extent.width || limits.maxExtent.height<extent.height || !limits.maxExtent.depth ||
         !limits.maxMipLevels || !limits.maxArrayLayers || !(limits.sampleCounts&VK_SAMPLE_COUNT_1_BIT)) FAIL("image exceeds format limits");
     VkSemaphoreTypeCreateInfo type={.sType=VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,.semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE};
@@ -270,7 +321,7 @@ static int run(int sock,bool producer,VkFormat format,VkExtent3D extent,bool tim
         .queueCreateInfoCount=1,.pQueueCreateInfos=&q,.enabledExtensionCount=(timeline || sync_fd) ? 2 : 1,.ppEnabledExtensionNames=extensions};
     VkDevice d;
     CHECK(vkCreateDevice(gpu,&dc,NULL,&d));
-    struct context c={.device=d,.family=family,.extent=extent,.sock=sock};
+    struct context c={.device=d,.family=family,.extent=extent,.sock=sock,.format=format};
     vkGetDeviceQueue(d,family,0,&c.queue);
     VkCommandPoolCreateInfo pc={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.queueFamilyIndex=family};
     CHECK(vkCreateCommandPool(d,&pc,NULL,&c.pool));
@@ -364,11 +415,13 @@ static uint32_t dimension(const char *s) {
 }
 int main(int argc,char **argv) {
     const char *name=argc>1 ? argv[1] : "rgba";
-    VkExtent3D extent={127,73,1};
+    VkFormat format=!strcmp(name,"rgba") ? VK_FORMAT_R8G8B8A8_UNORM : !strcmp(name,"bgra") ? VK_FORMAT_B8G8R8A8_UNORM :
+                    !strcmp(name,"nv12") ? NV12 : !strcmp(name,"i420") ? I420 : !strcmp(name,"p010") ? P010 : VK_FORMAT_UNDEFINED;
+    VkExtent3D extent=planes(format)>1 ? (VkExtent3D){130,74,1} : (VkExtent3D){127,73,1};
     if (argc==4) extent=(VkExtent3D){dimension(argv[2]),dimension(argv[3]),1};
-    if ((argc!=1 && argc!=2 && argc!=4) || (strcmp(name,"rgba") && strcmp(name,"bgra")) || !extent.width || !extent.height ||
-        (extent.width+5)*extent.height>4096*4096) FAIL("usage: image-test [rgba|bgra [width height]] (up to 4096, staging <=128 MiB)");
-    VkFormat format=!strcmp(name,"rgba") ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+    if ((argc!=1 && argc!=2 && argc!=4) || format==VK_FORMAT_UNDEFINED || !extent.width || !extent.height ||
+        (planes(format)>1 && ((extent.width|extent.height)&1)) || (extent.width+5)*extent.height>4096*4096)
+        FAIL("usage: image-test [rgba|bgra|nv12|i420|p010 [width height]] (even YUV dimensions, staging <=128 MiB)");
     bool timeline=getenv("UML_VK_EXTERNAL_SEMAPHORE")!=NULL;
     bool sync_fd=getenv("UML_VK_IMAGE_SYNC_FD")!=NULL;
     if (timeline && sync_fd) FAIL("select timeline or SYNC_FD, not both");

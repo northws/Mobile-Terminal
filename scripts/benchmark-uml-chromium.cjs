@@ -9,6 +9,7 @@ const {once} = require('node:events');
 // reader self-contained and export it for the host-side regression test.
 class SharedImageReport {
     sharedFrames = 0;
+    lastStream = 0;
     fallback = false;
     add(line) {
         if (!line.startsWith('UML-MediaCodec ')) return;
@@ -17,11 +18,12 @@ class SharedImageReport {
             this.fallback = true;
             return;
         }
-        this.sharedFrames += Number(stats[1]);
+        this.lastStream = Number(stats[1]);
+        this.sharedFrames += this.lastStream;
     }
     covers(count) {
         return !this.fallback && Number.isSafeInteger(count) && count > 0 &&
-            Number.isSafeInteger(this.sharedFrames) && this.sharedFrames >= count;
+            Number.isSafeInteger(this.sharedFrames) && this.lastStream >= count;
     }
 }
 if (require.main !== module) {
@@ -52,13 +54,17 @@ const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
     ...(angleVulkan ? ['--use-angle=vulkan'] : []),
     '--disable-default-apps', '--no-default-browser-check', 'about:blank'],
-    {env: requireAhb ? {...process.env, UML_MEDIACODEC_AHB:'1', UML_MEDIACODEC_STATS:'1'} : process.env,
+    {env: requireAhb ? {...process.env, UML_MEDIACODEC_AHB:'1', UML_MEDIACODEC_STATS:'1'} :
+          mode === 'uml-video' ? {...process.env, UML_MEDIACODEC_AHB:'0', UML_MEDIACODEC_STATS:'1'} : process.env,
      stdio:['ignore', 'ignore', (angleVulkan || requireAhb) ? 'pipe' : 'inherit', 'pipe', 'pipe']});
 // WebGL readPixels can succeed offscreen even when the native window failed.
 if (angleVulkan || requireAhb) {
     const lines = require('node:readline').createInterface({input:child.stderr});
     lines.on('line', line => {
-        if (requireAhb) report.add(line);
+        if (requireAhb) {
+            report.add(line);
+            if (line.startsWith('UML-MediaCodec ')) console.error(line);
+        }
         else console.error(line);
         if (/eglCreateWindowSurface failed|EGL_BAD_SURFACE|Internal Vulkan error/.test(line)) {
             process.exitCode = 1;
@@ -223,15 +229,18 @@ async function run() {
             }
             await seek(0);
             // Seek preroll is included in the cumulative browser counters.
+            // Reading all counters from one snapshot avoids a mid-sample frame.
             const before = video.getVideoPlaybackQuality();
             const start = performance.now();
             const done = new Promise((resolve, reject) => {
-                video.onended = () => resolve({width:video.videoWidth, height:video.videoHeight,
-                    middle, playbackMs:Math.round(performance.now()-start), duration:video.duration,
-                    playbackFrames:video.getVideoPlaybackQuality().totalVideoFrames - before.totalVideoFrames,
-                    playbackDropped:video.getVideoPlaybackQuality().droppedVideoFrames - before.droppedVideoFrames,
-                    frames:video.getVideoPlaybackQuality().totalVideoFrames,
-                    dropped:video.getVideoPlaybackQuality().droppedVideoFrames});
+                video.onended = () => {
+                    const end = video.getVideoPlaybackQuality();
+                    resolve({width:video.videoWidth, height:video.videoHeight,
+                        middle, playbackMs:Math.round(performance.now()-start), duration:video.duration,
+                        playbackFrames:end.totalVideoFrames - before.totalVideoFrames,
+                        playbackDropped:end.droppedVideoFrames - before.droppedVideoFrames,
+                        frames:end.totalVideoFrames, dropped:end.droppedVideoFrames});
+                };
                 video.onerror = () => reject(Error('Decode failed'));
             });
             await video.play();
@@ -241,9 +250,10 @@ async function run() {
         const decoder = media.get('kVideoDecoderName');
         const platform = media.get('kIsPlatformVideoDecoder');
         console.log('video', JSON.stringify(result), 'decoder', decoder, 'platform', platform);
-        if (!(result.frames > result.dropped) || !result.width || !result.height) throw Error('No decoded video');
+        if (!(result.playbackFrames > result.playbackDropped && result.playbackDropped >= 0) ||
+            !result.width || !result.height) throw Error('No decoded video during playback');
         if (requireAhb) {
-            console.log('UMV1 shared images', report.sharedFrames, 'fallback', report.fallback);
+            console.log('UMV1 shared images', report.sharedFrames, 'last stream', report.lastStream, 'fallback', report.fallback);
             if (!report.covers(result.playbackFrames))
                 throw Error('UMV1 mode 6 SharedImages not verified');
         }

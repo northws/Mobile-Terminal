@@ -32,7 +32,7 @@ done
 
 checkout uml-kernel "$UML_KERNEL_REPO" "$kernel_revision"
 checkout umnetx "$UMNETX_REPO" "$net_revision"
-for kernel_patch in "$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents}.patch; do
+for kernel_patch in "$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents,uml-sync-file}.patch; do
     if ! git -C "$kernel_repo" apply --reverse --check "$kernel_patch" 2>/dev/null; then
         git -C "$kernel_repo" apply "$kernel_patch"
     fi
@@ -62,7 +62,7 @@ build_kernel() {
         HOSTCC=gcc HOSTCXX=g++ defconfig
     # Electron triggered bad page maps in io_uring_mmap on the pinned ARM64 port.
     # Keep the ordinary read/write path until a tested upstream fix is available.
-    "$kernel_repo/scripts/config" --file "$out/.config" -e STATIC_LINK -e UML_NET_VECTOR -e EXPERT -d IO_URING \
+    "$kernel_repo/scripts/config" --file "$out/.config" -e STATIC_LINK -e SYNC_FILE -e UML_NET_VECTOR -e EXPERT -d IO_URING \
         -e SMP --set-val NR_CPUS 64 -d FORCE_NR_CPUS \
         -d PAGE_SIZE_4KB -d PAGE_SIZE_16KB -e "PAGE_SIZE_${page}KB"
     "$kernel_repo/scripts/kconfig/merge_config.sh" -m -O "$out" "$out/.config" \
@@ -74,7 +74,7 @@ build_kernel() {
     grep -qx 'CONFIG_NR_CPUS=64' "$out/.config"
     required_config=(
         SMP
-        "PAGE_SIZE_${page}KB" STATIC_LINK UML_NET_VECTOR HOSTFS NAMESPACES NET_NS PID_NS USER_NS UTS_NS IPC_NS
+        "PAGE_SIZE_${page}KB" STATIC_LINK SYNC_FILE DMA_SHARED_BUFFER UML_NET_VECTOR HOSTFS NAMESPACES NET_NS PID_NS USER_NS UTS_NS IPC_NS
         CGROUPS CGROUP_DEVICE CGROUP_PIDS CGROUP_BPF BPF BPF_SYSCALL MEMCG OVERLAY_FS BRIDGE VETH NETFILTER
         NETFILTER_XTABLES NF_CONNTRACK NF_NAT IP_NF_IPTABLES IP_NF_NAT
         CGROUP_FREEZER CGROUP_SCHED CFS_BANDWIDTH KEYS EXT4_FS_POSIX_ACL EXT4_FS_SECURITY

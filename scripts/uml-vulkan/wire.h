@@ -26,7 +26,7 @@ enum { FORMAT_LIST = 1u << 11, PROVOKING = 1u << 12, LAST_VERTEX = 1u << 13, XFB
 /* Device extension/feature word, independent of the API version handshake. */
 enum { UML_NESTED_EXT = 1u << 19, UML_NESTED = 1u << 20, UML_NESTED_RENDER = 1u << 21,
        UML_NESTED_SIMULTANEOUS = 1u << 22, UML_INLINE_EXT = 1u << 23, UML_UNUSED_EXT = 1u << 24,
-       UML_UNUSED_FEATURE = 1u << 25, UML_VIEWPORT_EXT = 1u << 26, QUERY_NESTED = 8 };
+       UML_UNUSED_FEATURE = 1u << 25, UML_VIEWPORT_EXT = 1u << 26, UML_EXT_FENCE = 1u << 27, QUERY_NESTED = 8 };
 #define STENCIL_DESCRIPTION UINT32_MAX
 #define STENCIL_INPUT (UINT32_MAX-1u)
 #define STENCIL_DEPTH (UINT32_MAX-2u)

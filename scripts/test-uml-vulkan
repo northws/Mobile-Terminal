@@ -125,18 +125,26 @@ if VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe ./version; then
         done
         "${cc[@]}" "$source_dir/image-test.c" -lvulkan -o image
         "${cc[@]}" "$source_dir/sync-test.c" -lvulkan -o sync
+        "${cc[@]}" "$source_dir/fence-test.c" -lvulkan -o fence
         "${cc[@]}" -DUML_SYNC_LEASE_TEST "$source_dir/sync-test.c" -lvulkan -ldl -pthread -o sync-lease
         ./sync-lease
-        for mode in image image-timeline sync opaque combined; do
+        "${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -I"$source_dir" -c "$source_dir/test-sync-failure.c" -o sync-guest.o
+        "${cc[@]}" "$source_dir/test-sync-failure.c" sync-guest.o -lvulkan -ldl -pthread -lwayland-client -o sync-failure
+        timeout 15 ./sync-failure
+        for mode in image image-timeline nv12 i420 p010 nv12-copy2 sync opaque combined fence-sync fence-opaque; do
             (
                 export UML_TEST_EXTERNAL=1
-                unset UML_VK_EXTERNAL_SEMAPHORE UML_VK_SYNC_OPAQUE UML_VK_IMAGE_RETRY UML_VK_IMAGE_SYNC_FD
+                unset UML_VK_EXTERNAL_SEMAPHORE UML_VK_SYNC_OPAQUE UML_VK_IMAGE_RETRY UML_VK_IMAGE_SYNC_FD UML_VK_IMAGE_COPY2
                 case $mode in
                     image) test=(./image rgba 127 73)
                         # Negative import probes intentionally violate valid usage.
                         if [[ -z ${VK_INSTANCE_LAYERS:-} ]]; then export UML_VK_IMAGE_RETRY=1; fi ;;
                     image-timeline) test=(./image bgra 1919 1079); export UML_VK_EXTERNAL_SEMAPHORE=1 ;;
+                    nv12|i420|p010) test=(./image "$mode" 130 74) ;;
+                    nv12-copy2) test=(./image nv12 1920 1080); export UML_VK_IMAGE_COPY2=1 UML_VK_EXTERNAL_SEMAPHORE=1 ;;
                     combined) test=(./image rgba 809 357); export UML_VK_IMAGE_SYNC_FD=1 ;;
+                    fence-sync) test=(./fence) ;;
+                    fence-opaque) test=(./fence); export UML_VK_SYNC_OPAQUE=1 ;;
                     sync) test=(./sync) ;;
                     opaque) test=(./sync); export UML_VK_SYNC_OPAQUE=1 ;;
                 esac
@@ -148,7 +156,7 @@ if VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe ./version; then
                     kill "$worker" 2>/dev/null || true
                     wait "$worker" || true
                     if [[ $rc != 77 || $mode == image* ]]; then exit "$rc"; fi
-                    echo "Unsupported native binary semaphore mode $mode"
+                    echo "Unsupported external Vulkan mode $mode"
                 else
                     wait "$worker"
                 fi

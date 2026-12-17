@@ -14,7 +14,7 @@ cd "$work"
 tar xf "$mesa" "mesa-$UML_TURNIP_VERSION/include"
 dpkg-deb -x "$loader" loader
 src="$root/scripts/uml-vulkan"
-if [[ ${1:-} != --mapping && ${1:-} != --external && ${1:-} != --image && ${1:-} != --sync ]]; then
+if [[ ${1:-} != --mapping && ${1:-} != --external && ${1:-} != --image && ${1:-} != --sync && ${1:-} != --fence && ${1:-} != --sync-file ]]; then
     for stage in vert frag; do
         "$compiler" --target-env=vulkan1.0 -O -mfmt=c "$src/triangle.$stage" -o "$stage.inc"
     done
@@ -26,9 +26,12 @@ case ${1:-} in
     '')
         output=$artifacts/uml-vk-triangle
         "${cc[@]}" "$src/triangle.c" -l:libvulkan.so.1 -o "$output" ;;
-    --external|--image|--sync)
+    --external|--image|--sync|--fence)
         output=$artifacts/uml-vk-${1#--}
         "${cc[@]}" "$src/${1#--}-test.c" -l:libvulkan.so.1 -o "$output" ;;
+    --sync-file)
+        output=$artifacts/uml-sync-file
+        "${cc[@]}" "$root/scripts/test-uml-sync-file.c" -o "$output" ;;
     --mapping)
         output=$artifacts/uml-vk-mapping
         "${cc[@]}" "$src/mapping.c" -pthread -l:libvulkan.so.1 -o "$output" ;;
@@ -38,6 +41,6 @@ case ${1:-} in
         wayland-scanner client-header "$xdg" xdg-shell.h
         wayland-scanner private-code "$xdg" xdg-shell.c
         "${cc[@]}" -DUML_WSI_TRIANGLE "$src/window.c" xdg-shell.c -l:libvulkan.so.1 -lwayland-client -o "$output" ;;
-    *) echo 'Usage: build-uml-vk-triangle [--wayland|--mapping|--external|--image|--sync]' >&2; exit 2 ;;
+    *) echo 'Usage: build-uml-vk-triangle [--wayland|--mapping|--external|--image|--sync|--fence|--sync-file]' >&2; exit 2 ;;
 esac
 sha256sum "$output"

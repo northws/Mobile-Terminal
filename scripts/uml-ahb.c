@@ -53,12 +53,13 @@ static void uml_release_scanout(struct vrend_resource *gr)
    } while (true);
 }
 
-static bool uml_bind_scanout(struct vrend_resource *gr)
+static bool uml_bind_image(struct vrend_resource *gr, bool video)
 {
    struct pipe_resource *p = &gr->base;
    if (!getenv("UML_DISPLAY_SOCKET") || gr->target != GL_TEXTURE_2D ||
-       !(p->bind & (VIRGL_BIND_DISPLAY_TARGET | VIRGL_BIND_SCANOUT)) ||
-       (p->format != VIRGL_FORMAT_B8G8R8X8_UNORM && p->format != VIRGL_FORMAT_B8G8R8A8_UNORM) ||
+       (video ? p->format != VIRGL_FORMAT_R8G8B8A8_UNORM :
+          (!(p->bind & (VIRGL_BIND_DISPLAY_TARGET | VIRGL_BIND_SCANOUT)) ||
+           (p->format != VIRGL_FORMAT_B8G8R8X8_UNORM && p->format != VIRGL_FORMAT_B8G8R8A8_UNORM))) ||
        p->last_level || p->nr_samples > 1 || p->array_size != 1 || gr->y_0_top ||
        !p->width0 || !p->height0 || p->depth0 != 1 || p->width0 > 4096 || p->height0 > 4096 ||
        p->width0 * p->height0 > 8388608)
@@ -71,7 +72,7 @@ static bool uml_bind_scanout(struct vrend_resource *gr)
    AHardwareBuffer *ahb = NULL;
    EGLDisplay display = eglGetCurrentDisplay();
    EGLImageKHR image = EGL_NO_IMAGE_KHR;
-   for (unsigned i = 0; i < ARRAY_SIZE(uml_pool); ++i) {
+   for (unsigned i = 0; !video && i < ARRAY_SIZE(uml_pool); ++i) {
       struct uml_cached_image *slot = &uml_pool[i];
       eventfd_t done;
       if (!slot->buffer || slot->display != display || slot->w != desc.width || slot->h != desc.height ||
@@ -108,4 +109,42 @@ static bool uml_bind_scanout(struct vrend_resource *gr)
    }
    AHardwareBuffer_release(ahb);
    return false;
+}
+
+static bool uml_bind_scanout(struct vrend_resource *gr)
+{
+   return uml_bind_image(gr, false);
+}
+
+/* Upgrade only the named video destination, before the first view refers to
+ * its GL name. Existing views retain the original texture and use GLES. */
+void *vrend_uml_video_target(struct vrend_resource *gr, uint32_t *texture)
+{
+   if (!texture || *texture != gr->gl_id || !gr->gl_id || gr->target != GL_TEXTURE_2D ||
+       gr->base.format != VIRGL_FORMAT_R8G8B8A8_UNORM || gr->egl_image || gr->gbm_bo ||
+       gr->is_imported || gr->memobj || gr->base.width0 > 1920 || gr->base.height0 > 1080)
+      return NULL;
+   if (gr->uml_ahb) return gr->uml_ahb;
+   if (gr->base.reference.count != 1) return NULL;
+   GLint saved = 0;
+   GLuint name = 0;
+   glGetIntegerv(GL_TEXTURE_BINDING_2D, &saved);
+   glGenTextures(1, &name);
+   if (!name) return NULL;
+   glBindTexture(GL_TEXTURE_2D, name);
+   if (!uml_bind_image(gr, true)) {
+      glBindTexture(GL_TEXTURE_2D, saved);
+      glDeleteTextures(1, &name);
+      return NULL;
+   }
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+   glBindTexture(GL_TEXTURE_2D, (GLuint)saved == gr->gl_id ? name : (GLuint)saved);
+   glDeleteTextures(1, &gr->gl_id);
+   gr->gl_id = *texture = name;
+   struct vrend_texture *gt = (struct vrend_texture *)gr;
+   gt->state.max_lod = -1;
+   gt->cur_swizzle[0] = gt->cur_swizzle[1] = gt->cur_swizzle[2] = gt->cur_swizzle[3] = -1;
+   gt->cur_base = -1;
+   gt->cur_max = 0;
+   return gr->uml_ahb;
 }

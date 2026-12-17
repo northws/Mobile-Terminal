@@ -10,6 +10,7 @@
 #define EXT_BINARY 0x80000001u
 #define EXT_SYNC 0x80000002u
 #define EXT_SIGNALED 0x80000003u
+#define EXT_FENCE 0x80000004u
 #define EXT_FD VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
 #ifdef __ANDROID__
 #define EXT_AHB VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID
@@ -28,6 +29,20 @@ struct native_lease {
 #endif
 };
 struct lease_request { struct ext_ticket ticket; uint32_t publish; };
+/* Local renderer-to-lease requests only. The guest wire format is unchanged. */
+enum { LEASE_READ, LEASE_PUBLISH, LEASE_RESERVE_SYNC };
+static bool sync_export_lost;
+static bool lease_bytes(int s,void *data,size_t size,bool sending) {
+    uint8_t *p=data;
+    while (size) {
+        ssize_t n=sending ? send(s,p,size,MSG_NOSIGNAL) : recv(s,p,size,0);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return false;
+        p+=n;
+        size-=n;
+    }
+    return true;
+}
 static void lease_close(struct native_lease *l) {
     if (l->fd>=0) close(l->fd);
 #ifdef __ANDROID__
@@ -36,9 +51,7 @@ static void lease_close(struct native_lease *l) {
     *l = (struct native_lease){.fd=-1};
 }
 static bool lease_io(int s, struct native_lease *l, bool sending) {
-    if (sending) {
-        if (send(s,&l->meta,sizeof(l->meta),MSG_NOSIGNAL) != sizeof(l->meta)) return false;
-    } else if (recv(s,&l->meta,sizeof(l->meta),MSG_WAITALL) != sizeof(l->meta)) return false;
+    if (!lease_bytes(s,&l->meta,sizeof(l->meta),sending)) return false;
 #ifdef __ANDROID__
     if (l->meta.type==EXT_AHB)
         return sending ? !AHardwareBuffer_sendHandleToUnixSocket(l->ahb,s) :
@@ -46,7 +59,7 @@ static bool lease_io(int s, struct native_lease *l, bool sending) {
 #endif
     if (l->meta.type==EXT_SIGNALED) return true;
     if (l->meta.type!=EXT_FD && l->meta.type!=EXT_COUNTER &&
-        l->meta.type!=EXT_SYNC && l->meta.type!=EXT_BINARY) return false;
+        l->meta.type!=EXT_SYNC && l->meta.type!=EXT_BINARY && l->meta.type!=EXT_FENCE) return false;
     union { struct cmsghdr align; uint8_t bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
     uint8_t tag=1;
     struct iovec io={&tag,1};
@@ -57,9 +70,13 @@ static bool lease_io(int s, struct native_lease *l, bool sending) {
         c->cmsg_type=SCM_RIGHTS;
         c->cmsg_len=CMSG_LEN(sizeof(int));
         memcpy(CMSG_DATA(c),&l->fd,sizeof(l->fd));
-        return sendmsg(s,&msg,MSG_NOSIGNAL)==1;
+        ssize_t n;
+        do { n=sendmsg(s,&msg,MSG_NOSIGNAL); } while (n<0 && errno==EINTR);
+        return n==1;
     }
-    if (recvmsg(s,&msg,MSG_CMSG_CLOEXEC)!=1) return false;
+    ssize_t n;
+    do { n=recvmsg(s,&msg,MSG_CMSG_CLOEXEC); } while (n<0 && errno==EINTR);
+    if (n!=1) return false;
     struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
     if (!c || c->cmsg_level!=SOL_SOCKET || c->cmsg_type!=SCM_RIGHTS || c->cmsg_len<CMSG_LEN(sizeof(int))) return false;
     memcpy(&l->fd,CMSG_DATA(c),sizeof(l->fd));
@@ -86,7 +103,10 @@ static int lease_socket(const struct ext_ticket *ticket, bool serving) {
     socklen_t n=offsetof(struct sockaddr_un,sun_path)+24;
     int s=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
     if (s<0) return -1;
+    /* Bound connect() as well when the lease backlog is full. */
+    struct timeval timeout={.tv_sec=2};
     if (serving ? bind(s,(struct sockaddr *)&addr,n) || listen(s,4) :
+                  setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout)) ||
                   connect(s,(struct sockaddr *)&addr,n) || !local_peer(s)) {
         close(s);
         return -1;
@@ -110,14 +130,17 @@ static void external_lease(uint32_t driver) {
         int s=accept(listener,NULL,NULL);
         if (s<0) continue;
         struct lease_request request;
-        if (local_peer(s) && recv(s,&request,sizeof(request),MSG_WAITALL)==sizeof(request) &&
+        if (local_peer(s) && lease_bytes(s,&request,sizeof(request),false) &&
             !memcmp(&ticket,&request.ticket,sizeof(ticket))) {
-            if (request.publish==1 && !ready) {
-                ready=lease_io(s,&l,false);
+            if ((request.publish==LEASE_PUBLISH || request.publish==LEASE_RESERVE_SYNC) && !ready) {
+                bool reserve=request.publish==LEASE_RESERVE_SYNC;
+                uint8_t ok=1;
+                ready=(!reserve || lease_bytes(s,&ok,1,true)) && lease_io(s,&l,false) &&
+                    (!reserve || l.meta.type==EXT_SYNC || l.meta.type==EXT_SIGNALED);
                 if (!ready) lease_close(&l);
-                uint8_t ok=ready;
-                (void)send(s,&ok,1,MSG_NOSIGNAL);
-            } else if (!request.publish && ready) (void)lease_io(s,&l,true);
+                ok=ready;
+                if (!lease_bytes(s,&ok,1,true) && reserve) { close(s); break; }
+            } else if (request.publish==LEASE_READ && ready) (void)lease_io(s,&l,true);
         }
         close(s);
         if (ready && (l.meta.type==EXT_SYNC || l.meta.type==EXT_SIGNALED)) {
@@ -128,16 +151,36 @@ static void external_lease(uint32_t driver) {
     lease_close(&l);
     close(listener);
 }
-static bool lease_exchange(const struct ext_ticket *t, struct native_lease *l, bool publish) {
-    if (t->magic!=EXT_LEASE || t->driver!=(turnip ? UML_TURNIP_MAGIC : UML_ICD_MAGIC)) return false;
+static int lease_begin(const struct ext_ticket *t,unsigned operation) {
+    if (t->magic!=EXT_LEASE || t->driver!=(turnip ? UML_TURNIP_MAGIC : UML_ICD_MAGIC)) return -1;
     int s=lease_socket(t,false);
+    if (s<0) return -1;
+    struct lease_request request={*t,operation};
+    uint8_t ready=0;
+    if (!lease_bytes(s,&request,sizeof(request),true) ||
+        (operation==LEASE_RESERVE_SYNC && (!lease_bytes(s,&ready,1,false) || ready!=1))) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+static bool lease_finish(int s,struct native_lease *l,bool publish) {
     if (s<0) return false;
-    struct lease_request request={*t,publish};
     uint8_t ok=0;
-    bool valid=send(s,&request,sizeof(request),MSG_NOSIGNAL)==sizeof(request) && lease_io(s,l,publish) &&
-        (!publish || (recv(s,&ok,1,0)==1 && ok==1));
+    bool valid=lease_io(s,l,publish) && (!publish || (lease_bytes(s,&ok,1,false) && ok==1));
     close(s);
     return valid;
+}
+static bool lease_exchange(const struct ext_ticket *t, struct native_lease *l, bool publish) {
+    return lease_finish(lease_begin(t,publish ? LEASE_PUBLISH : LEASE_READ),l,publish);
+}
+/* After vkGet*FdKHR transfers a signal there is no safe rollback. A missing
+ * commit ACK must terminate the renderer after its DEVICE_LOST reply. */
+static VkResult commit_sync_export(int s,struct native_lease *l) {
+    l->meta.type=l->fd<0 ? EXT_SIGNALED : EXT_SYNC;
+    if (lease_finish(s,l,true)) return VK_SUCCESS;
+    sync_export_lost=true;
+    return VK_ERROR_DEVICE_LOST;
 }
 static bool external_usage(VkPhysicalDevice gpu, VkExternalMemoryHandleTypeFlagBits type, VkBufferUsageFlags usage) {
     if (!type || !usage) return false;
@@ -174,16 +217,19 @@ static VkExternalMemoryHandleTypeFlagBits external_driver(VkPhysicalDevice gpu) 
     return external_type(gpu,n,props);
 }
 static struct sync_caps native_caps(VkPhysicalDevice gpu);
+static struct sync_caps native_fence_caps(VkPhysicalDevice gpu);
 static VkResult create_external_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
                                      const VkAllocationCallbacks *allocator, VkDevice *out,
                                      bool external, VkExternalMemoryHandleTypeFlagBits *type,
-                                     bool sem,struct sync_caps *caps) {
+                                     bool sem,struct sync_caps *caps,bool fence,struct sync_caps *fcaps) {
     if (sem && interop_api) *caps=native_caps(gpu);
-    if (!external && !caps->handles) return create_device(gpu,info,allocator,out);
+    if (fence && (!interop_api || !(*fcaps=native_fence_caps(gpu)).handles)) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    if (!external && !caps->handles && !fence) return create_device(gpu,info,allocator,out);
     if (external && (!copy_aware || !(*type=external_driver(gpu)))) return VK_ERROR_EXTENSION_NOT_PRESENT;
     const char *names[16];
     uint32_t n=0;
-    if (info->enabledExtensionCount>13) fail();
+    if (info->enabledExtensionCount>12) fail();
+    if (fence) names[n++]=VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME;
     if (caps->handles) names[n++]=VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
 #ifdef __ANDROID__
     if (*type==EXT_AHB) {
@@ -224,6 +270,7 @@ static struct lease_metadata lease_meta(struct object *dev, uint64_t size, uint3
 }
 #define EXT_PROC(d,name) ((PFN_##name)DRIVER(vkGetDeviceProcAddr)(d,#name))
 #include "sync-host.h"
+#include "fence-host.h"
 static VkResult lease_allocate(struct object *dev,const struct ext_alloc *q,VkDeviceMemory *memory) {
     if (!dev->external || !q->size || q->index>=VK_MAX_MEMORY_TYPES || q->importing>1) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     VkDevice d=(VkDevice)dev->handle;

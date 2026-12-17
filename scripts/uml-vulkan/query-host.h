@@ -98,7 +98,7 @@ static void receive_raster(VkGraphicsPipelineCreateInfo *ci, uint32_t count) {
     }
 }
 struct driver_extensions {
-    bool external, external_sem;
+    bool external, external_sem, external_fence;
     VkPhysicalDeviceProvokingVertexFeaturesEXT pv;
     VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT replicated;
     VkPhysicalDeviceNestedCommandBufferFeaturesEXT nested;
@@ -109,8 +109,9 @@ static void enable_shader_features(struct driver_extensions *ext, VkDeviceCreate
     if (incoming.pos == incoming.len) return; /* Existing guest. */
     uint32_t bits;
     input(&bits, sizeof(bits));
-    if (bits & ~(32767u | UML_EXT_MEMORY | UML_EXT_SEMAPHORE | UML_REPLICATED_EXT | UML_REPLICATED_FEATURE |
+    if (bits & ~(32767u | UML_EXT_MEMORY | UML_EXT_SEMAPHORE | UML_EXT_FENCE | UML_REPLICATED_EXT | UML_REPLICATED_FEATURE |
                  UML_NESTED_EXT | UML_NESTED_FEATURES | UML_UNUSED_EXT | UML_UNUSED_FEATURE)) fail();
+    ext->external_fence = !!(bits & UML_EXT_FENCE);
     ext->external_sem = !!(bits & UML_EXT_SEMAPHORE);
     ext->external = !!(bits & UML_EXT_MEMORY);
     if (bits & FORMAT_LIST) ext->names[ci->enabledExtensionCount++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME;
@@ -220,6 +221,7 @@ static void query_11(void) {
                 VkPhysicalDeviceTimelineSemaphoreFeatures timeline={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
                 VkPhysicalDeviceFeatures2 f={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&timeline};
                 DRIVER(vkGetPhysicalDeviceFeatures2)(gpu,&f);
+                if (fence_caps(gpu,count,props).handles) bits |= UML_EXT_FENCE;
                 if (timeline.timelineSemaphore || binary_caps(gpu,count,props).handles) bits |= UML_EXT_SEMAPHORE;
             }
             output(&bits, sizeof(bits)); return;

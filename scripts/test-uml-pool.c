@@ -12,7 +12,7 @@
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define EGL_NO_IMAGE_KHR NULL
 enum {
-    GL_NO_ERROR, GL_TEXTURE_2D, VIRGL_FORMAT_B8G8R8X8_UNORM, VIRGL_FORMAT_B8G8R8A8_UNORM,
+    GL_NO_ERROR, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, GL_TEXTURE_MAX_LEVEL, VIRGL_FORMAT_R8G8B8A8_UNORM, VIRGL_FORMAT_B8G8R8X8_UNORM, VIRGL_FORMAT_B8G8R8A8_UNORM,
     EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE,
     VIRGL_BIND_DISPLAY_TARGET = 1, VIRGL_BIND_SCANOUT = 2, VREND_STORAGE_GL_IMMUTABLE = 4,
     AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM = 1, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE = 2,
@@ -24,16 +24,33 @@ typedef struct { EGLDisplay display; bool live; } AHardwareBuffer;
 typedef AHardwareBuffer *EGLClientBuffer, *EGLImageKHR;
 typedef EGLClientBuffer (*PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)(AHardwareBuffer *);
 struct pipe_resource {
+    struct { int count; } reference;
     unsigned bind, format, last_level, nr_samples, array_size, width0, height0, depth0;
 };
 struct vrend_resource {
     struct pipe_resource base;
     unsigned target, storage_bits, y_0_top;
+    unsigned gl_id, memobj;
+    void *egl_image, *gbm_bo;
+    bool is_imported;
     int uml_retired;
     AHardwareBuffer *uml_ahb;
     EGLDisplay uml_display;
     EGLImageKHR uml_image;
 };
+struct vrend_texture {
+    struct vrend_resource base;
+    struct { int max_lod; } state;
+    int cur_swizzle[4], cur_base, cur_max;
+};
+typedef unsigned GLuint;
+typedef int GLint;
+static GLuint next_name=1, bound, deleted;
+static void glGetIntegerv(unsigned type, GLint *value) { assert(type==GL_TEXTURE_BINDING_2D); *value=bound; }
+static void glGenTextures(unsigned n,GLuint *name) { assert(n==1); *name=++next_name; }
+static void glBindTexture(unsigned target,GLuint name) { assert(target==GL_TEXTURE_2D); bound=name; }
+static void glDeleteTextures(unsigned n,GLuint *name) { assert(n==1 && bound!=*name); deleted=*name; }
+static void glTexParameteri(unsigned t,unsigned p,GLint v) { assert(t==GL_TEXTURE_2D && p==GL_TEXTURE_MAX_LEVEL && !v); }
 static unsigned live;
 static int current = 1, error;
 static int AHardwareBuffer_allocate(const AHardwareBuffer_Desc *desc, AHardwareBuffer **out) {
@@ -110,5 +127,19 @@ int main(void) {
     struct vrend_resource bad = {.base=first.base, .target=GL_TEXTURE_2D};
     error = 1;
     assert(!uml_bind_scanout(&bad) && !live && !bad.uml_ahb);
+    struct vrend_texture video = {.base = {.base = {.width0=1280,.height0=720,.array_size=1,.depth0=1,
+        .format=VIRGL_FORMAT_R8G8B8A8_UNORM,.reference.count=2}, .target=GL_TEXTURE_2D,.gl_id=1}};
+    GLuint name=1;
+    bound=1;
+    assert(!vrend_uml_video_target(&video.base,&name) && !live && !deleted);
+    video.base.base.reference.count=1;
+    assert(!vrend_uml_video_target(&video.base,&name) && !live && deleted==2 && name==1 && bound==1);
+    error=0;
+    AHardwareBuffer *ahb=vrend_uml_video_target(&video.base,&name);
+    assert(ahb && live==1 && name==3 && bound==name && deleted==1);
+    video.base.base.reference.count=2;
+    assert(vrend_uml_video_target(&video.base,&name)==ahb && live==1);
+    uml_release_scanout(&video.base);
+    assert(!live);
     puts("UML AHB pool retirement, display, size, eviction and failed import passed");
 }

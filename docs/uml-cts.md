@@ -61,6 +61,34 @@ WSL2 Debian 13 x86_64，Lavapipe `llvmpipe (LLVM 19.1.7, 256 bits)`。下表每�
 
 [`turnip-uml.patch`](../upstream/turnip-uml.patch) 在 Turnip 选择渲染模式时，仅对 Adreno 840 的单子通道、单采样、无深度和模板附件、含 `VK_FORMAT_R16G16B16A16_SFLOAT` 且同时要求 `LOAD` 和 `STORE` 的颜色附件优先选用 SYSMEM。保留原有强制使用 GMEM 的条件，正式 ICD 不改应用的命令缓冲区使用标志。可通过 `--deqp-case=dEQP-VK.binding_model.descriptor_update.random.uniform_buffer` 多次复测，再回归 `descriptor` 组。
 
+## 2026-12-17 ARM64 平板记录 · v17r8
+
+### Turnip 的 RGBA8 清除
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，Adreno 840）上，使用含 R32F 修复的 Turnip 26.3.2 运行 `descriptor`，380 项中 312 通过、67 不支持、1 失败。`dEQP-VK.binding_model.descriptor_update.samplerless.storage_img_sampler_destroyed_set_1` 的 64 × 64 个像素均为透明黑，预期为不透明绿。该用例单跑 6 次全部通过。用 `--deqp-case=dEQP-VK.binding_model.descriptor_update.samplerless.*` 重复整组，采样图像、存储图像和输入附件三种类型都曾失败。失败时传入的 sampler 可能为已销毁句柄，也可能为零。切换到 `UML_VK_LEGACY_MAP=1` 后仍能复现。
+
+[CTS 用例](https://github.com/KhronosGroup/VK-GL-CTS/blob/vulkan-cts-1.4.1.1/external/vulkancts/modules/vulkan/binding_model/vktBindingDescriptorUpdateTests.cpp#L424-L726) 用 `vkCmdClearColorImage` 把 RGBA8 源图清成绿色，再在片段着色器读取。临时诊断 ICD 在同一次提交中额外回读源图、复制一份颜色附件，并向同一缓冲区末尾写入独立校验值。10 轮共 180 次中有 2 次失败。两次都是 1 × 1 存储图像的源像素和两份颜色附件的首像素同时为零，尾部校验值均正确。对照组改为 `vkCmdFillBuffer` 后用 `vkCmdCopyBufferToImage` 初始化源图，交替执行 10 轮，180 次通过。诊断改动仅用于定位，未纳入客体 ICD 和正式测试结果。
+
+[`turnip-uml.patch`](../upstream/turnip-uml.patch) 将 Adreno 840（芯片 ID `0x44050a31`、`0x44050a21`）原有的单采样 2D `R32_SFLOAT` 修复扩展到 `R8G8B8A8_UNORM`。Turnip 在显式图像清除时选用 CP 2D，在同类 GMEM 存储中也会跳过 `STORE_AND_CLEAR` 合并。其他图像格式、采样数、维度和芯片继续使用原路径。尚未测量该选择对大图频繁清除的性能影响，也未确认硬件内部丢失颜色的具体步骤。
+
+### v17r8 实测范围和结果
+
+两份隔离包使用相同的 ARM64 `deqp-vk` 1.4.1.1 和客体 ICD，ICD 的 SHA-256 为 `5820657b2d051eb3096ee8ef3a0e51a555712bed0b4146629072f79e8813ceef`。修复前的 APK 为 `ecff64364318a60a4694506f8804d2fe263b44ac695ede234cacb586829f06ce`，复测 APK 为 `b59f9a89e1ac25acf294c085f74a5d336716019c8b462923a5d457ba598e8471`。复测 APK 内 `libvulkan_freedreno.so` 的 SHA-256 为 `c6687d24f24397d5e6c7c7811e7c635376d15c8c0d0aed6f4fea4ce283b602d0`。
+
+八组共同测试使用 `quick`、`compute`、`resolve`、`descriptor`、`secondary`、`order`、`commands` 和 `sync`。`sync` 省略 `synchronization.internally_synchronized_objects.*` 两项流水线缓存压力测试。核对 QPA 后，三次执行的用例名完全一致，Turnip 前后唯一变化是 `storage_img_sampler_destroyed_set_1` 从失败变为通过。
+
+| 3,297 项共同用例，取各组首轮 | 通过 | 不支持 | 失败 |
+| --- | ---: | ---: | ---: |
+| 高通系统驱动，修复前的包 | 1,605 | 1,692 | 0 |
+| Turnip，修复前的包 | 2,497 | 799 | 1 |
+| Turnip，复测包 | 2,498 | 799 | 0 |
+
+另用 `python3 scripts/uml-vulkan/cts.py --print-cases clear` 选择 110 项 RGBA8 和 55 项 R32F 的 2D 清除测试，包含线性和最优布局、多层图像及多个子资源范围。复测包的 Turnip 通过全部 165 项。主机使用上述 x86_64 `WARP_TEST_VK_CTS` 和 `WARP_VK_CTS_SET=clear bash scripts/test-uml-vulkan`，原生 Lavapipe 与经 UML ICD 转发各通过 165 项。
+
+复测包额外执行了两轮完整 `descriptor`，按通过、不支持、失败计，结果依次为 313 / 67 / 0、312 / 67 / 1。连同首轮及独立执行的 18 轮，`samplerless` 的 18 项合计执行 378 次，全部通过。额外执行未计入覆盖总数。
+
+第三轮 `descriptor` 的失败为 `dynamic_offset.shader_reuse_differing_layout_graphics`。该 [Amber 用例](https://github.com/KhronosGroup/VK-GL-CTS/blob/vulkan-cts-1.4.1.1/external/vulkancts/data/vulkan/amber/binding_model/dynamic_offset/shader_reuse_differing_layout_graphics.amber#L77-L106) 将 256 × 256 的 `B8G8R8A8_UNORM` 颜色缓冲区清为不透明黑，再绘制两个矩形。第 104 行检查从 `(128, 0)` 开始的未绘制区域时，有 16,384 个像素不符，首个像素为透明黑。随后单独重跑该项 18 次均通过。该格式不在本次补丁范围内，尚未确认间歇性失败的原因。
+
 ## 2026-12-17 ARM64 平板记录 · v17r7
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，Adreno 840，6 核、4096 MiB UML。每格依次为通过、不支持、失败。使用相同的 ARM64 CTS 1.4.1.1，比对两边八组的全部用例名。与 v17r6 相比新增 `descriptor`、`secondary`、`sync` 和 `order`，`driver` 的不同版本对照保留在 v17r6 记录中，本表未重复运行。

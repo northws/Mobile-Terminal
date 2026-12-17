@@ -142,7 +142,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-Beta17 的 Vulkan 更新用 `wayland-gpu-v17r7` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4`、`wayland-gpu-v17r5` 或 `wayland-gpu-v17r6` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+Beta17 的 Vulkan 更新用 `wayland-gpu-v17r8` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4`、`wayland-gpu-v17r5`、`wayland-gpu-v17r6` 或 `wayland-gpu-v17r7` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -158,19 +158,19 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo 'c215aa5f8dba3d1e94ebb41e9f27e628964a826a4b22062526854ac80c13f117  virgl-guest.tar' | sha256sum -c -
-    echo '5dce65650387a632da2e30eac142593b0dddb2bb117708063d8f22186db9f66b  wayland-guest.tar' | sha256sum -c -
+    echo '71d9848e1400e9c1a1cdaa457ff2b171fb129715736c1482f7288f2f7944dacf  virgl-guest.tar' | sha256sum -c -
+    echo '0eed302c0a59f95fdb82d1d0301eb1ca977a245d2d56ee02d39d3eec5b51d3a4  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v17r7
+    test ! -e /umarm-init.before-wayland-v17r8
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v17r7
+    ln /umarm-init /umarm-init.before-wayland-v17r8
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -385,7 +385,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo 'c215aa5f8dba3d1e94ebb41e9f27e628964a826a4b22062526854ac80c13f117  virgl-guest.tar' | sha256sum -c -
+    echo '71d9848e1400e9c1a1cdaa457ff2b171fb129715736c1482f7288f2f7944dacf  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

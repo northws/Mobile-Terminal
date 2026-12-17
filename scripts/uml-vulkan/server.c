@@ -78,8 +78,8 @@ struct object {
 #ifdef __ANDROID__
     struct AHardwareBuffer *shared_ahb;
 #endif
-    bool timeline, joint_sem;
-    uint32_t external_sem, native_sem;
+    bool timeline, joint_sem, joint_fence, temporary_fence;
+    uint32_t external_sem, native_sem, native_fence;
     VkFormat format;
     VkPhysicalDevice gpu;
     uint64_t allocation, mapped, owner;
@@ -264,6 +264,7 @@ static bool interop_api;
 static VkExternalMemoryHandleTypeFlagBits external_type(VkPhysicalDevice gpu, uint32_t n, const VkExtensionProperties *props);
 #include "sync-wire.h"
 static struct sync_caps binary_caps(VkPhysicalDevice gpu,uint32_t n,const VkExtensionProperties *props);
+static struct sync_caps fence_caps(VkPhysicalDevice gpu,uint32_t n,const VkExtensionProperties *props);
 #include "query-host.h"
 #define UML_COPY_SERVER
 #include "host-copy.h"
@@ -301,6 +302,7 @@ void uml_icd_serve(int fd, uint32_t driver) {
             external_lease(driver);
             fail();
         } else if (op >= EXT_BUFFER_CAPS && op <= EXT_SEM_IMPORT) external_dispatch(op);
+        else if (op >= FENCE_CAPS && op <= FENCE_IMPORT) fence_dispatch(op);
         else if (op >= SYNC_CAPS && op <= SYNC_IMPORT) sync_dispatch(op);
         else if (op >= EXT_IMAGE_CAPS && op <= EXT_IMAGE_ALLOC) shared_image_dispatch(op);
         else if (op >= SCAN_ALLOC) scanout(op);
@@ -315,5 +317,8 @@ void uml_icd_serve(int fd, uint32_t driver) {
         else dispatch(op);
         transfer(&outgoing.len, 4, true);
         transfer(outgoing.data, outgoing.len, true);
+        /* One renderer owns every object on this stream. On an irreversible
+         * transfer failure, never dispatch a wait against the reset payload. */
+        if (sync_export_lost) fail();
     }
 }

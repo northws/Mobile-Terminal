@@ -1,0 +1,44 @@
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -375,4 +375,5 @@
+ };
+
++VIRGL_EXPORT void *virgl_uml_video_target(uint32_t handle, uint32_t *texture);
+ VIRGL_EXPORT void *virgl_uml_scanout(uint32_t handle, int *fence, int **retired);
+ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -513,4 +513,11 @@
+ }
+
++void *virgl_uml_video_target(uint32_t handle, uint32_t *texture)
++{
++   struct virgl_resource *res = virgl_resource_lookup(handle);
++   struct vrend_resource *gr = res ? (struct vrend_resource *)res->pipe_resource : NULL;
++   return gr ? vrend_uml_video_target(gr, texture) : NULL;
++}
++
+ void *virgl_uml_scanout(uint32_t handle, int *fence, int **retired)
+ {
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -69,4 +69,7 @@
+  */
+ #define VR_MAX_TEXTURE_2D_LEVELS 15
++
++struct vrend_resource;
++void *vrend_uml_video_target(struct vrend_resource *gr, uint32_t *texture);
+
+ #define VREND_STORAGE_GUEST_MEMORY       BIT(0)
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -810,6 +810,9 @@
+ }
+
++static void video_vk_shutdown(void);
++
+ void vtest_destroy_context(struct vtest_context *ctx)
+ {
++   if (ctx->uml_present) video_vk_shutdown();
+    struct vtest_sync_wait *wait, *wait_tmp;
+    UNUSED struct vtest_drm_sync_wait *drm_wait, *drm_wait_tmp;

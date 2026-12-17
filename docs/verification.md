@@ -1,5 +1,27 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · 多平面图像、UML sync_file 与 Vulkan 视频转换，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vkyuv-arm64-debug.apk` | `60683bf78642daa5a91852fbb832eb9af6537981fdddbb57b85de55998d0d1d1` |
+| `mobile-terminal-beta17-vkyuv-vkqa.apk`，平板回读一致 | `bec281a55a0a34ab6ea9e1ccc3c2215f58d3da498121a06867515d965c46f54e` |
+| `libuml.so`，4 KiB | `9081f1e196390f6f1de7b6be730fd79f47e6a9fc287a62e72c64dfcf30dc728a` |
+| `libuml16k.so`，16 KiB | `09614dd0203818cd1c1cf4ac892615bb609182f91c2942c133672bc1ff20662f` |
+| `libvulkan_uml.so` | `2f9a1243c82ff28616b97dd13002438b94868a798bc1d5b0673b3ad5e4e0ba4c` |
+| `libvirgl.so` | `1a1c638c5585b547ad4a6bb55f3f1065d9289f8271178ee8aaa9df37ff6fce1f` |
+| `libvulkan_freedreno.so` | `c6687d24f24397d5e6c7c7811e7c635376d15c8c0d0aed6f4fea4ce283b602d0` |
+| `debian-docker.imgz` | `244b24c7ed1936a288e8ef49cfa8c9f0a036762936822326a4ac4df6f0399d31` |
+
+无线 ADB 连接荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，4 KiB 页，Adreno 840。隔离包 `dev.warpterminal.mobile.beta.vkqa` 在原测试盘以 `desktop` 用户运行，6 核、4096 MiB。APK 控制盘中的新版客体工具解到临时目录。标准包只验证构建、签名与资源。保留标准包和已有 Debian 盘。未运行 Android 模拟器或 16 KiB 真机。
+
+- [外部同步与图像](uml-external.md)在本次 QA 包运行 21 项，13 项通过、8 项不支持。内核通过 `SYNC_IOC_FILE_INFO`、`poll`、跨进程传递、重复 FD、逆序合并、错误和 1,024 次释放压力测试，未观察到客体 FD 增长。系统 Vulkan 和 Turnip 均通过二进制信号量与 `VkFence` 的原生 `SYNC_FD` 导入导出、重新提交和已完成哨兵。合并后的文件只支持在客体等待。两驱动的外部栅栏和二进制信号量均不支持 `OPAQUE_FD`。
+- [多平面图像](uml-yuv.md)覆盖双向队列族所有权转移、各平面和行尾校验。Turnip 通过 NV12、I420 的 130×74 和 1920×1080，修复跨平面读回破坏首行色度的问题。系统 Vulkan 的三个指定平面格式以及 Turnip 的 P010 返回 77。两驱动的 RGBA8 1919×1079 通过。主机 Lavapipe 和 1.4.370 验证层通过 16 项读回对照。
+- [CTS 1.4.1.1](uml-cts.md)选取 3,297 项，在同步交接异常处理调整前的 QA 包中运行。系统 Vulkan 1,605 通过、1,692 不支持。Turnip 修复 Adreno 840 RGBA8 清除后，2,498 通过、799 不支持。首轮均无失败。图像清除专项 165/165，`samplerless` 累计 378/378。追加第三轮描述符测试时 `dynamic_offset.shader_reuse_differing_layout_graphics` 的 BGRA8 未绘制区域出现一次透明黑，单独复跑 18 次均通过，原因待查。未运行完整 mustpass。
+- [视频专项](uml-chromium.md#android-vulkan-视频转换)使用 `c2.qti.avc.decoder` 和 720p AVC。最终 QA 包逐帧取样、禁用回读、预先附加视图强制 GLES 回退各导入 96 帧，均拒绝重复令牌。每轮 `published=96 retired=96 failed=0 expired=0 pixel_bytes=0`。前两轮记录 Vulkan 外部 YCbCr 采样、GPU 等待和释放栅栏。另在候选包通过相同三组 B 帧测试，32 次时间戳乱序，EOS 正常排空。Android Vulkan 独立图案测试覆盖 RGBA8、YUV_420_888 和 P010 的外部采样与裁剪，共验证 41,292 个像素。
+- 此组 `vkyuv` 离线镜像仍含早期 Chromium 156.0.8078.149。旧版原生网页视频基线使用 720p、24 fps、4 秒 H.264 MP4。暂停跳转后从头播放，三轮计时区间各 92 帧，分别丢 33、35、36 帧，共 104/276。追加对照确认 `UML-WL direct` 窗口直显时，模式 4 仍回传 132,710,400 字节像素。浏览器端另行核验模式 6。
+- WSL2 Debian 13 执行 `WARP_TEST_VK_EXTERNAL=1 WARP_TEST_WAYLAND_WSI=1 bash scripts/test-host` 通过，包含 Android 单元测试和外部信号交接丢失回归。主机不支持原生 `SYNC_FD`，使用 `eventfd` 测试传输与故障。Windows Node 另跑 Chromium 计数与 Electron 退出测试通过。
+
 ## 0.3.0-beta17 · 外部 VkImage、原生同步和扩展 CTS，2026-12-17
 
 | 产物 | SHA-256 |

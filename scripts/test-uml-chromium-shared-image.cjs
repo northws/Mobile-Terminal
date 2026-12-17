@@ -11,7 +11,12 @@ assert(run.covers(92));
 assert(!run.covers(97));
 assert(!run.covers(0));
 run.add('UML-MediaCodec mode=6 frames=2 shared=2 pixel_bytes=0');
-assert(run.covers(98));
+assert.equal(run.sharedFrames, 98);
+// Previous streams (including preroll during a seek) cannot cover playback.
+assert(!run.covers(92));
+assert(run.covers(2));
+run.add(complete);
+assert(run.covers(92));
 for (const line of [
     'UML-MediaCodec AHB unavailable',
     'UML-MediaCodec AHB import failed',

@@ -1,29 +1,31 @@
 /* Native binary semaphore test and, separately, a transport-only regression
  * for hosts that have no sync_file Vulkan driver. */
 #ifdef UML_SYNC_LEASE_TEST
-#include "server.c"
-#include <sys/eventfd.h>
-#else
-#include <vulkan/vulkan.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
 #endif
-#include <sys/wait.h>
-#define FAIL(...) do { fprintf(stderr,"sync-test:%d ",__LINE__); fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); return 1; } while(0)
-#define CHECK(expr) do { VkResult r_=(expr); if (r_) FAIL("%s returned %d",#expr,r_); } while (0)
-static bool ready_fd(int fd,int timeout) {
-    struct pollfd p={fd,POLLIN,0};
-    return poll(&p,1,timeout)==1 && p.revents==POLLIN;
+#include <errno.h>
+#include <sys/ioctl.h>
+#include <linux/sync_file.h>
+/* eventfd supplies poll readiness. Model the sync_file-only status ioctl
+ * inside this test translation unit, including an interrupted first call. */
+static int driver_status;
+static int status_query(int fd,unsigned long cmd,struct sync_file_info *info) {
+    static int attempts;
+    if (fd<0 || cmd!=SYNC_IOC_FILE_INFO || !driver_status) { errno=ENOTTY; return -1; }
+    if (!attempts++) { errno=EINTR; return -1; }
+    info->status=driver_status;
+    return 0;
 }
+#define ioctl status_query
+#include "server.c"
+#undef ioctl
+#include <sys/eventfd.h>
+#endif
+#include "sync-test-common.h"
 #ifdef UML_SYNC_LEASE_TEST
-static int test_lease(bool signaled) {
+static int test_lease(bool signaled,int completion) {
+    driver_status=completion;
     int pair[2];
     if (socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)) FAIL("socketpair");
     pid_t child=fork();
@@ -37,7 +39,8 @@ static int test_lease(bool signaled) {
     if (recv(fd,&ticket,sizeof(ticket),MSG_WAITALL)!=sizeof(ticket)) FAIL("lease ticket");
     struct native_lease l={.meta.type=signaled ? EXT_SIGNALED : EXT_SYNC,.fd=-1};
     if (!signaled && (l.fd=eventfd(0,EFD_CLOEXEC))<0) FAIL("eventfd");
-    if (!lease_exchange(&ticket,&l,true)) FAIL("publish");
+    int reservation=lease_begin(&ticket,LEASE_RESERVE_SYNC);
+    if (reservation<0 || commit_sync_export(reservation,&l) || sync_export_lost) FAIL("publish");
     for (int pass=0;pass<2;++pass) {
         sync_prepare();
         if (sync_listener<0) FAIL("prepare");
@@ -52,6 +55,13 @@ static int test_lease(bool signaled) {
             if (ready_fd(fd,20) || ready_fd(copy.fd,0)) FAIL("early readiness");
             if (eventfd_write(l.fd,1)) FAIL("signal");
         }
+        if (completion<=0) {
+            struct pollfd pfd={fd,POLLIN,0};
+            char byte;
+            if (poll(&pfd,1,2000)!=1 || recv(fd,&byte,1,MSG_DONTWAIT)!=0) FAIL("bad sync_file reported success");
+            lease_close(&copy);
+            break;
+        }
         if (!ready_fd(fd,2000) || (!signaled && !ready_fd(copy.fd,0))) FAIL("lost notification");
         lease_close(&copy);
     }
@@ -60,29 +70,59 @@ static int test_lease(bool signaled) {
     if (waitpid(child,&status,0)!=child || !WIFEXITED(status) || WEXITSTATUS(status)) FAIL("lease exit");
     return 0;
 }
+/* The retirement queue is host-only. Exercise its limit with eventfds and
+ * verify native destruction through a test-only dispatch resolver. */
+static VkDevice target_device;
+static unsigned destructions;
+static void destroy_retired(VkDevice d,VkFence f,const VkAllocationCallbacks *allocator) {
+    if (d!=target_device || !f || allocator) abort();
+    ++destructions;
+}
+static PFN_vkVoidFunction test_resolver(VkInstance instance,const char *name) {
+    if (instance || strcmp(name,"vkDestroyFence")) abort();
+    return (PFN_vkVoidFunction)destroy_retired;
+}
+static int test_retirement(void) {
+    VkDevice a=(VkDevice)1,b=(VkDevice)2;
+    struct object dev={.native_fence=FENCE_SYNC},obj={.temporary_fence=true};
+    if (replace_exported_fence(&dev,&obj)) FAIL("temporary import lost");
+    dev.native_fence=FENCE_HANDLES;
+    obj.temporary_fence=false;
+    if (replace_exported_fence(&dev,&obj)) FAIL("opaque payload lost");
+    dev.native_fence=FENCE_SYNC;
+    turnip=test_resolver;
+    if (collect_exported_fences(VK_NULL_HANDLE,true)) FAIL("null device cleanup");
+    if (replace_exported_fence(&dev,&obj)) FAIL("Turnip override");
+    for (unsigned i=0;i<32;++i) {
+        VkDevice d=i&1 ? b : a;
+        struct exported_fence *slot=collect_exported_fences(d,false);
+        if (!slot) FAIL("early limit");
+        *slot=(struct exported_fence){d,(VkFence)(uintptr_t)(i+1),eventfd(0,EFD_CLOEXEC)};
+        if (slot->fd<0) FAIL("eventfd");
+    }
+    if (collect_exported_fences(a,false) || collect_exported_fences(b,false) || destructions) FAIL("pending object freed");
+    int fd=retired[0].fd;
+    target_device=retired[0].device;
+    VkDevice other=target_device==a ? b : a;
+    if (eventfd_write(fd,1) || collect_exported_fences(other,false)) FAIL("device isolation");
+    if (!collect_exported_fences(target_device,false) || destructions!=1 || fcntl(fd,F_GETFD)>=0 || errno!=EBADF)
+        FAIL("completed fence not reclaimed");
+    collect_exported_fences(target_device,true);
+    if (destructions!=16) FAIL("device cleanup");
+    target_device=other;
+    collect_exported_fences(other,true);
+    if (destructions!=32) FAIL("device leak");
+    turnip=NULL;
+    return 0;
+}
 int main(void) {
-    if (test_lease(false) || test_lease(true)) return 1;
-    puts("SYNC_FD lease transport verified with eventfd, delayed readiness, reimport and signaled sentinel");
+    if (test_retirement()) return 1;
+    puts("Fence retirement verified, bounded pressure, device isolation, completion and teardown");
+    if (test_lease(false,1) || test_lease(true,1) || test_lease(false,-EIO) || test_lease(false,0)) return 1;
+    puts("SYNC_FD lease transport verified with eventfd, delayed readiness, reimport, signaled sentinel and driver errors");
     return 0;
 }
 #else
-static int pass_fd(int channel, int fd) {
-    union { struct cmsghdr h; char bytes[CMSG_SPACE(sizeof(int))]; } control={0};
-    uint8_t b=0;
-    struct iovec io={&b,1};
-    struct msghdr m={.msg_iov=&io,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
-    if (fd>=0) {
-        struct cmsghdr *c=CMSG_FIRSTHDR(&m);
-        c->cmsg_level=SOL_SOCKET; c->cmsg_type=SCM_RIGHTS; c->cmsg_len=CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(c),&fd,sizeof(fd));
-        return sendmsg(channel,&m,MSG_NOSIGNAL)==1 ? 0 : -1;
-    }
-    if (recvmsg(channel,&m,MSG_CMSG_CLOEXEC)!=1) return -1;
-    struct cmsghdr *c=CMSG_FIRSTHDR(&m);
-    if (!c || c->cmsg_level!=SOL_SOCKET || c->cmsg_type!=SCM_RIGHTS || c->cmsg_len!=CMSG_LEN(sizeof(int))) return -1;
-    memcpy(&fd,CMSG_DATA(c),sizeof(fd));
-    return fd;
-}
 static int run(int sock,bool producer,bool opaque) {
     VkExternalSemaphoreHandleTypeFlagBits type=opaque ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT :
         VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
@@ -134,9 +174,9 @@ static int run(int sock,bool producer,bool opaque) {
         int fd=-1;
         if (!opaque) CHECK(vkQueueSubmit(q,1,&signal,fence));
         CHECK(get(d,&info,&fd));
-        if (fd<0 || !(fcntl(fd,F_GETFD)&FD_CLOEXEC)) FAIL("missing close-on-exec proxy");
+        if (fd<0 || !(fcntl(fd,F_GETFD)&FD_CLOEXEC)) FAIL("missing close-on-exec fd");
         int copy=dup(fd); close(fd);
-        if (copy<0 || pass_fd(sock,copy)) FAIL("send proxy");
+        if (copy<0 || pass_fd(sock,copy)) FAIL("send fd");
         close(copy);
         if (opaque) CHECK(vkQueueSubmit(q,1,&signal,fence));
         CHECK(vkWaitForFences(d,1,&fence,VK_TRUE,10000000000ull));
@@ -144,9 +184,9 @@ static int run(int sock,bool producer,bool opaque) {
         PFN_vkImportSemaphoreFdKHR import=(PFN_vkImportSemaphoreFdKHR)vkGetDeviceProcAddr(d,"vkImportSemaphoreFdKHR");
         if (!import) FAIL("missing importer");
         int fd=pass_fd(sock,-1);
-        if (fd<0) FAIL("receive proxy");
+        if (fd<0) FAIL("receive fd");
         int watch=dup(fd);
-        if (watch<0) FAIL("dup proxy");
+        if (watch<0) FAIL("dup fd");
         VkImportSemaphoreFdInfoKHR info={.sType=VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
             .semaphore=sem,.handleType=type,.flags=opaque ? 0 : VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,.fd=fd};
         CHECK(import(d,&info));
@@ -154,7 +194,7 @@ static int run(int sock,bool producer,bool opaque) {
         CHECK(vkQueueSubmit(q,1,&wait,fence));
         CHECK(vkWaitForFences(d,1,&fence,VK_TRUE,10000000000ull));
         if (!opaque) {
-            if (!ready_fd(watch,2000)) FAIL("sync proxy did not signal");
+            if (!verify_sync_file(watch)) FAIL("guest SYNC_FD verification failed");
             CHECK(vkResetFences(d,1,&fence));
             info.fd=-1;
             CHECK(import(d,&info));

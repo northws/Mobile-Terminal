@@ -43,6 +43,7 @@ static uint32_t device_features(VkDeviceCreateInfo *ci) {
         if (!strcmp(name, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME)) bits |= UML_VIEWPORT_EXT;
         if (!strcmp(name, VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME)) bits |= UML_UNUSED_EXT;
         if (!strcmp(name, VK_EXT_SHADER_REPLICATED_COMPOSITES_EXTENSION_NAME)) bits |= UML_REPLICATED_EXT;
+        if (!strcmp(name, VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME)) bits |= UML_EXT_FENCE;
         if (!strcmp(name, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) bits |= UML_EXT_SEMAPHORE;
         if (!strcmp(name, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) bits |= UML_EXT_MEMORY;
         if (!strcmp(name, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) bits |= FORMAT_LIST;
@@ -436,9 +437,12 @@ static void wrap_vkGetPhysicalDeviceExternalSemaphoreProperties(VkPhysicalDevice
 static void wrap_vkGetPhysicalDeviceExternalFenceProperties(VkPhysicalDevice gpu,
         const VkPhysicalDeviceExternalFenceInfo *info, VkExternalFenceProperties *props) {
     props->exportFromImportedHandleTypes = props->compatibleHandleTypes = props->externalFenceFeatures = 0;
+    fence_properties(gpu,info->handleType,props);
 }
 static PFN_vkVoidFunction lookup_11(const char *name) {
     if (guest_api() >= VK_API_VERSION_1_4) {
+        ENTRY(vkGetFenceFdKHR);
+        ENTRY(vkImportFenceFdKHR);
         ENTRY(vkGetSemaphoreFdKHR);
         ENTRY(vkImportSemaphoreFdKHR);
         ENTRY(vkGetMemoryFdKHR);

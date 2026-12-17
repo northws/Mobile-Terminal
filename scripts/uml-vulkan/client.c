@@ -163,12 +163,16 @@ struct mapping {
 static struct mapping *maps;
 static bool use_delta, resources;
 static uint64_t uploaded, downloaded;
-static void probe_mapping(VkPhysicalDevice gpu) {
+static uint32_t extension_bits(VkPhysicalDevice gpu) {
     struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
     input(&q, sizeof(q));
     call_host(QUERY_11);
     uint32_t bits;
     output(&bits, sizeof(bits));
+    return bits;
+}
+static uint32_t probe_mapping(VkPhysicalDevice gpu) {
+    uint32_t bits=extension_bits(gpu);
     if (!resources && (bits & UML_RESOURCE_BIT)) {
         call_host(ENABLE_REUSE);
         check_end();
@@ -176,6 +180,7 @@ static void probe_mapping(VkPhysicalDevice gpu) {
     }
     recording.enabled = !getenv("UML_VK_SERIAL_CMDS");
     use_delta = (bits & UML_MAP_DELTA_BIT) && !getenv("UML_VK_LEGACY_MAP");
+    return bits;
 }
 static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool upload) {
     struct mapping_request r = m->r;
@@ -328,13 +333,9 @@ static bool resolve_api, interop_api;
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
-    struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
-    input(&q, sizeof(q));
-    call_host(QUERY_11);
-    uint32_t bits;
-    output(&bits, sizeof(bits));
+    uint32_t bits=extension_bits(gpu);
     end_call();
-    VkExtensionProperties props[28] = {
+    VkExtensionProperties props[29] = {
         {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
         {VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION},
         {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION},
@@ -346,7 +347,7 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         {VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION},
         {VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_SPEC_VERSION},
     };
-    unsigned count = sizeof(props)/sizeof(*p) - 18;
+    unsigned count = sizeof(props)/sizeof(*p) - 19;
     if (interop_api) {
         props[count++] = (VkExtensionProperties){VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_SPEC_VERSION};
         props[count++] = (VkExtensionProperties){VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION};
@@ -370,6 +371,8 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         props[count++] = (VkExtensionProperties){VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_DYNAMIC_RENDERING_SPEC_VERSION};
         props[count++] = (VkExtensionProperties){VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_KHR_MAINTENANCE_5_SPEC_VERSION};
     }
+    if (interop_api && (bits & UML_EXT_FENCE)) props[count++] = (VkExtensionProperties){
+        VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_FENCE_FD_SPEC_VERSION};
     if (bits & UML_EXT_SEMAPHORE) props[count++] = (VkExtensionProperties){
         VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_SPEC_VERSION};
     if (bits & UML_EXT_MEMORY) props[count++] = (VkExtensionProperties){
@@ -529,6 +532,7 @@ static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) 
 }
 #include "client14.h"
 #include "external-client.h"
+#include "fence-client.h"
 #include "host-copy.h"
 #include "image-client.h"
 #include "client.inc"

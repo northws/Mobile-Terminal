@@ -53,12 +53,12 @@ static int open_lease(struct ext_ticket *ticket,bool sync) {
         close(fd);
         return -1;
     }
-    return fd;
+    return sync ? wrap_sync_file(fd) : fd;
 }
 static VkResult export_ticket(VkDevice d, uintptr_t object, uint32_t op, int *fd) {
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
     struct ext_ticket ticket;
-    publishing = open_lease(&ticket,op==SYNC_EXPORT);
+    publishing = open_lease(&ticket,op==SYNC_EXPORT || op==FENCE_EXPORT_SYNC);
     if (publishing<0) { end_call(); return VK_ERROR_TOO_MANY_OBJECTS; }
     send_object((uintptr_t)d,true);
     send_object(object,false);
@@ -66,6 +66,10 @@ static VkResult export_ticket(VkDevice d, uintptr_t object, uint32_t op, int *fd
     call_host(op);
     VkResult r;
     output(&r,sizeof(r));
+    check_end();
+    /* Fail closes both the provisional fd and the renderer connection under
+     * the RPC lock. In-flight sliced waits observe lost before retrying. */
+    if (r==VK_ERROR_DEVICE_LOST && (op==SYNC_EXPORT || op==FENCE_EXPORT_SYNC)) fail();
     if (r) close(publishing); else *fd=publishing;
     publishing = -1;
     end_call();
