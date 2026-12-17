@@ -8,7 +8,7 @@ libs="$artifacts/android-libs/arm64-v8a"
 output="$artifacts/uml"
 mkdir -p "$output" "$libs" "$assets" "$cache/virgl"
 "$bin/aarch64-linux-android$UML_NDK_API-clang" -O2 -Wall -Wextra -Werror -shared -fPIC \
-    -Wl,-z,max-page-size=16384 "$root/scripts/uml-video-jni.c" -landroid -o "$libs/libumlvideo.so"
+    -Wl,-z,max-page-size=16384 "$root/scripts/uml-video-jni.c" -lmediandk -landroid -o "$libs/libumlvideo.so"
 # Link the same bionic XCB as the private Xwayland server. build-uml can
 # also run independently, before build-graphics has populated the cache.
 checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"

@@ -86,7 +86,7 @@ class UmlVideoDecoder final : public VideoDecoder {
       }
       const auto size = config_.visible_rect().size();
       uint32_t header[] = {htonl(0x554d5631), htonl(ahb ? 6 : 4), htonl(size.width()),
-                           htonl(size.height()), htonl(30), htonl(1000000)};
+                           htonl(size.height()), htonl(ahb ? 60 : 30), htonl(1000000)};
       uint32_t len = 0;
       uint8_t name[256];
       if (!Write(base::as_bytes(base::span(header))) || !ReadInt(len) ||
@@ -103,12 +103,17 @@ class UmlVideoDecoder final : public VideoDecoder {
     // by posting completion behind the last import on the same GPU sequence.
     void Decode(scoped_refptr<DecoderBuffer> buffer, Done done) {
       auto batch = base::MakeRefCounted<Batch>();
-      bool ok = ReadBatch(std::move(buffer), batch);
+      // Fold the last ticket and its completion into a single GPU task.
+      // Earlier tickets must still leave immediately during an EOS drain:
+      // the decoder cannot publish more than the ImageReader slot count.
+      base::OnceClosure last;
+      bool ok = ReadBatch(std::move(buffer), batch, last);
       gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
-          [](Done done, scoped_refptr<Batch> batch, bool ok) {
+          [](base::OnceClosure last, Done done, scoped_refptr<Batch> batch, bool ok) {
+            if (last) std::move(last).Run();
             if (!ok || batch->data.failed) std::move(done).Run(std::nullopt);
             else std::move(done).Run(std::move(batch->data.frames));
-          }, std::move(done), std::move(batch), ok));
+          }, std::move(last), std::move(done), std::move(batch), ok));
     }
     void Reset(base::OnceClosure cb) {
       Close();
@@ -118,7 +123,8 @@ class UmlVideoDecoder final : public VideoDecoder {
    private:
     struct Decoded { Frames frames; bool failed = false; };
     using Batch = base::RefCountedData<Decoded>;
-    bool ReadBatch(scoped_refptr<DecoderBuffer> buffer, scoped_refptr<Batch> batch) {
+    bool ReadBatch(scoped_refptr<DecoderBuffer> buffer, scoped_refptr<Batch> batch,
+                   base::OnceClosure& last) {
       bool eos = buffer->end_of_stream();
       if (!fd_.is_valid()) {
         if (eos) return true;
@@ -164,9 +170,14 @@ class UmlVideoDecoder final : public VideoDecoder {
         const auto timestamp = base::Microseconds(static_cast<int64_t>(be64toh(pts)));
         if (ahb_) {
           Ticket ticket{};
-          if (!Read(ticket) || !gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
-                  &Stream::ImportFrame, get_stub_, pool_, batch, size, config_.natural_size(),
-                  ticket, timestamp, diagnostics_ ? base::TimeTicks::Now() : base::TimeTicks())))
+          if (!Read(ticket)) return false;
+          if (last && !gpu_runner_->PostTask(FROM_HERE, std::move(last))) return false;
+          last = base::BindOnce(&Stream::ImportFrame, get_stub_, pool_, batch, size,
+                                config_.natural_size(), ticket, timestamp,
+                                diagnostics_ ? base::TimeTicks::Now() : base::TimeTicks());
+          // Do not hold the last slot while the producer drains EOS or
+          // while another frame may need it before sending its ticket.
+          if ((eos || count > 1) && !gpu_runner_->PostTask(FROM_HERE, std::move(last)))
             return false;
           ++outputs_;
           continue;
@@ -205,6 +216,7 @@ class UmlVideoDecoder final : public VideoDecoder {
     // ticket imports count, never capability probes or timed-out tasks.
     struct Timings {
       std::array<int64_t, 600> queue, shared, total;
+      unsigned late = 0;
       size_t count = 0;
     };
 
@@ -218,6 +230,8 @@ class UmlVideoDecoder final : public VideoDecoder {
       };
       std::fprintf(stderr, "UML-Import p95_us n=%zu queue=%lld shared=%lld total=%lld\n",
                    n, p95(timings_->queue), p95(timings_->shared), p95(timings_->total));
+      std::fprintf(stderr, "UML-Import over_16667us=%u\n", timings_->late);
+      timings_->late = 0;
       timings_->count = 0;
     }
     struct PoolData {
@@ -276,6 +290,7 @@ class UmlVideoDecoder final : public VideoDecoder {
         stats.queue[i] = (start - posted).InMicroseconds();
         stats.shared[i] = (end - start).InMicroseconds();
         stats.total[i] = (end - posted).InMicroseconds();
+        if (stats.total[i] > 16667) ++stats.late;
         if (stats.count == stats.queue.size()) {
           ReportTimings(&stats);
           std::fprintf(stderr, "UML-Import reused=%u\n", data.reused);
@@ -336,7 +351,7 @@ class UmlVideoDecoder final : public VideoDecoder {
  public:
   UmlVideoDecoder(scoped_refptr<base::SingleThreadTaskRunner> gpu_runner, GetStub get_stub)
       : stream_(base::ThreadPool::CreateSequencedTaskRunner(
-            {base::MayBlock(), base::WithBaseSyncPrimitives(), base::TaskPriority::USER_VISIBLE}),
+            {base::MayBlock(), base::WithBaseSyncPrimitives(), base::TaskPriority::USER_BLOCKING}),
             std::move(gpu_runner), std::move(get_stub)) {}
   static bool Enabled() {
     const char* mode = std::getenv("UML_MEDIACODEC");
@@ -348,7 +363,7 @@ class UmlVideoDecoder final : public VideoDecoder {
   }
   bool IsPlatformDecoder() const override { return true; }
   VideoDecoderType GetDecoderType() const override { return VideoDecoderType::kMediaCodec; }
-  int GetMaxDecodeRequests() const override { return 3; }
+  int GetMaxDecodeRequests() const override { return 4; }
   bool NeedsBitstreamConversion() const override { return true; }
   void Initialize(const VideoDecoderConfig& config, bool low_delay, CdmContext*,
                   InitCB cb, const OutputCB& output, const WaitingCB&) override {

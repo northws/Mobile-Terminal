@@ -139,7 +139,7 @@ static void objects(void *p, size_t count, unsigned type, bool dispatchable) {
 }
 /* Conservative until an ordinary allocation has known, read-only bindings.
  * Keep writes sticky even after destruction (aliased ranges and late waits). */
-struct access_info { bool explicit_sync, tracked, bound, may_write, source_only; };
+struct access_info { bool explicit_sync, tracked, bound, may_write, source_only, readback; };
 static struct access_info access_map[MAX_OBJECTS];
 static uint32_t noncoherent[MAX_OBJECTS];
 static void track_allocation(VkDevice d, VkDeviceMemory memory, uint32_t index, bool address) {
@@ -149,6 +149,10 @@ static void track_allocation(VkDevice d, VkDeviceMemory memory, uint32_t index, 
 }
 static void track_binding(uintptr_t mem, uintptr_t resource) {
     if (!mem || mem >= MAX_OBJECTS || resource >= MAX_OBJECTS) fail();
+    // Dedicated transfer destinations are frequently read immediately
+    // after a fence even on noncoherent heaps. Keep the compatibility copy
+    // bounded to unaliased readback allocations, never upload implicitly.
+    access_map[mem].readback = !access_map[mem].bound && access_map[resource].readback;
     access_map[mem].bound = true;
     access_map[mem].may_write |= !access_map[resource].source_only;
 }
@@ -265,7 +269,8 @@ static void sync_mappings(VkDevice device, bool upload) {
     for (struct mapping *m=maps; m; m=m->next)
         if (m->r.device == id) {
             struct access_info a = access_map[m->r.memory];
-            if (a.explicit_sync || (!upload && a.tracked && a.bound && !a.may_write)) continue;
+            if (a.explicit_sync && (upload || !a.readback || !a.tracked)) continue;
+            if (!upload && a.tracked && a.bound && !a.may_write) continue;
             sync_one(m, upload);
         }
 }

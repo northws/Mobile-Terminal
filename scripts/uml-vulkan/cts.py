@@ -26,6 +26,7 @@ SUITES = {
                 'compute.pipeline.indirect_dispatch.*'),
     'resolve': ('renderpass2.depth_stencil_resolve.misc.*',
                 'renderpass2.depth_stencil_resolve.image_2d_32_32.samples_4.*'),
+    'stages': ('binding_model.stages.*',),
     'descriptor': ('binding_model.inline_uniform_blocks.*', 'binding_model.descriptor_update.*',
                    'binding_model.descriptor_copy.*', 'binding_model.dynamic_offset.*',
                    'binding_model.descriptor_combination.*', 'binding_model.stages.*'),

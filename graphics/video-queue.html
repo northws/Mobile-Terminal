@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>UML Chromium 1080p60 playback</title>
+<style>
+  body { margin: 1rem; font: 16px sans-serif }
+  video { height: 51vh }
+  pre { white-space: pre-wrap }
+</style>
+<b>UML Chromium · H.264 · 1920×1080 · 60 fps</b>
+<pre id="gpu"></pre>
+<video muted playsinline></video>
+<pre id="status"></pre>
+<script>
+'use strict';
+// Serve alongside continuous.mp4 as described in docs/uml-chromium.md. One continuous
+// media timeline keeps startup drops in the cumulative playback counters.
+const video = document.querySelector('video');
+const statusLine = document.querySelector('#status');
+const postResults = new URLSearchParams(location.search).has('report');
+const count = 30, seconds = 20, expected = count * seconds * 60;
+let hidden = document.hidden, resized = false, waiting = 0, playing, requested;
+function report(message) {
+    console.log(message);
+    statusLine.textContent = message;
+    if (postResults) fetch('/report', {method: 'POST', body: message}).catch(console.error);
+}
+function probe(name) {
+    const gl = document.createElement('canvas').getContext(name);
+    if (!gl) throw Error(name + ' unavailable');
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+    const pixel = new Uint8Array(4);
+    for (const blue of [1, 0]) {
+        gl.clearColor(0, 1-blue, blue, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        if (pixel[2] !== blue*255 || pixel[1] !== (1-blue)*255) throw Error(name + ' pixels');
+    }
+    const result = name + ' PASS ' + renderer;
+    document.querySelector('#gpu').textContent += result + '\n';
+    report(result);
+}
+function sample(event) {
+    const q = video.getVideoPlaybackQuality();
+    report(`${event} frames=${q.totalVideoFrames} dropped=${q.droppedVideoFrames} ` +
+        `time=${video.currentTime.toFixed(3)} expected=${expected} hidden=${hidden} ` +
+        `resized=${resized} waits=${waiting} elapsedMs=${Math.round(performance.now()-playing)}`);
+}
+async function run() {
+    report(`viewport=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`);
+    probe('webgl');
+    probe('webgl2');
+    document.onvisibilitychange = () => { hidden ||= document.hidden; };
+    window.onresize = () => { resized = true; };
+    video.onwaiting = () => { if (playing !== undefined) ++waiting; };
+    video.onerror = () => report('error ' + video.error.message);
+    video.onplaying = () => {
+        if (playing !== undefined) return;
+        playing = performance.now();
+        report(`playing ${video.videoWidth}x${video.videoHeight} startupMs=${Math.round(playing-requested)}`);
+        const timer = setInterval(() => sample('progress'), 10000);
+        video.onended = () => { clearInterval(timer); sample('ended'); };
+    };
+    video.src = 'continuous.mp4';
+    video.preload = 'auto';
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    requested = performance.now();
+    await video.play();
+}
+run().catch(error => report('error ' + error));
+</script>

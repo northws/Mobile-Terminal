@@ -23,6 +23,20 @@ void test_mapping_filter(void) {
     sync_mappings(device,true);
     sync_mappings(device,false);
     assert(last==0);
+    /* A plain transfer destination can be downloaded after a wait. It
+     * must never trigger an implicit upload on a noncoherent heap. */
+    access_map[5].readback=true;
+    track_binding(3,5);
+    assert(access_map[3].readback && access_map[3].explicit_sync);
+    sync_mappings(device,true);
+    assert(last==0);
+    track_binding(3,5); /* Even a second transfer destination is an alias. */
+    assert(!access_map[3].readback);
+    sync_mappings(device,false);
+    track_allocation(device,(VkDeviceMemory)3,2,true);
+    track_binding(3,5);
+    sync_mappings(device,false); /* Device-address allocations stay explicit. */
+    access_map[5]=(struct access_info){0};
     track_allocation(device,(VkDeviceMemory)3,0,false);
     access_map[4].source_only=true;
     track_binding(3,4);

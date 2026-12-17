@@ -679,6 +679,9 @@ class Generator:
                     mask = ' | '.join(f'VK_{kind.upper()}_USAGE_{flag}_BIT' for flag in readonly.split())
                     body.insert(1, f'bool source_only = !pCreateInfo->pNext && !pCreateInfo->flags && !(pCreateInfo->usage & ~({mask}));')
                     body.append(f'if (!result) access_map[(uintptr_t)*p{kind}].source_only = source_only;')
+                    if kind == 'Buffer':
+                        body.insert(1, 'bool readback = !pCreateInfo->pNext && !pCreateInfo->flags && pCreateInfo->usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT;')
+                        body.append('if (!result) access_map[(uintptr_t)*pBuffer].readback = readback;')
                 if cmd == f'vkBind{kind}Memory':
                     body.append(f'if (!result) track_binding((uintptr_t)memory, (uintptr_t){resource});')
                 if cmd == f'vkBind{kind}Memory2':

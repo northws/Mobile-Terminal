@@ -145,6 +145,11 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
             if [[ $platform == wayland && ${UML_ANGLE_VK_WAYLAND:-0} != 1 ]] &&
                 grep -qxF mediacodec-ahb-v1 /opt/chromium-uml/uml-capabilities.txt 2>/dev/null; then
                 export UML_MEDIACODEC_AHB=${UML_MEDIACODEC_AHB:-1}
+                # Retire SharedImages promptly even during sustained Viz work.
+                if [[ $UML_MEDIACODEC_AHB == 1 && ${UML_VIDEO_SCHEDULING:-1} == 1 ]]; then
+                    flags+=(--enable-features=SharedImageStubHighPriority)
+                    export UML_VIDEO_PREROLL=${UML_VIDEO_PREROLL:-1}
+                fi
             fi
             export LD_LIBRARY_PATH=/usr/local/lib/uml-vk14${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
             export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml14.json VK_ICD_FILENAMES=/usr/local/lib/uml-gpu/uml14.json

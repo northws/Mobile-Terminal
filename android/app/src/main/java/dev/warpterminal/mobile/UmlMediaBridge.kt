@@ -87,6 +87,10 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
         }.name
         val fmt = MediaFormat.createVideoFormat(mime, width, height).apply {
             if (!play && !texture) setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FormatYUV420Flexible)
+            if (texture) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setFloat(MediaFormat.KEY_OPERATING_RATE, fps.toFloat())
+            }
             if (encode) {
                 setInteger(MediaFormat.KEY_BIT_RATE, rate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)

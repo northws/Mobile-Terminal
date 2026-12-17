@@ -18,7 +18,7 @@
 
 // Decoder and compositor rotate independent queues. Imports retain the
 // existing gralloc storage. Allocate only on a miss, never preallocate AHBs.
-#define VIDEO_VK_SLOTS 12u
+#define VIDEO_VK_SLOTS 16u
 #define VIDEO_VK_WAIT_NS 3000000000ull
 #define VIDEO_VK_FN(device, name) ((PFN_##name)vkGetDeviceProcAddr((device), #name))
 
@@ -879,9 +879,10 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         crop[2] > input_desc.width - crop[0] || crop[3] > input_desc.height - crop[1] ||
         crop[2] != output_desc.width || crop[3] != output_desc.height) goto done;
 
-    // Bound retained storage at higher resolutions. Shrinking the ring
-    // also drops any cached references outside the new active range.
-    uint32_t limit = (uint64_t)input_desc.width * input_desc.height > 1280u * 736u ? 8u : VIDEO_VK_SLOTS;
+    // 1080p60 rotates more than eight output textures, including frames
+    // held by Viz and pending verified recycle tokens. Cache imports only,
+    // never allocate spare buffers. The idle reaper drops retained storage.
+    uint32_t limit = (uint64_t)input_desc.width * input_desc.height > 1280u * 736u ? VIDEO_VK_SLOTS : 12u;
     for (uint32_t i = limit; i < video_vk.slot_limit; ++i) video_vk_clear_slot(&video_vk.slots[i]);
     video_vk.slot_limit = limit;
     uint32_t index = video_vk.next_slot++ % limit;

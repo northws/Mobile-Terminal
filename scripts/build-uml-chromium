@@ -58,7 +58,7 @@ if [[ ! -e .uml-source ]]; then
         [[ -n $name && ${name:0:1} != '#' ]] || continue
         patch --batch -p1 <"debian/patches/$name"
     done <debian/patches/series
-    for name in cross angle-wayland egl-viewport dawn mediacodec shared-image v8-va; do
+    for name in cross angle-wayland egl-viewport dawn mediacodec shared-image video-preroll v8-va; do
         patch --batch --fuzz=0 -p1 <"$root/upstream/chromium-uml-$name.patch"
     done
     install -m644 "$root/scripts/uml_video_decoder.h" media/mojo/services/

@@ -1,0 +1,24 @@
+--- a/media/renderers/video_renderer_impl.cc
++++ b/media/renderers/video_renderer_impl.cc
+@@ -7,2 +7,4 @@
+ #include <algorithm>
++#include <cstdlib>
++#include <string_view>
+ #include <memory>
+@@ -674,2 +676,16 @@
++    // Two extra frames of runway during startup of high-rate UML VOD.
++    // Never override explicit latency hints, streaming or underflow growth.
++    static const bool uml_preroll = [] {
++      const char* v = std::getenv("UML_VIDEO_PREROLL");
++      return v && std::string_view(v) == "1";
++    }();
++    if (uml_preroll && !sink_started_ && !low_delay_ && !latency_hint_ &&
++        frame->HasSharedImage() && frame->metadata().power_efficient &&
++        format == PIXEL_FORMAT_ABGR && last_decoder_stream_avg_duration_ > base::TimeDelta() &&
++        last_decoder_stream_avg_duration_ <= base::Milliseconds(20) &&
++        min_buffered_frames_ == initial_buffering_size_.value()) {
++      min_buffered_frames_ = std::max<size_t>(min_buffered_frames_, 6);
++      max_buffered_frames_ = std::max(max_buffered_frames_, min_buffered_frames_);
++    }
+     AddReadyFrame_Locked(std::move(frame));
+   }

@@ -158,3 +158,11 @@ done
 ```sh
 python3 scripts/uml-vulkan/cts.py --check-qpa system/*.qpa --against turnip/*.qpa
 ```
+
+## 映射回读与描述符阶段
+
+`python3 scripts/uml-vulkan/cts.py --print-cases stages` 单独选择 `dEQP-VK.binding_model.stages.*` 三项。它们已在 `descriptor` 中，不能在同一次 `--check-qpa` 中重复计数。
+
+CTS 1.4.1.1 的这三项从标为 `TRANSFER_DST` 的映射缓冲区读取颜色值。系统驱动使用非一致内存时，代理在等待完成后仍可能保留旧值。针对只有一次绑定、无额外创建标志和 `pNext`、用途仅为 `VK_BUFFER_USAGE_TRANSFER_DST_BIT` 的普通缓冲区，客体在同步下载时也更新这类读回副本。设备地址分配与再次绑定的内存继续要求显式同步。非一致内存不会隐式上传。应用仍应遵循 Vulkan 的 flush 和 invalidate 要求。
+
+真机测试用 `commands`、`descriptor`、`sync` 和 `order` 四组分开生成日志。Turnip 的 `sync` 含耗时较长的管线缓存并发用例，单组 600 秒可能超时。延长外层进程时限后重跑完整分组。保留中断日志，不将其拼接进最终 QPA。

@@ -1,5 +1,11 @@
 # Warp 安卓原生终端项目计划
 
+## beta 视频调度和 Vulkan 回归，2026-12-18
+
+- 在最大化、无软键盘的真机上核对 1080p60 H.264 播放。20 秒同片对照后连续播放 10 分钟，按 `getVideoPlaybackQuality()` 全量统计 36,000 帧，目标零丢帧。预缓冲和超出帧预算的导入另行记录。
+- 对照发布、归还、Fence、超时和失败计数，抽样宿主进程的 RSS 与 FD，确认退出和文件系统状态。
+- Android 系统 Vulkan 和 Turnip 对同一组 `commands`、`descriptor`、`sync`、`order` 用例交叉核对 QPA。单列 `NotSupported`，保留修复前的失败数。
+
 ## beta 第二轮性能验收，2026-12-18
 
 | Review | 验收条件 |

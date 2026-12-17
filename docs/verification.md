@@ -1,5 +1,49 @@
 # Mobile Terminal 验证记录
 
+## beta · Chromium GPU 帧队列、Fence 和 CTS，2026-12-18
+
+**1080p60 连续播放 600 秒，Chromium 统计丢帧 403/36,000（1.12%）。零丢帧目标未达成。** 真机为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，API 37，Adreno 840，4 KiB 页）。UML 使用 4 核、2 GiB 内存和 16 GiB 测试盘，普通用户 desktop。只安装隔离包 `dev.warpterminal.mobile.beta.preview`。升级保留测试盘，单独校验并更新了盘内的 Chromium、`uml-gpu` 和 ICD。原预览盘备份和正式包保留。
+
+| 本机增量构建 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `app-debug.apk` | 1,202,144,776 | `03e11e9a41a820e00baf59ede9fc7c54fa95e2c79147b179fe4bba28ca83ea70` |
+| `debian-docker.imgz` | 1,078,133,936 | `f5a2d657a1d078762f18a26f408be0d7495091a67f72d639e1ebcaac48676fa7` |
+
+Chromium ARM64 156.0.8078.149 的 `chrome` SHA-256 为 `04063ff11478bd1189452a12a25a4b138bff63592c2837e368fc571ca6ab2c29`。`libvulkan_uml.so` 为 `1f12fb2c67b57cce4109b65e87d7a6693d4896da3ab88d5abe95bb5553553aa2`。复用 WSL 下的 Android 原生依赖和离线镜像模板，增量链接 Chromium，重编视频库、VirGL 和客体 ICD。已核对签名、9 个 UML 可执行文件、离线盘摘要和传到平板的 APK 摘要。测试结束正常关闭 UML，ext4 状态为 1，恢复位为 0。
+
+### 视频与队列
+
+[复现步骤](uml-chromium.md#1080p60-连续播放)使用本地 HTTP 服务器和 ADB reverse。实测服务器支持字节范围请求。最大化、关闭软键盘，Wayland 直显 3200×2053，CSS 视口 1219×695，DPR 2.625。WebGL 1 和 2 在 ANGLE、VirGL、Adreno 840 上通过像素校验。视频为无音轨的 H.264 High 1080p60，页面视频元素高度为 51vh。`ffprobe` 核对文件为 600 秒和 36,000 帧。起播至结束用时 600,026 ms，`waiting` 一次，页面始终可见且未缩放。每分钟累计丢帧依次为 58、162、197、234、257、282、335、356、376、403。计入起播丢帧。未测扬声器同步、在线站点自适应播放或屏幕逐帧呈现。
+
+| 每 600 帧的 P95，共 60 个窗口 | 最小值 ms | 中位数 ms | 最大值 ms |
+| --- | ---: | ---: | ---: |
+| 令牌到 GPU 任务开始 | 9.251 | 11.399 | 15.049 |
+| SharedImage 导入提交 | 0.475 | 0.592 | 1.052 |
+| 两段合计 | 9.693 | 11.717 | 15.337 |
+
+160 次合计耗时超过 16,667 µs。统计截至客体提交，未覆盖后续合成与显示。模式 6 输出 36,000 幅 SharedImage，复用 35,292 次。宿主 Vulkan 处理 36,000 帧，输入导入命中 35,986 次，输出 28,408 次，最后记录 `gpu_wait=1 fence=1 status=0`。`published=retired=36000`，`failed=expired=pixel_bytes=0`，`release_fds=36000`。此设备的 `forwarded=0`，未覆盖有效的解码侧 acquire FD 转发。宿主完成释放不保证浏览器按时显示。
+
+约每 10 秒采样一次，播放中的 57 组样本里，应用 FD 为 406–435，渲染进程 FD 为 196–212。退出浏览器后应用 FD 降至 224。应用 RSS 从 270,116 增至 291,864 KiB，渲染进程从 61,244 增至 63,868 KiB。退出后应用 RSS 仍约 291,772 KiB。需要更长的多流测试确定增长来源。
+
+同一 20 秒 Blob 短片的基线 `4532398` 丢 25/1,200 帧，输出导入命中为 0。新版本默认三轮分别丢 53、86、11 帧，输出命中 884、829、946 次。首轮两个 600 帧窗口的排队 P95 为 12.719、11.960 ms，基线为 11.594、9.984 ms。单轮对照中，取消启动器调度和预缓冲设置丢 29 帧，单独关闭预缓冲丢 35 帧，两条光栅线程丢 34 帧，限制在 CPU 1–3 丢 175 帧。结果存在波动，无法证明排队或丢帧稳定改善。另一次实验性 MSE 页面在 19.988 秒停住，累计丢 460/1,200 帧，无模式 6 导入记录。该页面重复追加 fMP4 并修改时间戳偏移，停顿原因未定位，未计入连续 MP4 成绩。
+
+### Vulkan CTS 1.4.1.1
+
+ARM64 `deqp-vk` SHA-256 为 `bc37d4f5fedf9eba52547b4f4c36e4353ef71e187d21bafcb29f99f9a94ccd1e`。首轮系统驱动失败的是 `binding_model.stages` 下的 `storage_buffer`、`uniform_buffer`、`combined_image_sampler`。单独关闭命令批处理、单独禁用映射增量各通过 0/3。仅替换客体 ICD 的映射回读实现后通过 3/3，未改动 CTS 源码。主机 Lavapipe 直连与代理各通过 3/3。
+
+| 修复后分组 | 系统通过 | 系统不支持 | Turnip 通过 | Turnip 不支持 |
+| --- | ---: | ---: | ---: | ---: |
+| commands | 547 | 30 | 487 | 90 |
+| descriptor | 318 | 62 | 313 | 67 |
+| sync | 249 | 6 | 245 | 10 |
+| order | 170 | 0 | 102 | 68 |
+| 合计 | 1,284 | 98 | 1,147 | 235 |
+
+Turnip `sync` 在图形管线缓存用例触发外层 600 秒超时。用 1,800 秒上限重新运行整组，751.63 秒完成。最终用 `scripts/uml-vulkan/cts.py --check-qpa … --against …` 验证两边各 1,382 个用例名称一致、无失败或截断。结果来自选定子集，未运行完整 mustpass。
+
+主机并行构建期间 PTY 首次等待提示符超时，随后 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host` 完整复跑通过，包括映射过滤、同步文件错误路径和 Wayland WSI。Chromium SharedImage 和 Electron 退出脚本回归、Android Debug 单元测试、预览 APK 与 androidTest APK 构建通过。本轮未跑模拟器、Android 插桩全套或 Release 构建。
+
+
 ## beta · 第二轮性能 review，2026-12-18
 
 真机为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，API 37，Adreno 840，4 KiB 页）。仅安装 `dev.warpterminal.mobile.beta.preview`。保留原有预览盘，单独使用测试盘，正式应用未变更。构建复用本机 Linux 缓存及离线镜像模板，增量链接 Chromium ARM64 156.0.8078.149、ANGLE、Mesa、VirGL 和 TAWC。

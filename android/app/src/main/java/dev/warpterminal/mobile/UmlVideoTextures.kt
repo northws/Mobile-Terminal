@@ -1,9 +1,5 @@
 package dev.warpterminal.mobile
 
-import android.graphics.ImageFormat
-import android.hardware.HardwareBuffer
-import android.media.Image
-import android.media.ImageReader
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
@@ -17,8 +13,6 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.security.SecureRandom
-import java.time.Duration
-import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -31,16 +25,15 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
                                 private val abortDecoder: () -> Unit) : Closeable {
     private val random = SecureRandom()
     private val lock = Any()
-    private val pending = mutableMapOf<List<Byte>, Image>()
+    private val pending = mutableMapOf<List<Byte>, Long>()
     // A failure after sending an AHB does not prove that the GPU stopped
     // using it. Hold that Image acquired until its codec has disconnected.
-    private val unacknowledged = mutableListOf<Image>()
-    private val available = Semaphore(0)
+    private val unacknowledged = mutableListOf<Long>()
     private val slots = Semaphore(CAPACITY)
     private val endpoint = LocalSocket()
     private val server: LocalServerSocket
-    private val reader: ImageReader
-    val surface get() = reader.surface
+    private val reader: Long
+    val surface: android.view.Surface
     private var published = 0
     private val retired = AtomicInteger()
     private val failures = AtomicInteger()
@@ -49,18 +42,19 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
 
     private val connections = Semaphore(CAPACITY)
     private val forwarded = AtomicInteger()
-    private val waited = AtomicInteger()
+    private val releases = AtomicInteger()
 
     init {
         System.loadLibrary("umlvideo")
-        reader = ImageReader.newInstance(width, height, ImageFormat.PRIVATE, CAPACITY, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+        reader = createReader(width, height, CAPACITY)
+        check(reader != 0L)
         try {
-            reader.setOnImageAvailableListener({ available.release() }, listener)
             path.delete()
             endpoint.bind(LocalSocketAddress(path.path, LocalSocketAddress.Namespace.FILESYSTEM))
             server = LocalServerSocket(endpoint.fileDescriptor)
+            surface = checkNotNull(readerSurface(reader))
         } catch (e: Exception) {
-            reader.close()
+            deleteReader(reader)
             endpoint.close()
             throw e
         }
@@ -83,67 +77,27 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
         peer.soTimeout = 5000
         val input = DataInputStream(peer.inputStream)
         val token = ByteArray(16)
-        val header = java.nio.ByteBuffer.allocate(16)
         ParcelFileDescriptor.dup(peer.fileDescriptor).use { socket ->
             while (!closing) {
                 input.readFully(token)
                 val image = synchronized(lock) { pending.remove(token.toList()) } ?: return
-                var sent = false
-                try {
-                    val crop = image.cropRect
-                    header.clear()
-                    header.putInt(crop.left).putInt(crop.top).putInt(width).putInt(height)
-                    val release = image.fence.use { fence ->
-                        val acquire = if (fence.isValid) duplicateFence(fence) else null
-                        acquire.use {
-                            if (it == null && fence.isValid) {
-                                waited.incrementAndGet()
-                                check(fence.await(Duration.ofSeconds(2)))
-                            } else if (it != null) forwarded.incrementAndGet()
-                            checkNotNull(image.hardwareBuffer).use { buffer ->
-                                sent = true
-                                exchange(buffer, socket.fd, header.array(), it?.fd ?: -1)
-                            }
-                        }
-                    }
-                    if (release < -1) { finish(image, false); return }
-                    if (release == -1) finish(image, true)
-                    else retire.execute { finish(image, waitRelease(release)) }
-                } catch (_: Exception) {
-                    if (!sent) failures.incrementAndGet()
-                    finish(image, !sent)
+                val reply = exchange(image, socket.fd)
+                val release = reply.toInt()
+                if (release < -1) {
+                    synchronized(lock) { unacknowledged.add(image) }
+                    failures.incrementAndGet()
+                    slots.release()
+                    abortDecoder()
                     return
                 }
+                if (reply ushr 32 != 0L) forwarded.incrementAndGet()
+                if (release >= 0) releases.incrementAndGet()
+                // Return the native fence to BufferQueue, not a blocking worker.
+                retireFrame(image, release)
+                retired.incrementAndGet()
+                slots.release()
             }
         }
-    }
-
-    // SyncFence has no public fd getter on API 33. Only accept an exact
-    // one-fd parcel and a kernel-verified sync_file. Other formats use await.
-    private fun duplicateFence(fence: android.hardware.SyncFence): ParcelFileDescriptor? {
-        val parcel = android.os.Parcel.obtain()
-        return try {
-            fence.writeToParcel(parcel, 0)
-            parcel.setDataPosition(0)
-            if (!parcel.hasFileDescriptors()) return null
-            // Some platform versions prefix the fd with a presence flag.
-            if (parcel.dataSize() > 4 && parcel.hasFileDescriptors(4, parcel.dataSize() - 4) && !parcel.readBoolean()) return null
-            val copy = parcel.readFileDescriptor() ?: return null
-            if (parcel.dataAvail() == 0 && validFence(copy.fd)) copy else { copy.close(); null }
-        } catch (_: RuntimeException) { null } finally { parcel.recycle() }
-    }
-
-    private fun finish(image: Image, recyclable: Boolean) {
-        try {
-            if (recyclable) {
-                image.close()
-                retired.incrementAndGet()
-            } else {
-                failures.incrementAndGet()
-                synchronized(lock) { unacknowledged.add(image) }
-                abortDecoder()
-            }
-        } finally { slots.release() }
     }
 
     // Called after releaseOutputBuffer(true). Flush each token before waiting
@@ -151,24 +105,21 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
     fun publish(pts: Long, output: DataOutputStream) {
         check(failures.get() == 0 && slots.tryAcquire(4500, TimeUnit.MILLISECONDS))
         var transferred = false
-        var image: Image? = null
+        var image = 0L
         try {
-            check(available.tryAcquire(1500, TimeUnit.MILLISECONDS))
-            image = checkNotNull(reader.acquireNextImage())
-            val frame = image
-            val crop = frame.cropRect
-            check(crop.width() == width && crop.height() == height)
+            image = acquireFrame(reader, width, height)
+            check(image != 0L)
             val token = ByteArray(16).also(random::nextBytes)
             val key = token.toList()
             synchronized(lock) {
                 check(!closing && key !in pending)
-                pending[key] = frame
+                pending[key] = image
             }
             transferred = true
             listener.postDelayed({
                 synchronized(lock) { pending.remove(key) }?.let {
                     expired.incrementAndGet()
-                    it.close()
+                    retireFrame(it, -1)
                     slots.release()
                 }
             }, 4000)
@@ -178,7 +129,10 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
             output.write(token)
             output.flush()
         } catch (e: Exception) {
-            if (!transferred) { image?.close(); slots.release() }
+            if (!transferred) {
+                if (image != 0L) retireFrame(image, -1)
+                slots.release()
+            }
             throw e
         }
     }
@@ -189,8 +143,13 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
         fun abandonReader() {
             // The bridge releases MediaCodec before entering close(). Abandon
             // its queue while the unacknowledged Images are still acquired.
-            reader.close()
-            synchronized(lock) { unacknowledged.clear() }
+            // The codec has disconnected. No more buffers can be dequeued.
+            synchronized(lock) {
+                unacknowledged.forEach { retireFrame(it, -1) }
+                unacknowledged.clear()
+            }
+            surface.release()
+            deleteReader(reader)
         }
         val drained = slots.tryAcquire(CAPACITY, 5000, TimeUnit.MILLISECONDS)
         closing = true
@@ -198,21 +157,22 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
         runCatching { server.close() }
         runCatching { endpoint.close() }
         path.delete()
-        reader.setOnImageAvailableListener(null, null)
         if (drained) abandonReader() else thread(isDaemon = true, name = "uml-video-drain") {
             slots.acquireUninterruptibly(CAPACITY)
             abandonReader()
         }
-        android.util.Log.i("UmlMedia", "UMV1 texture published=$published retired=${retired.get()} failed=${failures.get()} expired=${expired.get()} pixel_bytes=0 forwarded=${forwarded.get()} waited=${waited.get()}")
+        android.util.Log.i("UmlMedia", "UMV1 texture published=$published retired=${retired.get()} failed=${failures.get()} expired=${expired.get()} pixel_bytes=0 forwarded=${forwarded.get()} release_fds=${releases.get()}")
     }
 
-    private external fun validFence(fd: Int): Boolean
-    private external fun exchange(buffer: HardwareBuffer, socket: Int, header: ByteArray, acquire: Int): Int
-    private external fun waitRelease(fd: Int): Boolean
+    private external fun createReader(width: Int, height: Int, capacity: Int): Long
+    private external fun readerSurface(reader: Long): android.view.Surface?
+    private external fun deleteReader(reader: Long)
+    private external fun acquireFrame(reader: Long, width: Int, height: Int): Long
+    private external fun exchange(frame: Long, socket: Int): Long
+    private external fun retireFrame(frame: Long, release: Int)
 
     companion object {
         private const val CAPACITY = 6
         private val listener = Handler(HandlerThread("uml-video-ready").apply { isDaemon = true; start() }.looper)
-        private val retire = Executors.newFixedThreadPool(3) { r -> Thread(r, "uml-video-release").apply { isDaemon = true } }
     }
 }

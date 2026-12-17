@@ -138,11 +138,27 @@ uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless UML_VIDEO_NO_READBA
 
 `v17r8` 的渲染器在收到有效帧令牌后，只为尚无视图引用的目标 RGBA8 纹理绑定 AHB。Vulkan 用 `VkSamplerYcbcrConversion` 采样 MediaCodec 的 Android 外部格式，按实际裁剪直接写入该纹理。Android GPU 执行一次色彩转换，UML 与 Android 之间只传压缩码流、令牌和控制信息。窗口合成使用另一块 scanout AHB。显示浏览器整窗不等于将解码器的 YUV 图层直接交给硬件叠加。
 
-检查 `UmlDisplay` 中的 `video VK pipeline`、`video vulkan frames` 和 `gpu_wait=1 fence=1 status=0`。EGL 导出前序命令的同步文件，Vulkan 提交后导出完成信号，一份交给 EGL 等待，另一份交给解码器异步释放。三个在途槽分别持有图像与退休栅栏。已有视图引用或 Vulkan 导入失败时改用共享 GLES 上下文，日志为 `video texture frames`。在上述纹理测试中设置 `UML_VIDEO_PREATTACH=1` 可强制已有视图，复测 GLES 和纹理内容。Android 独立测试见 [多平面 YUV](uml-yuv.md)。
+检查 `UmlDisplay` 中的 `video VK pipeline`、`video vulkan frames` 和 `gpu_wait=1 fence=1 status=0`。EGL 导出前序命令的同步文件，Vulkan 提交后导出完成信号，一份交给 EGL 等待，另一份交给解码器异步释放。各在途槽分别持有图像与退休栅栏。已有视图引用或 Vulkan 导入失败时改用共享 GLES 上下文，日志为 `video texture frames`。在上述纹理测试中设置 `UML_VIDEO_PREATTACH=1` 可强制已有视图，复测 GLES 和纹理内容。Android 独立测试见 [多平面 YUV](uml-yuv.md)。
 
 每个独立 VirGL 渲染进程在切换 EGL 上下文后检查最近一次视频写入的完成信号，并按上下文和帧去重。若信号尚未完成，向新上下文提交 EGL 服务端等待，无需等 CPU 轮询结束。`video cross-context waits` 统计成功提交给其他上下文的等待。只有驱动拒绝导入或等待时才阻塞检查 native `sync_file`。未收到有效完成确认时会终止当前解码流，避免 MediaCodec 复用尚在宿主采样的图像。Chromium 每帧创建新的 SharedImage。复用同一输出纹理的诊断客户端须先等待前一帧的读取完成。
 
 纹理测试可设 `UML_VIDEO_CROSS_CONTEXT=1 UML_VIDEO_FRESH_TARGET=1`，用另一个共享 EGL 上下文在片元着色器中采样每帧，再核对渲染目标的像素。`scripts/test-uml-video-sync` 用模拟 EGL 验证同一批命令内切换、多次等待去重、上下文销毁和句柄复用及错误处理。
+
+### 1080p60 连续播放
+
+独立测试页 `graphics/video-queue.html` 使用同一段无音轨 H.264 视频无损重复封装 30 次，连续播放一条 600 秒 MP4。仅在开始前校验 WebGL 1 和 2 的像素，播放期间不读视频像素。用隔离测试目录生成素材，避免通过 HTTP 暴露其他文件。
+
+```sh
+mkdir -p build/video-queue
+cp graphics/video-queue.html build/video-queue/
+ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=60 -t 20 -pix_fmt yuv420p \
+  -c:v libx264 -preset veryfast -crf 23 -g 120 -bf 0 -movflags +faststart build/video-queue/clip.mp4
+ffmpeg -stream_loop 29 -i build/video-queue/clip.mp4 -c copy -movflags +faststart build/video-queue/continuous.mp4
+adb reverse tcp:8875 tcp:8875
+python3 -m http.server 8875 --bind 127.0.0.1 --directory build/video-queue
+```
+
+在已开启 VirGL 的 UML 控制台运行 `UML_MEDIACODEC_STATS=1 uml-wayland uml-gpu --chromium-uml http://10.0.2.3:8875/video-queue.html`。保持前台、窗口尺寸不变并关闭软键盘。页面每 10 秒显示累计计数。结束时要求 `ended`、`frames=36000`、`time=600.000`、`hidden=false`、`resized=false`。`dropped` 包括起播阶段，`waits` 只统计开始播放后的等待。另核对模式 6 和宿主日志。若测试服务器实现同源 `POST /report`，可加 `?report` 收集进度。完成后停止 HTTP 服务并运行 `adb reverse --remove tcp:8875`。
 
 ### 网页 SharedImage 实验入口
 
@@ -158,9 +174,11 @@ done
 - 各组使用同一浏览器、窗口、测试片段和 Wayland 缩放。若软键盘自动弹出，先收起。`680` 是荣耀平板最大化时的最低 CSS 视口高度，其他设备按实际高度调整。脚本记录完整尺寸，播放中视口改变或页面进入后台会使本轮失败。视频通过客体回环地址上的 `<video>` 播放。设 `UML_BENCH_TEST_PATTERN=1` 后，各组都在暂停和计时区间外用 32×18 画布确认测试画面有颜色。
 - `uml-default-video` 清除从外部继承的 `UML_MEDIACODEC_AHB`，让启动器自行选择并要求模式 6 成功。`uml-video` 显式关闭此开关。若需单独验证显式启用，用 `uml-ahb-video`。脚本检查 GPU 合成、光栅化和 MediaCodec 平台解码器。模式 6 还要求最后一条流的 SharedImage 数覆盖播放区间，且日志没有回退或像素回传。从最后一次跳转结束到播放完毕，`getVideoPlaybackQuality()` 的差值给出浏览器报告的帧数和丢帧数。`requestVideoFrameCallback()` 另记录合成器提交和浏览器回调间隔。仍需对照宿主 `UmlMedia` 和直显日志。解码数、回调数、合成器提交数和面板呈现时间属于不同指标。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 回归视口、视频范围请求和模式 6 计数。
 - Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。探测或握手失败时可在送入首个访问单元前重开模式 4。早期重编归档的 MediaCodec 网页解码沿用模式 4。流中导入失败时报告解码错误，当前实例下一次初始化禁用模式 6，避免在帧间切换后丢失参考图像。
-- UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。解码线程每读到一枚令牌就向 GPU 序列提交一次导入，不等待 EOS 批次全部到达。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，GPU 调度器等待 Mojo 消费者提供的已验证 `SyncToken`，再把同一视频流的同尺寸 SharedImage 放回池中。池中最多保留 6 幅空闲图像。没有可靠释放信号的图像直接销毁。
-- 该路径让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，复用 SharedImage 时同时保留 GL 纹理、AHB 和 EGLImage。Vulkan 按 AHB ID 分别缓存输入和输出，720p 最多 12 槽，更大画面最多 8 槽。空闲两秒后由周期任务清理。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。
-- 运行 `UML_MEDIACODEC_STATS=1 uml-wayland uml-gpu --chromium-uml URL` 可记录投递到 GPU 线程的排队时间、SharedImage 导入耗时和复用次数。新 Mesa 在首帧协商有序单向提交，`UML_VIDEO_ASYNC=0` 可强制每帧等回包。异步模式下，导入耗时截至客体提交完成。需同时核对宿主 `video vulkan`、`published`、`retired`、`failed`、`expired` 及浏览器丢帧数。
+- UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。单帧回复把令牌导入和完成回调合成一次 GPU 任务。多帧和 EOS 逐个提交，避免耗尽解码器槽位。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，GPU 调度器等待 Mojo 消费者提供的已验证 `SyncToken`，再把同一视频流的同尺寸 SharedImage 放回池中。池中最多保留 6 幅空闲图像。没有可靠释放信号的图像直接销毁。
+- 该路径让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，复用 SharedImage 时同时保留 GL 纹理、AHB 和 EGLImage。Vulkan 按 AHB ID 分别缓存输入和输出，720p 最多 12 槽，1080p 最多 16 槽。空闲两秒后由周期任务清理。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。
+- 模式 6 使用 NDK `AImageReader_acquireNextImageAsync` 领取解码图像。Android 侧校验原生 `sync_file`，通过同 UID 的 Unix 套接字把有效的 acquire FD 与 AHB 一同交给渲染器。无生产者 Fence 时不合成信号。渲染器返回完成 FD 后由 `AImage_deleteAsync` 把依赖交给 BufferQueue。`forwarded` 记录真实转发的 acquire FD，`release_fds` 记录渲染器返回的 release FD，`retired` 记录归还动作。它们均不能证明屏幕已经显示该帧。
+- 原生 Wayland 的专用 Chromium 在启用 AHB 时优先调度 SharedImage 服务。高帧率点播预缓冲至少六帧，可能增加起播等待。`UML_VIDEO_PREROLL=0` 单独关闭额外预缓冲。`UML_VIDEO_SCHEDULING=0` 取消启动器对预缓冲及 SharedImage 优先级的设置。对照时先退出原有浏览器进程。
+- 运行 `UML_MEDIACODEC_STATS=1 uml-wayland uml-gpu --chromium-uml URL` 可记录投递到 GPU 线程的排队时间、SharedImage 导入耗时和复用次数。新 Mesa 在首帧协商有序单向提交，`UML_VIDEO_ASYNC=0` 可强制每帧等回包。每 600 帧记录排队、导入和两者合计的 P95（微秒）。`over_16667us` 统计合计时间超过 60 Hz 一帧预算的次数。异步模式下，导入耗时截至客体提交完成。需同时核对宿主 `video vulkan`、`published`、`retired`、`failed`、`expired` 及浏览器丢帧数。
 - 荣耀 MagicPad3 Pro 13.3 的 v0.3.0 隔离包测试使用 1219×695 CSS 视口、DPR 2.625 和同一段 720p、24 fps H.264。两次默认模式 6 在计时区间均为 0/92 丢帧，两轮最后一条流各输出 96 个 SharedImage，`pixel_bytes=0`。中间强制模式 4 为 47/92 丢帧。宿主日志确认 Vulkan YCbCr 转换和 SurfaceControl 整窗呈现。显式启用模式 6 的结果来自先前的独立对照。详见[本次真机记录](verification.md)，其中未测量面板逐帧呈现。
 
 ## 交叉编译 Chromium ARM64 和 ANGLE
