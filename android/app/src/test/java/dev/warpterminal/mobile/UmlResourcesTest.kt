@@ -6,6 +6,15 @@ import org.junit.Test
 class UmlResourcesTest {
     private val limits = UmlLimits(8, 11438)
 
+    @Test fun diskLimitsAndRestorationAreIndependentOfCpuAndMemory() {
+        assertEquals(16, limits.restore(null, null, "TWO").diskGiB)
+        assertEquals(39, limits.restore(4, 3073, null, 39).diskGiB)
+        assertEquals(16, limits.restore(4, 3073, null, 300).diskGiB)
+        assertFalse(limits.accepts(UmlResources(4, 3073, 15)))
+        assertFalse(limits.accepts(UmlResources(4, 3073, 257)))
+        assertTrue(limits.accepts(UmlResources(4, 3073, 256)))
+    }
+
     @Test fun migratesLegacySizesAndBoundsRestoredValues() {
         assertEquals(UmlResources(), limits.restore(null, null, null))
         assertEquals(1024, limits.restore(null, null, "ONE").memoryMiB)

@@ -1,8 +1,10 @@
 # UML 下的 Chromium GPU
 
+> v0.3.0 正式包保留图形驱动、浏览器和 Electron 运行时，Chromium 默认打开空白页。「VirGL 加速」只启动渲染服务。下文的 beta 示例窗口、测试页、探针及 `mobile-terminal-verify`、`uml-docker-hello`、`uml-webgpu` 等验收工具仅适用于相应调试镜像。正式版启动方法见 [README](../README.md)。
+
 最终 Beta17 调试 APK 的新盘同时保留 Debian Chromium 和重编的 Chromium ARM64 156.0.8078.149。原生 Wayland 下，程序坞「Chromium GPU」检测到 `/opt/chromium-uml/chrome` 后使用重编版，默认走 ANGLE GLES 和 VirGL。普通「Chromium」使用 Debian 版。覆盖安装 APK 保留旧磁盘和浏览器配置。旧盘可选择[单独安装重编版](#在已有测试盘上试用)。本文的 `uml-` 测试模式选择重编版，其他模式选择 Debian 版。
 
-先在「设置 → 硬件加速」选择原生 Wayland。需要 Vulkan 时，在关机状态同时启用「客体 Vulkan ICD」。启动「VirGL 加速」，关闭示例窗口，保留控制台。旧盘请先[更新客体工具和启动脚本](uml-runtime.md#旧盘启用原生-wayland)。这些实验入口使用进程内 GPU，保留渲染进程沙箱，限可信客体。
+先在「设置 → 图形与显示」选择原生 Wayland。需要 Vulkan 时，在关机状态同时启用「客体 Vulkan ICD」。启动「VirGL 加速」，保留控制台。旧盘请先[更新客体工具和启动脚本](uml-runtime.md#旧盘启用原生-wayland)。这些实验入口使用进程内 GPU，保留渲染进程沙箱，限可信客体。
 
 ## Bing 对照测试
 

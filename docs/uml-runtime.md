@@ -1,5 +1,13 @@
 # Android 上的 ARM64 User-Mode Linux
 
+> v0.3.0 正式包保留图形驱动、浏览器和 Electron 运行时，Chromium 默认打开空白页。「VirGL 加速」只启动渲染服务。下文的 beta 示例窗口、测试页、探针及 `mobile-terminal-verify`、`uml-docker-hello`、`uml-webgpu` 等验收工具仅适用于相应调试镜像。正式版启动方法见 [README](../README.md)。
+
+## 虚拟磁盘扩容
+
+在首次安装或正常关机后的「设置 → 资源与磁盘」填写整数 GiB，范围为已有容量至 256 GiB。初始模板为 16 GiB。稀疏文件随实际写入分配空间，不能代替设备上的可用空间。扩容前请备份，不能缩小。
+
+启动前 Android 校验文件长度和 ext4 超级块，在文件末尾写入一个字节并同步。若文件系统仍小于磁盘，Android 会写入 `grow-root` 请求。PID 1 在根分区读写挂载后执行 `resize2fs /dev/ubda`。失败时保留请求并记录 `grow-failed`，下次启动重新核对块数。可用 `df -h /` 核实容量，文件系统元数据会占用部分空间。旧盘缺少支持标记时先[更新启动脚本](#旧盘启用原生-wayland)，启动一次再关机。
+
 ## 内核如何运行
 
 [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64/tree/32e5e10b81d8882bdaf77b71e4106a941840c750/tools/um-arm64) 把 Linux 的 UML 架构移植到 AArch64。以 `ARCH=um SUBARCH=arm64 LLVM=1` 构建，得到 Android 应用 UID 可以执行的 Bionic ELF。Android 继续调度宿主进程，UML 用宿主文件和 `mmap` 提供客体内存，用 SKAS 和 `stub_exe` 管理客体用户地址空间。ARM64 用户程序直接执行指令，系统调用经 seccomp 或 ptrace 交给 UML 内核处理。`seccomp=auto` 在启动时探测可用路径。ARM64 用户 PC 补丁让客体对应用报告的 `SIGSYS.si_call_addr` 与信号帧一致，详见[上游补丁说明](../upstream/README.md)。客体有自己的调度、系统调用实现、PID 1、VFS、网络栈、命名空间和 cgroup。Android 无需 root、KVM 或加载内核模块。
@@ -10,7 +18,7 @@ Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16
 
 ## 多核和客体内存
 
-Beta9 的两个 UML 内核都使用 `CONFIG_SMP=y`、`CONFIG_NR_CPUS=64`。首次选择环境时填写 CPU 核心数和内存，默认值为 1 和 2048。首次安装后，正常关闭客体，在「设置 → Linux 环境」保存修改，下次启动生效。内核由 APK 提供，多核无需替换已有 Debian 磁盘。旧版 `ONE`、`TWO`、`FOUR` 内存设置按 1024、2048、4096 MiB 读取。新值保存时一起写入 `cpus` 和 `memoryMiB`。空值、小数、负数、越界和溢出会禁用保存。
+Beta9 的两个 UML 内核都使用 `CONFIG_SMP=y`、`CONFIG_NR_CPUS=64`。首次选择环境时填写 CPU 核心数和内存，默认值为 1 和 2048。首次安装后，正常关闭客体，在「设置 → 资源与磁盘」保存修改，下次启动生效。内核由 APK 提供，多核无需替换已有 Debian 磁盘。旧版 `ONE`、`TWO`、`FOUR` 内存设置按 1024、2048、4096 MiB 读取。新值保存时一起写入 `cpus` 和 `memoryMiB`。空值、小数、负数、越界和溢出会禁用保存。
 
 - `ncpus=N` 的范围为 1 到 Android `_SC_NPROCESSORS_CONF` 报告的逻辑 CPU 数，最高 64。UML 用宿主线程模拟每个虚拟 CPU。宿主的调度、温控和应用 CPU 配额仍然生效。上游使用 `seccomp=auto`，如果只能使用 ptrace，启动日志会提示回退到单核。可用 `getconf _NPROCESSORS_ONLN` 和 `cat /sys/devices/system/cpu/online` 核实实际结果。内核及多个进程可并行运行。同一地址空间的用户线程仍共享上游的单线程 stub，程序的加速比取决于工作负载。
 - `mem=NM` 以整数 MiB 传入。设置范围从 256 MiB 到 Android `ActivityManager.MemoryInfo.totalMem` 向下取整的 MiB 数。低内存仅适合轻量控制台任务，图形应用和 Docker 建议从 2048 MiB 起。靠近上限可能导致 Android 回收应用。`grep '^MemTotal:' /proc/meminfo` 显示扣除内核保留区后的客体容量。
@@ -31,7 +39,7 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 ## 持久化、会话与文件
 
-- APK 含 Debian 12 ARM64、Docker、containerd、Chromium、Mousepad、xeyes、中文字体和独立 Electron 示例。安装器边读 gzip 边验 SHA-256，跳过全零块，确认解压长度为 16 GiB 后同步并原子重命名。被取消、校验失败和重试只处理 `.next`。已有正常磁盘优先使用，长度异常时拒绝覆盖。新 APK 内的软件模板只影响新安装，现有磁盘由用户在 Debian 内升级。
+- APK 含 Debian 12 ARM64、Docker、containerd、Chromium、Mousepad、中文字体和 Electron 运行时。安装器边读 gzip 边验 SHA-256，跳过全零块，确认解压长度为 16 GiB 后同步并原子重命名。被取消、校验失败和重试只处理 `.next`。已有正常磁盘优先使用，长度异常时拒绝覆盖。新 APK 内的软件模板只影响新安装，现有磁盘由用户在 Debian 内升级。
 - 一块可写磁盘对应一个 UML 进程和一个可重连的原始控制台。`con0=fd:0,fd:1` 连接宿主 PTY。控制台输入由 Kotlin 和 `uml-console.c` 使用 4 字节大端长度封包，1 到 8192 表示原始字节，0 后接两个 16 位大端整数表示列数和行数。输出直达 Termux VT。tawcroot 继续独占每标签的 Bash、PTY 和 Warp 命令块协议。
 - `hostfs=` 指向 `files/uml/shared`。`exchange` 只挂载到 `/host`，新盘的 `~/Downloads` 链接到 `/host/Downloads`，不会覆盖已有目录。内核只将 `exchange` 挂载的属主映射到客体 UID/GID 1000，保留 Android 私有目录权限和 `control` 原有属主。Android 使用系统选择器和既有的目录描述符校验。客体根磁盘、运行缓存和 tawcroot 主目录都不在这个挂载目录中。
 - `control` 单独挂载到 `/mnt/mobile-terminal-control`。Android 创建固定名称的空请求文件，PID 1 的后台循环按白名单启动服务或应用。主目录和交换目录的文件不会被当成指令，同名重复请求可合并。没有开放控制端口。关机请求先向 dockerd、containerd 和剩余客体进程发送 TERM，再执行 `sync`。根盘只读重挂载成功才会关机。若仍有文件被占用，客体每秒重试一次，最多重试 30 次，然后恢复控制台和控制目录。释放占用后可再次请求关机。关闭控制台仅隐藏，服务持续显示前台通知，Android 13 以上需允许通知。
@@ -108,7 +116,7 @@ Beta10 在客体提供 `uml-docker-hello`，按需启动 Docker 并直接从 Doc
 
 ### 原生 Wayland
 
-从 Beta6 起新装磁盘默认使用此模式。已有磁盘保留原选择，未声明支持 Wayland 的旧盘默认使用 X11。正常关机后在「设置 → 硬件加速」切换，重新启动 UML 后生效。TAWC 的 Smithay 合成器运行在 Android 进程内，负责输入、应用标签、窗口关闭和 Android Surface 绑定。原生模式下，应用关闭 TAWC 的 X11 激活监听及 Xwayland，umnetx 不接收 X11 路径。单独启动控制台或 Docker 不会启动 Waypipe。
+从 Beta6 起新装磁盘默认使用此模式。已有磁盘保留原选择，未声明支持 Wayland 的旧盘默认使用 X11。正常关机后在「设置 → 图形与显示」切换，重新启动 UML 后生效。TAWC 的 Smithay 合成器运行在 Android 进程内，负责输入、应用标签、窗口关闭和 Android Surface 绑定。原生模式下，应用关闭 TAWC 的 X11 激活监听及 Xwayland，umnetx 不接收 X11 路径。单独启动控制台或 Docker 不会启动 Waypipe。
 
 1. Android 在开机前清理过期标志并按显示设置创建 `native-wayland`。客体 PID 1 检查两个可执行文件，发布 `wayland-v6`，清除 `DISPLAY`。点击 Mousepad、Chromium 或 Electron 后，Android 检查能力标志，启动 `libwaypipe.so client`。它在私有目录监听 `cache/um/way.sock`，连接 `share/wayland-0`。Waypipe 是协议代理，实际窗口由 TAWC 合成。
 2. UML 以 `desktop` 用户启动独立的 D-Bus 会话和 `uml-wayland`。每次启动通过 `socat` 在 `/run/desktop` 下建立私有套接字，经客体 `10.0.2.2:4051` 转发到宿主。Android 不对外监听 TCP 4051。Waypipe server 为该应用分配 `WAYLAND_DISPLAY`，每个应用可建立多个连接。GTK 使用 `GDK_BACKEND=wayland`，普通 Chromium 与 Electron 入口使用 `--ozone-platform=wayland --disable-gpu`，保留沙箱。这些普通入口采用独立 GPU 进程，避免 Chromium 与 Electron 并用时 Electron 遇到的关闭卡顿。
@@ -191,7 +199,7 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
 
 ## VirGL 客体图形加速（实验性）
 
-原生模式的 EGL 命令见[原生 Wayland 的 VirGL 呈现](#原生-wayland-的-virgl-呈现)。在 X11 兼容模式的程序坞点击「VirGL 加速」，Android 为本次 UML 会话启动 Xwayland 和独立的 `libvirgl.so`。新装磁盘会运行检测，通过后以 `desktop` 身份打开 `glxgears`。在「设置 → 硬件加速」可以查看宿主驱动。关机后需要再次点击。只有明确使用 `uml-gpu` 的进程和它的子进程选择 VirGL，普通启动的图形应用保持原配置。
+原生模式的 EGL 命令见[原生 Wayland 的 VirGL 呈现](#原生-wayland-的-virgl-呈现)。在 X11 兼容模式的程序坞点击「VirGL 加速」，Android 为本次 UML 会话启动 Xwayland 和独立的 `libvirgl.so`。新装磁盘会运行检测，通过后以 `desktop` 身份打开 `glxgears`。在「设置 → 图形与显示」可以查看宿主驱动。关机后需要再次点击。只有明确使用 `uml-gpu` 的进程和它的子进程选择 VirGL，普通启动的图形应用保持原配置。
 
 ```sh
 uml-gpu --check
@@ -329,7 +337,7 @@ uml-wayland env UML_VK_BGRA=1 uml-gpu --turnip14 uml-vk-window 90 2964 2061
 - `uml-webgpu` 以 `desktop` 身份运行独立 Node 22.22.0 与 Dawn `webgpu` 0.6.2。`vulkan` 和 `turnip` 参数用于复测兼容入口。脚本拒绝软件适配器，读取并校验 1,024 个 WGSL 结果和 64×64 三角形的非边缘像素。仅此测试显式读回结果。重编版浏览器的 `navigator.gpu` 已用 Dawn Vulkan 和 Skia 纹理拷贝验证，详见[浏览器 WebGPU](uml-chromium.md#浏览器-webgpu)。
 - `scripts/build-uml-vk14` 交叉编译加载器，提取已锁定摘要的 ARM64 依赖和许可证，无需在平板上运行 npm。编译需要 CMake、Ninja 和 AArch64 GCC/G++。离线升级包额外包含约 135 MiB 未压缩的 Node 与 Dawn。
 
-先正常关闭 UML，在「设置 → 硬件加速」启用「客体 Vulkan ICD」，再从程序坞启动「VirGL 加速」。只在可信环境使用。此选项允许客体内能接触 GPU 通道的进程向宿主驱动发出命令并提交着色器。协议检查包长、对象类型和映射边界，不能替代 Vulkan 有效用法检查或隔离恶意程序。关闭开关后，渲染器仍提供原有 GL 和固定计算探针。
+先正常关闭 UML，在「设置 → 图形与显示」启用「客体 Vulkan ICD」，再从程序坞启动「VirGL 加速」。只在可信环境使用。此选项允许客体内能接触 GPU 通道的进程向宿主驱动发出命令并提交着色器。协议检查包长、对象类型和映射边界，不能替代 Vulkan 有效用法检查或隔离恶意程序。关闭开关后，渲染器仍提供原有 GL 和固定计算探针。
 
 ```sh
 uml-gpu --vulkan vulkaninfo --summary

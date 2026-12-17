@@ -51,6 +51,7 @@ class UmlSessionTest {
         val config = UmlResources(
             args.getString("umlCpus")?.toInt() ?: 1,
             args.getString("umlMemoryMiB")?.toInt() ?: 2048,
+            args.getString("umlDiskGiB")?.toInt() ?: 16,
         )
         val isolated = object : ContextWrapper(context) {
             override fun getSharedPreferences(name: String, mode: Int) =
@@ -71,7 +72,7 @@ class UmlSessionTest {
             File(downloads, "host").writeText("exchange")
             // Force multiple 4 KiB host batches and multiple guest readdir calls.
             val entries = File(downloads, "entries").apply { mkdir() }
-            repeat(512) { File(entries, "文件 $it-" + "x".repeat(96)).createNewFile() }
+            repeat(512) { File(entries, "鏂囦欢 $it-" + "x".repeat(96)).createNewFile() }
             record("boot")
             runtime.beginSession()
             runtime.setResourcesWhileStopped(UmlResources(1, 1024))
@@ -115,7 +116,7 @@ class UmlSessionTest {
                                 } else "sudo -n ${proxy}mobile-terminal-verify"
                                 // Repeated directory opens on SMP used to panic in Bionic closedir.
                                 val directoryCheck = "python3 -I -c 'import os; " +
-                                    "expected={f\"文件 {i}-\"+\"x\"*96 for i in range(512)}; " +
+                                    "expected={f\"鏂囦欢 {i}-\"+\"x\"*96 for i in range(512)}; " +
                                     "names=os.listdir(\"/host/Downloads/entries\"); " +
                                     "assert len(names)==512 and set(names)==expected; " +
                                     "assert all(\"Downloads\" in os.listdir(\"/host\") for _ in range(25000))'"
@@ -123,6 +124,10 @@ class UmlSessionTest {
                                     "\"\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)\"; " +
                                     "test \$(id -u) = 1000 && test \$(sudo -n id -u) = 0 && " +
                                     "test ! -r /mnt/mobile-terminal-control && test \$HOME = /home/desktop && " +
+                                    // Read the mounted ext4 superblock, not just the backing device size.
+                                    "sudo -n python3 -I -c 'import struct; f=open(\"/dev/ubda\",\"rb\"); " +
+                                    "f.seek(1024); s=f.read(1024); word=lambda i:struct.unpack_from(\"<I\",s,i)[0]; " +
+                                    "assert word(4)*(1024<<word(24))==${config.diskGiB * GIB}' && " +
                                     "$directoryCheck && cp ~/Downloads/host /host/guest && $check " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
                                 sink.writeInt(command.size)

@@ -186,23 +186,20 @@ internal class GraphicsSessions(
                 add(LinuxApp(entry.getString("id"), name, desktopFile, electron,
                     linux.electronDesktop.launchIdentity(desktopFile, electron)))
             }
-            if (File(root, "usr/bin/xeyes").canExecute() && none { it.id.equals("xeyes", ignoreCase = true) }) {
-                add(LinuxApp("xeyes", "xeyes", null))
-            }
         }
     }
 
-    fun installExamples() {
+    fun installDesktopApps() {
         if (installStatus != null) return
         installError = null
-        installStatus = "正在准备图形示例"
+        installStatus = "正在准备图形应用"
         scope.launch {
             try {
                 linux.installGraphics { status -> scope.launch { installStatus = status } }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                installError = error.localizedMessage ?: "图形示例安装失败"
+                installError = error.localizedMessage ?: "图形应用安装失败"
             } finally {
                 installStatus = null
                 installRevision++

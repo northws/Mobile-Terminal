@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Stage a new set of assets. Never modify an installed disk or a debug template.
+source "$(dirname "$0")/common"
+[[ $EUID == 0 && $# == 1 && ! -e $1 ]] || { echo 'Usage as root: stage-uml-release NEW_DIRECTORY' >&2; exit 2; }
+export LC_ALL=C
+src=$artifacts/android-assets
+mkdir -p "$1"
+out=$(realpath "$1")
+work=$(mktemp -d "$artifacts/production.XXXXXXXX")
+mountdir=$work/root
+cleanup() {
+    if mountpoint -q "$mountdir"; then umount "$mountdir" || return 1; fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+mkdir -p "$mountdir" "$work/gpu" "$work/wayland" "$out/generated/uml"
+assets=$out/generated/uml
+cp -a "$src/graphics" "$out/"
+find "$src/generated" -maxdepth 1 -type f -exec cp -p {} "$out/generated/" \;
+cp "$root/upstream/revisions.env" "$out/generated/upstream.txt"
+find "$src/generated/uml" -maxdepth 1 -type f ! -name '*.tar' ! -name '*.imgz' ! -name 'rootfs.sha256' -exec cp -p {} "$assets/" \;
+(cd "$src/generated/uml" && sha256sum -c rootfs.sha256)
+tar xf "$src/generated/uml/virgl-guest.tar" -C "$work/gpu"
+tar xf "$src/generated/uml/wayland-guest.tar" -C "$work/wayland"
+install -m 755 "$root/scripts/uml-guest-init.sh" "$work/wayland/umarm-init"
+install -m 755 "$root/scripts/uml-gpu" "$work/gpu/uml-gpu"
+# Keep all launchers, runtime libraries, media controls, licenses and drivers.
+# GPU conformance fixtures and sample windows belong to debug images only.
+probes=(uml-egl-window uml-vk-window uml-gpu-probe uml-vk-check uml-vk-dispatch uml-gpu-bench uml-webgpu)
+pages=(webgl.html webgpu.html webgpu-verify.js uml-gpu-electron.js)
+for name in "${probes[@]}" "${pages[@]}" uml-webgpu.cjs dawn.node glxgears es2gears_x11; do
+    rm -f -- "$work/gpu/$name"
+done
+rm -f -- "$work/wayland/uml-docker-hello"
+cat >"$work/gpu/install.sh" <<'INSTALL'
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+dpkg -i ./*.deb
+install -d /usr/local/lib/uml-gpu /usr/local/lib/uml-webgpu /usr/local/lib/uml-vk14
+install -m755 node /usr/local/lib/uml-webgpu/
+install -m644 uml-chromium-video.cjs video.html Node-LICENSE /usr/local/lib/uml-webgpu/
+install -m644 libvulkan.so.1 Loader-LICENSE /usr/local/lib/uml-vk14/
+install -m644 libwayland-client.so.0 Wayland-COPYING libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst \
+    uml.json uml14.json libvulkan_uml.so uml-electron-drain.cjs /usr/local/lib/uml-gpu/
+install -m755 uml-media uml-gpu /usr/local/bin/
+INSTALL
+for tool in wayland gpu; do
+    name=wayland; if [[ $tool == gpu ]]; then name=virgl; fi
+    tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$assets/$name-guest.tar" -C "$work/$tool" .
+done
+image=$work/system.ext4
+gzip -dc "$src/generated/uml/debian-docker.imgz" | dd of="$image" bs=4M iflag=fullblock conv=sparse status=none
+[[ $(stat -c %s "$image") == 17179869184 ]]
+mount -o loop,nosuid,nodev "$image" "$mountdir"
+mountpoint -q "$mountdir"
+[[ -x $mountdir/usr/sbin/resize2fs && -x $mountdir/opt/chromium-uml/chrome ]]
+install -m755 "$work/wayland/umarm-init" "$mountdir/umarm-init"
+install -m755 "$work/gpu/uml-gpu" "$mountdir/usr/local/bin/uml-gpu"
+for name in "${probes[@]}" mobile-terminal-verify uml-docker-hello; do rm -f -- "$mountdir/usr/local/bin/$name"; done
+for name in "${pages[@]}" bin/glxgears bin/es2gears_x11; do rm -f -- "$mountdir/usr/local/lib/uml-gpu/$name"; done
+rm -f -- "$mountdir/opt/electron/demo.js" "$mountdir/usr/local/lib/uml-webgpu/"{uml-webgpu.cjs,dawn.node,webgpu-verify.js}
+# Discard freed extents from this build copy, including deleted examples.
+fstrim "$mountdir" || true
+umount "$mountdir"
+e2fsck -fn "$image"
+gzip -1nc "$image" >"$assets/debian-docker.imgz"
+(cd "$assets" && sha256sum debian-docker.imgz | tee rootfs.sha256 && sha256sum *-guest.tar)

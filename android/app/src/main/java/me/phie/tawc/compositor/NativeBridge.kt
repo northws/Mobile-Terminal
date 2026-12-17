@@ -73,7 +73,7 @@ internal object NativeBridge {
         dispatch { metadataChanged(id, title.ifBlank { desktopName.ifBlank { appId } },
             desktopId.ifBlank { appId }.ifBlank { null }, pid, icon.ifBlank { null }) }
     }
-    @JvmStatic fun onShowKeyboard(id: String) { view(id) { showKeyboard() } }
+    @JvmStatic fun onShowKeyboard(id: String) { view(id) { onGuestKeyboardRequest() } }
     @JvmStatic fun onHideKeyboard(id: String) { view(id) { hideKeyboard() } }
     @JvmStatic fun onContentTypeChanged(id: String, type: Int, options: Int) {
         view(id) { setInputType(type, options) }

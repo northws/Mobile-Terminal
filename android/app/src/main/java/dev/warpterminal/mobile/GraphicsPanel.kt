@@ -26,6 +26,7 @@ internal class GuiActions(val dock: () -> Unit, val shortcut: () -> Unit, val mo
 @Composable
 internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: TerminalService, actions: GuiActions,
     activate: (Int) -> Unit) {
+    val automaticIme = LocalAppearance.current.automaticIme
     var view by remember { mutableStateOf<GraphicsView?>(null) }
     Box(modifier.fillMaxWidth()) {
         val error = tab.error
@@ -38,7 +39,7 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
             }
             else -> AndroidView(
                 factory = { context -> GraphicsView(context, tab.windowId, actions.detached).also { view = it } },
-                modifier = Modifier.fillMaxSize(), onRelease = { view = null },
+                modifier = Modifier.fillMaxSize(), update = { it.automaticIme = automaticIme }, onRelease = { view = null },
             )
         }
         FloatingControls(tab) { dismiss ->
@@ -85,12 +86,12 @@ private fun FloatingControls(tab: GraphicsTab, items: @Composable (dismiss: () -
         val inset = minOf(margin, width / 2, height / 2)
         val y = inset + (height - inset * 2) * tab.controlsHeight
         if (tab.controlsHidden) {
-            val hitWidth = 24.dp
+            val hitWidth = 48.dp
             val x = if (tab.controlsAtStart) 0 else (constraints.maxWidth - with(density) { hitWidth.roundToPx() }).coerceAtLeast(0)
             Box(Modifier.absoluteOffset { IntOffset(x, y.roundToInt()) }.size(hitWidth, 48.dp)
                 .clickable(role = Role.Button) { tab.controlsHidden = false }
                 .semantics { contentDescription = "显示悬浮按钮" }, contentAlignment = Alignment.Center) {
-                GlassPanel(Modifier.size(8.dp, 40.dp), CircleShape, overlay = true) {
+                Surface(Modifier.size(8.dp, 40.dp), CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                     Box(contentAlignment = Alignment.Center) {
                         Surface(Modifier.size(2.dp, 21.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primary) {}
                     }
@@ -104,7 +105,7 @@ private fun FloatingControls(tab: GraphicsTab, items: @Composable (dismiss: () -
                 IntOffset(point.x.roundToInt(), point.y.roundToInt())
             }) {
                 ToolbarMenuButton(button = { open ->
-                    GlassPanel(Modifier.size(48.dp).pointerInput(width, height, position) {
+                    SmallFloatingActionButton(onClick = open, modifier = Modifier.size(48.dp).pointerInput(width, height, position) {
                         detectDragGestures(onDragCancel = { drag = null }, onDragEnd = {
                             drag?.let { point ->
                                 tab.controlsAtStart = point.x < width / 2
@@ -116,8 +117,8 @@ private fun FloatingControls(tab: GraphicsTab, items: @Composable (dismiss: () -
                             val next = (drag ?: position) + delta
                             drag = Offset(next.x.coerceIn(0f, width), next.y.coerceIn(0f, height))
                         }
-                    }, CircleShape, overlay = true) {
-                        IconButton(onClick = open) { Glyph(Symbol.More, "窗口操作") }
+                    }) {
+                        Glyph(Symbol.More, "窗口操作")
                     }
                 }, items = items)
             }

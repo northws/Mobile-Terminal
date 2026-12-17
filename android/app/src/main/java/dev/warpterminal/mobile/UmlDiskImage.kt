@@ -4,11 +4,54 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 internal object UmlDiskImage {
+    fun capacity(bytes: Long): Int? = (bytes / GIB).toInt().takeIf {
+        it in diskRange && bytes == it * GIB
+    }
+
+    // Never write ext4 metadata from Android. The mounted guest grows its own
+    // filesystem. Read the block count again on next boot to recover after interruption.
+    fun prepareCapacity(disk: File, requested: Int): Boolean {
+        require(requested in diskRange)
+        return FileChannel.open(disk.toPath(), StandardOpenOption.READ, StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS).use { file ->
+            val size = file.size()
+            val existing = capacity(size) ?: throw IOException("虚拟磁盘大小异常")
+            if (requested < existing) throw IOException("不支持缩小已安装的磁盘")
+            if (existing == diskRange.first && requested == existing) return@use false
+            val sb = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN)
+            file.position(1024)
+            while (sb.hasRemaining()) if (file.read(sb) < 0) throw IOException("无法读取 ext4 超级块")
+            val shift = sb.getInt(24)
+            if ((sb.getShort(56).toInt() and 65535) != 0xef53 || shift !in 0..6) {
+                throw IOException("无法识别 ext4 磁盘")
+            }
+            val block = 1024L shl shift
+            val blocks = sb.getInt(4).toLong() and 0xffffffffL
+            if (blocks !in (diskRange.first * GIB / block)..(size / block) || sb.getInt(336) != 0) {
+                throw IOException("ext4 容量异常，已保留原文件")
+            }
+            val target = requested * GIB
+            if (size < target) {
+                // A single byte beyond EOF extends the sparse file. Opening without
+                // CREATE and never truncating also protects an existing image on retry.
+                file.position(target - 1)
+                if (file.write(ByteBuffer.wrap(byteArrayOf(0))) != 1) throw IOException("虚拟磁盘扩容失败")
+                file.force(true)
+            }
+            blocks * block < target
+        }
+    }
+
     fun inflate(source: InputStream, destination: File, expectedSha256: String, expectedBytes: Long,
         checkCancelled: () -> Unit = {}) {
         val digest = MessageDigest.getInstance("SHA-256")

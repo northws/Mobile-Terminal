@@ -20,18 +20,16 @@ import kotlinx.coroutines.withContext
 import android.os.Build
 
 internal enum class UmlAction(val request: String) {
-    DOCKER("start-docker"), MOUSEPAD("mousepad"), XEYES("xeyes"), CHROMIUM("chromium"),
-    ELECTRON("electron"), GLES("gles"), VIRGL("virgl"),
-    CHROMIUMGPU("chromium-gpu"), ELECTRONGPU("electron-gpu"), DESKTOP("app"), SHUTDOWN("shutdown"),
+    DOCKER("start-docker"), MOUSEPAD("mousepad"), CHROMIUM("chromium"),
+    VIRGL("virgl"),
+    CHROMIUMGPU("chromium-gpu"), DESKTOP("app"), SHUTDOWN("shutdown"),
 }
 
 internal fun umlSupported() = Build.VERSION.SDK_INT >= 30 && "arm64-v8a" in Build.SUPPORTED_ABIS &&
     Os.sysconf(OsConstants._SC_PAGESIZE) in setOf(4096L, 16384L)
 
 internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
-    private companion object {
-        const val DISK_BYTES = 16L * 1024 * 1024 * 1024
-    }
+    private val templateBytes = diskRange.first * GIB
 
     private val base = File(context.filesDir, "uml")
     private val runtimeDir = File(context.cacheDir, "um")
@@ -107,27 +105,33 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         UmlLimits(if (cores > 0) cores else Runtime.getRuntime().availableProcessors(),
             (memory.totalMem / (1024 * 1024)).toInt())
     }
+    val minimumDiskGiB get() = UmlDiskImage.capacity(disk.length()) ?: diskRange.first
+    val supportsGrowth get() = !disk.exists() || File(base, "grow-supported").isFile ||
+        File(control, "grow-supported").isFile
+    val growthFailed get() = File(control, "grow-failed").isFile
     var resources by mutableStateOf(limits.restore(
         preferences.getInt("cpus", 1),
         preferences.getInt("memoryMiB", 0).takeIf { it > 0 },
         preferences.getString("memory", null),
+        maxOf(preferences.getInt("diskGiB", 16).takeIf { it in diskRange } ?: 16, minimumDiskGiB),
     ))
         private set
 
     fun setResourcesWhileStopped(value: UmlResources) {
-        if (running() || !limits.accepts(value)) return
+        if (running() || !limits.accepts(value) || value.diskGiB < minimumDiskGiB ||
+            (value.diskGiB != minimumDiskGiB && !supportsGrowth)) return
         resources = value
         preferences.edit().putInt("cpus", value.cpus).putInt("memoryMiB", value.memoryMiB)
-            .remove("memory").apply()
+            .putInt("diskGiB", value.diskGiB).remove("memory").apply()
     }
 
-    override fun installed(): Boolean = disk.isFile && disk.length() == DISK_BYTES
+    override fun installed(): Boolean = disk.isFile && UmlDiskImage.capacity(disk.length()) != null
 
     override fun prepareRunner() {
         if (!umlSupported()) throw IOException("UML 需要 ARM64 Android 11 或更高版本和 4 或 16 KiB 系统页")
         if (!kernel.canExecute() ||
             !stub.canExecute() || !network.canExecute() || !console.canExecute()
-        ) throw IOException("UML 内核、stub 或 umnetx 缺失，请重新构建 Beta APK")
+        ) throw IOException("UML 内核、stub 或 umnetx 缺失，请重新构建 APK")
         directory(base)
         directory(home)
         directory(control)
@@ -149,13 +153,14 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             try {
                 progress("正在准备独立的 UML Debian 环境", null)
                 context.assets.open("generated/uml/debian-docker.imgz").use { source ->
-                    UmlDiskImage.inflate(source, image, expected, DISK_BYTES) { coroutine.ensureActive() }
+                    UmlDiskImage.inflate(source, image, expected, templateBytes) { coroutine.ensureActive() }
                 }
-                if (image.length() != DISK_BYTES) {
-                    throw IOException("UML Debian 磁盘大小不符，Beta APK 必须携带 16 GiB ext4 镜像")
+                if (image.length() != templateBytes) {
+                    throw IOException("UML Debian 磁盘大小不符，APK 必须携带 16 GiB ext4 镜像")
                 }
                 coroutine.ensureActive()
                 File(base, "wayland-supported").createNewFile()
+                File(base, "grow-supported").createNewFile()
                 Os.rename(image.path, disk.path)
             } finally {
                 image.delete()
@@ -170,7 +175,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
             UmlAction.entries.map { "req-${it.request}" } +
             listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13", "wayland-gpu-v16", "wayland-gpu-v17", "wayland-gpu-v17r2", "wayland-gpu-v17r3", "wayland-gpu-v17r4", "wayland-gpu-v17r5", "wayland-gpu-v17r6", "wayland-gpu-v17r7", "wayland-gpu-v17r8",
-                "draw-rgb", "gles-pass", "gles-fail", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
+                "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
@@ -183,6 +188,12 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         prepareRunner()
         if (!installed()) throw IOException("请先安装 UML Debian 环境")
         if (guest?.isAlive == true) throw IOException("UML 客体已在运行。请切回现有会话或正常关闭客体。")
+        val grow = File(control, "grow-root")
+        val requested = resources.diskGiB
+        if (requested > minimumDiskGiB && !supportsGrowth) throw IOException("请先更新 UML 启动脚本")
+        if (UmlDiskImage.prepareCapacity(disk, requested)) {
+            grow.createNewFile()
+        } else if (grow.exists() && !grow.delete()) throw IOException("无法清除磁盘扩容请求")
         cleanupSockets()
         val netSocket = File(runtimeDir, "net.sock")
         val umlSocket = File(runtimeDir, "uml.sock")
@@ -402,12 +413,6 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         }
     }
 
-    fun takeDrawRequest() = active && File(control, "draw-rgb").delete()
-
-    fun reportDrawResult(passed: Boolean) {
-        if (active) File(control, if (passed) "gles-pass" else "gles-fail").createNewFile()
-    }
-
     fun running(): Boolean = active
 
     @Synchronized fun guestExited(process: Process?) {
@@ -429,7 +434,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     private fun expectedRootfsDigest(): String = context.assets.open("generated/uml/rootfs.sha256")
         .bufferedReader().use { it.readLine()?.trim()?.split(Regex("\\s+"))?.firstOrNull() }
         ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
-        ?: throw IOException("Beta APK 缺少 UML 磁盘校验值")
+        ?: throw IOException("APK 缺少 UML 磁盘校验值")
 
     private fun cleanupSockets() {
         mediaBridge?.close()

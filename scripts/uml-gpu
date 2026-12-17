@@ -2,7 +2,12 @@
 # Restrict virpipe to the requested program. The normal desktop stays on software GL.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --check | --vulkan-check | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-video-ahb W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron [APP] | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-video-ahb W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron APP | PROGRAM [ARG ...]' >&2
+    exit 2
+fi
+if [[ ( $1 == --check && ! -x /usr/local/bin/uml-gpu-probe ) ||
+      ( $1 == --vulkan-check && ! -x /usr/local/bin/uml-vk-check ) ]]; then
+    echo 'GPU diagnostics require a debug image.' >&2
     exit 2
 fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
@@ -113,7 +118,7 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
         if [[ $browser == --chromium-webgpu ]]; then
             flags+=(--use-webgpu-adapter=opengles --force-webgpu-compat)
             profile+=-webgpu
-            (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgpu.html
+            (( $# )) || set -- about:blank
         elif [[ $browser == --chromium-video || $browser == --chromium-video-ahb ]]; then
             (( $# == 4 )) || { echo "Usage: uml-gpu $browser W H FPS /absolute/path.h264" >&2; exit 2; }
             flags+=(--no-first-run --disable-background-mode)
@@ -124,7 +129,7 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
             fi
             set -- /usr/local/lib/uml-webgpu/node /usr/local/lib/uml-webgpu/uml-chromium-video.cjs "$@" "${flags[@]}"
         fi
-        (( $# )) || set -- file:///usr/local/lib/uml-gpu/webgl.html
+        (( $# )) || set -- about:blank
         if [[ $browser == --chromium-vulkan ]]; then
             # A running GLES browser would otherwise absorb the new URL.
             export LD_LIBRARY_PATH=/usr/local/lib/uml-gpu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
@@ -148,7 +153,7 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
         if [[ $platform == wayland && ${UML_ELECTRON_DRAIN:-0} == 1 && $# -gt 0 ]]; then
             export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=/usr/local/lib/uml-gpu/uml-electron-drain.cjs"
         fi
-        (( $# )) || set -- /usr/local/lib/uml-gpu/uml-gpu-electron.js
+        (( $# )) || { echo 'Usage: uml-gpu --electron APP [ARGS...]' >&2; exit 2; }
         set -- /opt/electron/electron "${flags[@]}" "$@"
     fi
 fi

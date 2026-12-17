@@ -182,12 +182,12 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
             prepareRoot(rootfs)
             progress("正在更新 Debian 软件包索引")
             runStep(guest(rootfs, "/usr/bin/apt-get", "update"), "更新 Debian 软件包索引")
-            progress("正在安装 Mousepad、xeyes 和中文字体")
+            progress("正在安装 Mousepad 和中文字体")
             runStep(
                 guest(rootfs, "/usr/bin/apt-get", "-y", "--no-install-recommends", "install",
-                    "libglib2.0-bin", "mousepad", "x11-apps", "fonts-noto-cjk", "libwayland-egl1",
+                    "libglib2.0-bin", "mousepad", "fonts-noto-cjk", "libwayland-egl1",
                     "libwayland-server0", "libx11-xcb1"),
-                "安装图形示例软件",
+                "安装图形应用",
             )
         }
     }
@@ -222,11 +222,11 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
             }
             app.desktopFile != null -> {
                 if (!File(rootfs, "usr/bin/gio").canExecute()) {
-                    throw IOException("需要 Debian 软件包 libglib2.0-bin，可通过「安装示例应用」补齐。")
+                    throw IOException("需要 Debian 软件包 libglib2.0-bin，可通过「安装图形应用与中文字体」补齐。")
                 }
                 arrayOf("/usr/bin/gio", "launch", app.desktopFile)
             }
-            else -> arrayOf("/usr/bin/xeyes")
+            else -> throw IOException("没有可用的应用启动入口")
         }
         return guest(rootfs, "/bin/bash", "-c", "cd -- \"\$1\" && shift && exec \"\$@\"", "warp-launch",
             app.electron?.directory ?: DEBIAN_HOME,

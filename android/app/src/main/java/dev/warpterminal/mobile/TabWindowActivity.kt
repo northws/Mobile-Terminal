@@ -177,7 +177,7 @@ class TabWindowActivity : SessionActivity() {
                         } else if (key != current.key) WindowLinks.open(this@TabWindowActivity, key)
                     }
                     if (!gui && !showToolbar) Box(
-                        Modifier.align(Alignment.TopCenter).size(48.dp, 24.dp)
+                        Modifier.align(Alignment.TopCenter).size(48.dp, 48.dp)
                             .clickable(role = Role.Button) { showToolbar = true }
                             .semantics { contentDescription = "显示工具栏" },
                         contentAlignment = Alignment.TopCenter,

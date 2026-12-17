@@ -102,14 +102,15 @@ abstract class SessionActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         bindService(Intent(this, TerminalService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent {
             val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
             fun readAppearance() = Appearance.restore(prefs.getString("palette", null), prefs.getString("size", null),
-                prefs.getInt("transparency", 35))
+                prefs.getBoolean("compactDock", false), prefs.getBoolean("shortcutKeys", true),
+                prefs.getBoolean("automaticIme", false))
             var appearance by remember { mutableStateOf(readAppearance()) }
             DisposableEffect(prefs) {
                 val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -120,13 +121,12 @@ abstract class SessionActivity : ComponentActivity() {
             }
             val bars = remember { WindowCompat.getInsetsController(window, window.decorView) }
             LaunchedEffect(appearance.palette) {
-                bars.isAppearanceLightStatusBars = appearance.palette == Palette.Paper
-                bars.isAppearanceLightNavigationBars = appearance.palette == Palette.Paper
+                bars.isAppearanceLightStatusBars = appearance.palette == Palette.Sky
+                bars.isAppearanceLightNavigationBars = appearance.palette == Palette.Sky
             }
             MaterialTheme(colorScheme = appearance.palette.colors) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                    GlassBackground(appearance.palette)
-                    CompositionLocalProvider(LocalTransparency provides appearance.transparency,
+                    CompositionLocalProvider(LocalAppearance provides appearance,
                         LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                         val service = terminal
                         if (service?.backendChoice == LinuxBackendChoice.UML &&
@@ -149,7 +149,8 @@ abstract class SessionActivity : ComponentActivity() {
                             SessionContent(service, bars, appearance, changeAppearance = { next ->
                                 appearance = next
                                 prefs.edit().putString("palette", next.palette.name).putString("size", next.size.name)
-                                    .putInt("transparency", next.transparency).apply()
+                                    .putBoolean("compactDock", next.compactDock).putBoolean("shortcutKeys", next.shortcutKeys)
+                                    .putBoolean("automaticIme", next.automaticIme).remove("transparency").apply()
                             })
                         }
                     }
@@ -176,6 +177,7 @@ class MainActivity : SessionActivity() {
     ) = TerminalHome(service, bars, appearance, changeAppearance, ::startTerminal)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerCompat, appearance: Appearance,
     changeAppearance: (Appearance) -> Unit, start: (Intent) -> Unit) {
@@ -195,7 +197,6 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
             notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    if (service.glesRequested) UmlGlesDialog(service::finishGles)
     LaunchedEffect(service.umlNotice) {
         service.umlNotice?.let { notices.showSnackbar(it); service.clearUmlNotice() }
     }
@@ -279,25 +280,28 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     }
     val showHeader = !fullscreen && !settings && !gui
     TabViewport(appearance.size, fullscreen, exit = { owner = null }) {
-        // Keep the activity-result launchers and active transfers alive across page changes.
-        Row(Modifier.fillMaxWidth().then(if (showHeader) Modifier.padding(horizontal = 12.dp, vertical = 4.dp) else Modifier),
-            verticalAlignment = Alignment.CenterVertically) {
-            if (showHeader) Text(stringResource(R.string.app_name), Modifier.weight(1f), maxLines = 1,
-                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (ready) key(service.backendChoice) { FileActions(service.runtime, notices, visible = showHeader) }
-            if (showHeader) {
-                if (!dock && selected != null) ToolbarMenuButton(button = { open ->
-                    IconButton(onClick = open) { Glyph(Symbol.More, "更多") }
-                }) { dismiss ->
-                    DropdownMenuItem(text = { Text("当前标签全屏") }, onClick = { dismiss(); owner = selected })
-                    DropdownMenuItem(text = { Text("在独立窗口打开") },
-                        enabled = service.tabs.none { it.id == selected && it.exited },
-                        onClick = { dismiss(); detach(selected) })
-                    if (tawcBackend) DropdownMenuItem(text = { Text("创建桌面快捷方式") }, onClick = { dismiss(); shortcutTab = selected })
+        // Keep the same composition slot when the app bar disappears so that
+        // file transfers and activity results survive switching to another tab.
+        TopAppBar(
+            modifier = if (showHeader) Modifier else Modifier.height(0.dp),
+            windowInsets = WindowInsets(0),
+            title = { if (showHeader) Text(stringResource(R.string.app_name), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            actions = {
+                if (ready) key(service.backendChoice) { FileActions(service.runtime, notices, visible = showHeader) }
+                if (showHeader) {
+                    if (!dock && selected != null) ToolbarMenuButton(button = { open ->
+                        IconButton(onClick = open) { Glyph(Symbol.More, "更多") }
+                    }) { dismiss ->
+                        DropdownMenuItem(text = { Text("当前标签全屏") }, onClick = { dismiss(); owner = selected })
+                        DropdownMenuItem(text = { Text("在独立窗口打开") },
+                            enabled = service.tabs.none { it.id == selected && it.exited },
+                            onClick = { dismiss(); detach(selected) })
+                        if (tawcBackend) DropdownMenuItem(text = { Text("创建桌面快捷方式") }, onClick = { dismiss(); shortcutTab = selected })
+                    }
+                    IconButton(onClick = { service.settingsOpen = true }) { Glyph(Symbol.Settings, "设置") }
                 }
-                IconButton(onClick = { service.settingsOpen = true }) { Glyph(Symbol.Settings, "设置") }
-            }
-        }
+            },
+        )
         if (settings) {
             SettingsPage(service, if (ready) apps else emptyList(), scanError, { refresh++ }, appearance, changeAppearance,
                 installGraphics = { start(Intent(TerminalService.INSTALL_GRAPHICS)) },
@@ -312,7 +316,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
             } else InstallCard(
                 if (service.backendChoice == LinuxBackendChoice.UML) "离线安装 UML Debian" else "在手机上安装 Debian",
                 if (service.backendChoice == LinuxBackendChoice.UML) {
-                    "从 Beta APK 初始化独立的 UML 磁盘，无需下载 Debian。"
+                    "从安装包创建独立磁盘，无需联网。"
                 } else "首次安装需要联网和 600 MB 可用空间。",
                 if (service.backendChoice == LinuxBackendChoice.UML) "安装 UML" else "安装 Debian",
             ) { start(Intent(TerminalService.INSTALL)) }
@@ -337,17 +341,12 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                                 Builtin.Vim -> openApp(TerminalApp.Vim)
                                 Builtin.Command -> showCommand = true
                                 Builtin.Docker -> start(Intent(TerminalService.START_DOCKER))
-                                Builtin.Mousepad, Builtin.Xeyes, Builtin.Chromium, Builtin.Electron,
-                                Builtin.ChromiumGpu, Builtin.ElectronGpu, Builtin.Virgl, Builtin.Gles ->
+                                Builtin.Mousepad, Builtin.Chromium, Builtin.ChromiumGpu, Builtin.Virgl ->
                                     start(Intent(TerminalService.UML_APP).putExtra(TerminalService.APP_ID, item.name.uppercase()))
                             }
                         }, builtins = if (tawcBackend) listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command)
-                            else if (service.uml.nativeWayland) listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad,
-                                Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles,
-                                Builtin.ChromiumGpu, Builtin.ElectronGpu)
-                            else listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad, Builtin.Xeyes,
-                                Builtin.Chromium, Builtin.Electron, Builtin.Virgl, Builtin.Gles,
-                                Builtin.ChromiumGpu, Builtin.ElectronGpu),
+                            else listOf(Builtin.Bash, Builtin.Docker, Builtin.Mousepad, Builtin.Chromium,
+                                Builtin.ChromiumGpu, Builtin.Virgl),
                         open = open@{ app ->
                             keyboard?.hide()
                             if (!tawcBackend) {
@@ -395,8 +394,8 @@ private fun SessionBar(service: TerminalService, selected: Int?, activate: (Int)
         val index = labels.indexOfFirst { it.first == selected }
         if (index >= 0) state.scrollToItem(index)
     }
-    GlassPanel(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.foundation.lazy.LazyRow(Modifier.weight(1f), state = state,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(labels, key = { it.first }) { (id, label) ->
@@ -456,7 +455,6 @@ internal fun TabViewport(size: TerminalSize, fullscreen: Boolean, exit: () -> Un
 private fun TerminalCommandPicker(close: () -> Unit, open: (TerminalApp) -> Unit) {
     var command by rememberSaveable { mutableStateOf("") }
     AlertDialog(
-        containerColor = glassColor(overlay = true),
         onDismissRequest = close,
         title = { Text("打开终端应用") },
         text = {
@@ -476,7 +474,7 @@ private fun TerminalCommandPicker(close: () -> Unit, open: (TerminalApp) -> Unit
 @Composable
 private fun AppTabToolbar(title: String, keyboardReady: Boolean, keyboard: () -> Unit, close: () -> Unit,
     windowMenu: (@Composable () -> Unit)?, closeLabel: String = "关闭标签") {
-    Row(Modifier.fillMaxWidth().background(glassColor()).padding(horizontal = 12.dp),
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         TextButton(onClick = keyboard, enabled = keyboardReady) { Text("键盘") }
@@ -506,7 +504,6 @@ private fun TerminalAppPanel(
     }
     if (confirmClose) {
         AlertDialog(
-            containerColor = glassColor(overlay = true),
             onDismissRequest = { confirmClose = false },
             title = { Text(if (tab.rawConsole) "正常关闭 UML 客体？" else "关闭终端应用？") },
             text = {
@@ -525,15 +522,17 @@ private fun TerminalAppPanel(
 private fun TerminalSurface(tab: TerminalTab, modifier: Modifier, onView: (TerminalGrid?) -> Unit = {}) {
     val clipboard = LocalClipboardManager.current
     val fontPx = gridFontPixels()
+    val light = LocalAppearance.current.palette == Palette.Sky
     Column(modifier.fillMaxWidth()) {
         val revision = tab.revision
         AndroidView(
             factory = { context -> TerminalGrid(context, tab, fontPx).also(onView) },
-            update = { it.setFontPixels(fontPx); if (revision >= 0) it.invalidate() },
+            update = { it.lightSurface = light; it.setFontPixels(fontPx); if (revision >= 0) it.invalidate() },
             modifier = Modifier.fillMaxWidth().weight(1f),
             onRelease = { onView(null) },
         )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        if (LocalAppearance.current.shortcutKeys) Row(Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow).horizontalScroll(rememberScrollState())) {
             TextButton(onClick = { tab.control() }) { Text("Ctrl") }
             TextButton(onClick = { tab.input(byteArrayOf(3)) }) { Text("Ctrl+C") }
             Shortcut("Esc", KeyEvent.KEYCODE_ESCAPE, tab)
@@ -549,22 +548,43 @@ private fun TerminalSurface(tab: TerminalTab, modifier: Modifier, onView: (Termi
 
 @Composable
 private fun EnvironmentPicker(uml: UmlEnvironment, choose: (LinuxBackendChoice, UmlResources) -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("选择首次使用的 Linux 环境", style = MaterialTheme.typography.titleLarge)
-        Text("tawcroot 与 UML 使用独立的 Debian 和主目录。之后可在 Linux 设置里切换。",
-            style = MaterialTheme.typography.bodyMedium)
-        Text("UML 使用 16 GiB 稀疏磁盘，内存默认 2 GiB。", style = MaterialTheme.typography.bodyMedium)
-        if (!umlSupported()) Text("UML 需要 ARM64 Android 11 以上，系统页大小为 4 或 16 KiB。")
-        UmlResourceFields(uml) { value ->
-            LinuxBackendChoice.entries.forEach { backend ->
-                FilledTonalButton(onClick = { choose(backend, value ?: uml.resources) },
-                    enabled = backend != LinuxBackendChoice.UML || (umlSupported() && value != null),
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(backend.label)
+    var selected by rememberSaveable { mutableStateOf<LinuxBackendChoice?>(null) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("选择 Linux 环境", style = MaterialTheme.typography.headlineMedium)
+            Text("两个环境独立保存，可在设置中切换。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            for (backend in LinuxBackendChoice.entries) {
+                val umlChoice = backend == LinuxBackendChoice.UML
+                val enabled = !umlChoice || umlSupported()
+                val chosen = selected == backend
+                OutlinedCard(onClick = { selected = backend }, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.outlinedCardColors(containerColor = if (chosen)
+                        MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface),
+                    border = androidx.compose.foundation.BorderStroke(if (chosen) 2.dp else 1.dp,
+                        if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(chosen, onClick = null, enabled = enabled)
+                        Column(Modifier.padding(start = 16.dp)) {
+                            Text(backend.label, style = MaterialTheme.typography.titleMedium)
+                            Text(when {
+                                !enabled -> "需要 ARM64 Android 11 及以上和 4 或 16 KiB 系统页"
+                                umlChoice -> "离线安装 · 独立内核 · 支持 Docker"
+                                else -> "联网安装 · 轻量终端 · 多标签"
+                            }, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+            if (selected == LinuxBackendChoice.UML) {
+                UmlResourceFields(uml) { value ->
+                    Button(enabled = value != null && umlSupported(), modifier = Modifier.fillMaxWidth(),
+                        onClick = { value?.let { choose(LinuxBackendChoice.UML, it) } }) { Text("安装 UML Debian") }
+                }
+            } else {
+                Button(enabled = selected != null, modifier = Modifier.fillMaxWidth(),
+                    onClick = { choose(LinuxBackendChoice.TAWCROOT, uml.resources) }) {
+                    Text(if (selected == null) "选择后继续" else "安装 tawcroot Debian")
                 }
             }
         }
@@ -573,10 +593,13 @@ private fun EnvironmentPicker(uml: UmlEnvironment, choose: (LinuxBackendChoice, 
 
 @Composable
 private fun InstallCard(title: String, body: String, action: String = "安装 Debian", onClick: () -> Unit) {
-    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+      Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+          verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(title, style = MaterialTheme.typography.headlineSmall)
         Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick = onClick) { Text(action) }
+      }
     }
 }
 
@@ -612,7 +635,7 @@ private fun SessionPanel(
         }
     }
     Column(modifier) {
-        if (showToolbar) BoxWithConstraints(Modifier.fillMaxWidth().background(glassColor())
+        if (showToolbar) BoxWithConstraints(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(start = 12.dp, end = 4.dp)) {
             val compact = maxWidth < if (windowMenu == null) 400.dp else 500.dp
             val modeTitle = if (appActive) "打开终端应用" else if (raw) "命令块" else "终端"
@@ -685,8 +708,6 @@ private fun SessionPanel(
                     key(running) {
                         OutlinedTextField(
                             shape = MaterialTheme.shapes.large,
-                            colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = glassColor(),
-                                unfocusedContainerColor = glassColor(), unfocusedBorderColor = glassEdge()),
                             value = if (running) tab.replyDraft else tab.draft,
                             onValueChange = {
                                 if (it.length <= 16_384) {
@@ -758,7 +779,8 @@ private fun Shortcut(label: String, key: Int, tab: TerminalTab) {
 private fun BlockCard(block: CommandBlock) {
     val clipboard = LocalClipboardManager.current
     val output = block.lines
-    GlassPanel(shape = RoundedCornerShape(18.dp)) {
+    Card(shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SelectionContainer(Modifier.weight(1f)) {
@@ -867,7 +889,6 @@ private fun HomePicker(exchange: FileExchange, root: String, close: () -> Unit, 
         }
     }
     AlertDialog(
-        containerColor = glassColor(overlay = true),
         onDismissRequest = close,
         title = { Text("$root/${path.joinToString("/")}", fontFamily = FontFamily.Monospace) },
         text = {

@@ -6,7 +6,8 @@ import sys
 import tarfile
 from zipfile import ZipFile, ZIP_STORED
 
-apk, libs = map(Path, sys.argv[1:])
+apk, libs = map(Path, sys.argv[1:3])
+release = sys.argv[3:] == ['--release']
 
 
 def sha256(stream):
@@ -36,7 +37,9 @@ with ZipFile(apk) as package:
     package.getinfo(assets + 'waypipe-COPYING')
     with package.open(assets + 'wayland-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size and item.mode & 0o111}
-        if names != {'uml-waypipe', 'uml-wayland', 'uml-docker-hello', 'umarm-init'}:
+        expected_wayland = {'uml-waypipe', 'uml-wayland', 'umarm-init'}
+        if not release: expected_wayland.add('uml-docker-hello')
+        if names != expected_wayland:
             raise SystemExit('Incomplete UML Wayland upgrade archive')
     with package.open(assets + 'virgl-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size}
@@ -45,6 +48,13 @@ with ZipFile(apk) as package:
                     'node', 'dawn.node', 'Node-LICENSE', 'Dawn-LICENSE', 'uml-media', 'uml-egl-window', 'uml-vk-window', 'libwayland-client.so.0', 'Wayland-COPYING',
                     'libGL.so.1', 'libEGL.so.1', 'libGLESv2.so.2', 'swrast_dri.so', 'uml-gpu-probe',
                     'uml-vk-check', 'uml-vk-dispatch', 'libvulkan_uml.so', 'uml.json', 'uml-gpu', 'uml-gpu-bench', 'uml-gpu-electron.js', 'uml-electron-drain.cjs', 'webgl.html', 'install.sh'}
+        if release:
+            fixtures = {'uml-webgpu', 'uml-webgpu.cjs', 'webgpu.html', 'webgpu-verify.js', 'dawn.node',
+                        'uml-egl-window', 'uml-vk-window', 'uml-gpu-probe', 'uml-vk-check', 'uml-vk-dispatch',
+                        'uml-gpu-bench', 'uml-gpu-electron.js', 'webgl.html', 'glxgears', 'es2gears_x11'}
+            required -= fixtures
+            if fixtures & names:
+                raise SystemExit(f'Test fixtures in release: {sorted(fixtures & names)}')
         if required - names:
             raise SystemExit(f'Missing GPU tools: {sorted(required - names)}')
     print(f'Verified 9 UML executables and {image.file_size} disk bytes ({expected})')

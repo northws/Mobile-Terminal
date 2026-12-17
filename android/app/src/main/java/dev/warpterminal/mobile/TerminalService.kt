@@ -82,8 +82,6 @@ class TerminalService : Service() {
         private set
     internal var umlNotice by mutableStateOf<String?>(null)
         private set
-    internal var glesRequested by mutableStateOf(false)
-        private set
     internal val tabs = mutableStateListOf<TerminalTab>()
     internal val terminalAppTabs = mutableStateListOf<TerminalAppTab>()
     internal val graphics by lazy {
@@ -121,6 +119,11 @@ class TerminalService : Service() {
         backendChoice = LinuxBackendChoice.entries.firstOrNull {
             it.name == preferences.getString("backend", null)
         }
+        // Releases before 0.3 stored tawcroot without a backend preference.
+        if (backendChoice == null && linux.installed()) {
+            backendChoice = LinuxBackendChoice.TAWCROOT
+            preferences.edit().putString("backend", LinuxBackendChoice.TAWCROOT.name).apply()
+        }
         if (backendChoice != null && runtime.installed()) {
             installation = Installation.Ready
             needsSudo = backendChoice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
@@ -151,7 +154,7 @@ class TerminalService : Service() {
                 val command = intent.getStringExtra(APP_COMMAND)?.takeIf { it.isNotBlank() }
                 if (name != null && command != null) addTab(TerminalApp(name, command))
             }
-            INSTALL_GRAPHICS -> if (backendChoice == LinuxBackendChoice.TAWCROOT && installation == Installation.Ready) graphics.installExamples()
+            INSTALL_GRAPHICS -> if (backendChoice == LinuxBackendChoice.TAWCROOT && installation == Installation.Ready) graphics.installDesktopApps()
             ADD_GRAPHICS, ADD_COMPATIBLE_CHROMIUM -> if (installation == Installation.Ready) {
                 val id = intent.getStringExtra(APP_ID)
                 val name = intent.getStringExtra(APP_NAME)
@@ -288,12 +291,8 @@ class TerminalService : Service() {
 
     private fun requestUml(action: UmlAction, desktopKey: String? = null) {
         if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready) return
-        val window = action != UmlAction.DOCKER && action != UmlAction.GLES
+        val window = action != UmlAction.DOCKER
         val native = uml.nativeWayland && window
-        if (native && action == UmlAction.XEYES) {
-            umlNotice = "该程序需要关机后切换到 X11 兼容模式。"
-            return
-        }
         val id = addTab() ?: return
         scope.launch {
             try {
@@ -302,7 +301,7 @@ class TerminalService : Service() {
                     graphics.activate()
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
-                val gpuBrowser = action == UmlAction.CHROMIUMGPU || action == UmlAction.ELECTRONGPU
+                val gpuBrowser = action == UmlAction.CHROMIUMGPU
                 if (native || action == UmlAction.VIRGL || gpuBrowser) {
                     for (attempt in 1..200) {
                         if (uml.booted()) break
@@ -332,25 +331,15 @@ class TerminalService : Service() {
                         // Existing guests can keep using their original WSI and VirGL protocol.
                         uml.offerWaylandGpu()
                         umlNotice = "已提供离线升级包。更新 GPU 工具和启动脚本后可使用 Vulkan 大内存映射和跨线程同步。"
-                    } else {
-                        umlNotice = if (gpuBrowser) "正在通过 VirGL 启动 WebGL 示例。"
-                            else "正在检测 VirGL。通过后可在终端使用 uml-gpu 程序名。"
+                    }
+                    if (action == UmlAction.VIRGL) {
+                        umlNotice = "VirGL 已启动"
+                        return@launch
                     }
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
                 uml.request(action, desktopKey)
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
-                if (action == UmlAction.GLES) {
-                    for (attempt in 1..240) {
-                        if (tabs.none { it.id == id && !it.exited }) return@launch
-                        if (uml.takeDrawRequest()) {
-                            glesRequested = true
-                            return@launch
-                        }
-                        delay(250)
-                    }
-                    umlNotice = "UML 客体未在 60 秒内请求绘制。"
-                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -359,12 +348,6 @@ class TerminalService : Service() {
                 umlNotice = "无法加载图形组件"
             }
         }
-    }
-
-    internal fun finishGles(passed: Boolean) {
-        if (!glesRequested) return
-        glesRequested = false
-        runCatching { uml.reportDrawResult(passed) }.onFailure { umlNotice = "无法向 UML 返回检测结果" }
     }
 
     internal fun clearUmlNotice() { umlNotice = null }
@@ -579,7 +562,6 @@ class TerminalService : Service() {
     private fun sessionEnded() {
         backendSwitchError = null
         retiring.removeAll { it.exited }
-        if (!uml.running()) glesRequested = false
         if (tabs.removeAll { it.rawConsole && it.exited && it.error == null }) restoreSelection()
         finishSwitchIfIdle()
         recordActive()

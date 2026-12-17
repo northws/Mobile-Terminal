@@ -13,6 +13,16 @@ import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.compositor.TawcInputConnection
 
 internal class GraphicsView(context: Context, val windowId: String, private val detached: Boolean) : SurfaceView(context), SurfaceHolder.Callback {
+    var automaticIme = false
+    private var lastPress = -1L
+
+    // A guest can focus an editor before its first frame. Preserve explicit tap
+    // requests even when the user opts out of unsolicited keyboard popups.
+    fun onGuestKeyboardRequest() {
+        if (automaticIme || lastPress >= 0 && android.os.SystemClock.uptimeMillis() - lastPress in 0..1000) {
+            showKeyboard()
+        }
+    }
     private var ready = false
     private var surfaceWidth = 0
     private var surfaceHeight = 0
@@ -175,6 +185,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!ready || !NativeBridge.isAttached(this)) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) lastPress = event.eventTime
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return pointer(event)
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) requestFocus()

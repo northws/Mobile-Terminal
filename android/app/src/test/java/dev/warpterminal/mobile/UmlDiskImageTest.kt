@@ -80,6 +80,48 @@ class UmlDiskImageTest {
         }
     }
 
+    @Test fun stagedExpansionSurvivesInterruptionAndNeverShrinks() {
+        val disk = File.createTempFile("uml-grow", ".ext4")
+        fun superblock(size: Int) = java.nio.ByteBuffer.allocate(1024)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(56, 0xef53.toShort())
+            .putInt(24, 2).putInt(4, size * 262144).array()
+        try {
+            java.io.RandomAccessFile(disk, "rw").use { file ->
+                file.setLength(16 * GIB)
+                file.seek(1024)
+                file.write(superblock(16))
+                file.seek(16 * GIB - 1)
+                file.write(42)
+            }
+            assertTrue(UmlDiskImage.prepareCapacity(disk, 19))
+            assertTrue(disk.length() == 19 * GIB)
+            assertTrue(UmlDiskImage.prepareCapacity(disk, 19))
+            assertTrue(runCatching { UmlDiskImage.prepareCapacity(disk, 16) }.isFailure)
+            assertTrue(disk.length() == 19 * GIB)
+            java.io.RandomAccessFile(disk, "rw").use { file ->
+                file.seek(16 * GIB - 1)
+                assertTrue(file.read() == 42)
+                file.seek(1024)
+                file.write(superblock(19))
+            }
+            assertFalse(UmlDiskImage.prepareCapacity(disk, 19))
+        } finally { disk.delete() }
+    }
+
+    @Test fun invalidTargetsOrHeadersDoNotChangeAnImage() {
+        assertTrue(UmlDiskImage.capacity(16 * GIB - 1) == null)
+        assertTrue(UmlDiskImage.capacity(17 * GIB + 1) == null)
+        assertTrue(UmlDiskImage.capacity(256 * GIB) == 256)
+        val disk = File.createTempFile("uml-invalid", ".ext4")
+        try {
+            java.io.RandomAccessFile(disk, "rw").use { it.setLength(16 * GIB) }
+            for (size in listOf(1, 32, 257)) {
+                assertTrue(runCatching { UmlDiskImage.prepareCapacity(disk, size) }.isFailure)
+                assertTrue(disk.length() == 16 * GIB)
+            }
+        } finally { disk.delete() }
+    }
+
     private fun gzip(bytes: ByteArray): ByteArray = ByteArrayOutputStream().also { output ->
         GZIPOutputStream(output).use { it.write(bytes) }
     }.toByteArray()

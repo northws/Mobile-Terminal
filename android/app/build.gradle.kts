@@ -25,12 +25,12 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "dev.warpterminal.mobile.beta"
-        manifestPlaceholders["appLabel"] = "@string/app_name_beta"
+        applicationId = "dev.warpterminal.mobile"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         minSdk = 29
         targetSdk = 36
-        versionCode = 34
-        versionName = "0.3.0-beta17"
+        versionCode = 35
+        versionName = "0.3.0"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
@@ -39,23 +39,25 @@ android {
     }
 
     buildTypes.named("debug") {
+        applicationIdSuffix = ".beta"
+        manifestPlaceholders["appLabel"] = "@string/app_name_beta"
         if (vkGpuTest) {
-            applicationIdSuffix = ".vkqa"
+            applicationIdSuffix = ".beta.vkqa"
             manifestPlaceholders["appLabel"] = "@string/app_name_vk_gpu_test"
         } else if (waylandGpuTest) {
-            applicationIdSuffix = ".wgpu"
+            applicationIdSuffix = ".beta.wgpu"
             manifestPlaceholders["appLabel"] = "@string/app_name_wayland_gpu_test"
         } else if (waylandTest) {
-            applicationIdSuffix = ".wayqa"
+            applicationIdSuffix = ".beta.wayqa"
             manifestPlaceholders["appLabel"] = "@string/app_name_wayland_test"
         } else if (gpu5Test) {
-            applicationIdSuffix = ".gpu5"
+            applicationIdSuffix = ".beta.gpu5"
             manifestPlaceholders["appLabel"] = "@string/app_name_gpu5_test"
         } else if (gpuTest) {
-            applicationIdSuffix = ".gpuqa"
+            applicationIdSuffix = ".beta.gpuqa"
             manifestPlaceholders["appLabel"] = "@string/app_name_gpu_test"
         } else if (isolatedTest) {
-            applicationIdSuffix = ".preview"
+            applicationIdSuffix = ".beta.preview"
             manifestPlaceholders["appLabel"] = "@string/app_name_preview"
         }
     }
@@ -103,6 +105,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("org.apache.commons:commons-compress:1.27.1")

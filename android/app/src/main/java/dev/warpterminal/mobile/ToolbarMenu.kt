@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -67,14 +68,14 @@ internal fun ToolbarMenuHost(content: @Composable BoxScope.() -> Unit) {
         Spacer(Modifier.matchParentSize().pointerInput(entry) { detectTapGestures { dismiss() } })
         val menuFocus = remember { FocusRequester() }
         Layout(modifier = Modifier.matchParentSize(), content = {
-            GlassPanel(
+            Surface(
                 modifier = Modifier.semantics { paneTitle = "菜单" }.onPreviewKeyEvent {
                     if (it.key == Key.Escape) {
                         if (it.type == KeyEventType.KeyUp) dismiss()
                         true
                     } else false
                 }.focusRequester(menuFocus).focusable(),
-                shape = MaterialTheme.shapes.large, overlay = true,
+                shape = MaterialTheme.shapes.extraSmall, color = MaterialTheme.colorScheme.surfaceContainer, shadowElevation = 3.dp,
             ) {
                 Column(Modifier.width(IntrinsicSize.Max).verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
                     entry.items(dismiss)

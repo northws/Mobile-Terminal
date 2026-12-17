@@ -18,9 +18,12 @@ import android.view.inputmethod.InputMethodManager
 import androidx.core.graphics.withClip
 import com.termux.terminal.KeyHandler
 import com.termux.terminal.TextStyle
+import com.termux.terminal.TerminalColors
 import com.termux.view.TerminalRenderer
 
 internal class TerminalGrid(context: Context, private val tab: TerminalTab, fontPx: Int) : View(context) {
+    var lightSurface = false
+    private val savedColors = IntArray(TextStyle.NUM_INDEXED_COLORS)
     private var renderedFontPx = fontPx
     private var renderer = renderer(fontPx)
 
@@ -141,13 +144,39 @@ internal class TerminalGrid(context: Context, private val tab: TerminalTab, font
         val emulator = tab.emulator
         if (emulator.isAlternateBufferActive) topRow = 0
         topRow = topRow.coerceIn(-emulator.screen.activeTranscriptRows, 0)
-        canvas.withClip(0, 0, width, height) {
-            drawColor(emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND])
-            renderer.render(emulator, this, topRow, -1, -1, -1, -1)
+        val colors = emulator.mColors.mCurrentColors
+        val defaults = TerminalColors.COLOR_SCHEME.mDefaultColors
+        // Change only the default shell palette for the duration of this draw.
+        // Alternate-screen TUIs and OSC-selected backgrounds keep their own colors.
+        val light = lightSurface && !emulator.isAlternateBufferActive &&
+            colors[TextStyle.COLOR_INDEX_BACKGROUND] == defaults[TextStyle.COLOR_INDEX_BACKGROUND]
+        if (light) {
+            colors.copyInto(savedColors)
+            for (i in lightAnsi.indices) if (colors[i] == defaults[i]) colors[i] = lightAnsi[i]
+            colors[TextStyle.COLOR_INDEX_BACKGROUND] = android.graphics.Color.WHITE
+            if (colors[TextStyle.COLOR_INDEX_FOREGROUND] == defaults[TextStyle.COLOR_INDEX_FOREGROUND]) {
+                colors[TextStyle.COLOR_INDEX_FOREGROUND] = 0xff171d21.toInt()
+            }
+            if (colors[TextStyle.COLOR_INDEX_CURSOR] == defaults[TextStyle.COLOR_INDEX_CURSOR]) {
+                colors[TextStyle.COLOR_INDEX_CURSOR] = 0xff0075ac.toInt()
+            }
+        }
+        try {
+            canvas.withClip(0, 0, width, height) {
+                drawColor(colors[TextStyle.COLOR_INDEX_BACKGROUND])
+                renderer.render(emulator, this, topRow, -1, -1, -1, -1)
+            }
+        } finally {
+            if (light) savedColors.copyInto(colors)
         }
     }
 
     companion object {
+        private val lightAnsi = intArrayOf(
+            0x171D21, 0xB3261E, 0x246B2D, 0x825600, 0x005BA1, 0x8D348C, 0x006B72, 0x48535C,
+            0x59636B, 0xCB2F28, 0x007837, 0x936000, 0x0075AC, 0xAC258B, 0x00777D, 0x59636B,
+        ).map { it or 0xff000000.toInt() }.toIntArray()
+
         fun renderer(fontPx: Int) = TerminalRenderer(fontPx.coerceAtLeast(1), Typeface.MONOSPACE)
 
         fun resize(tab: TerminalTab, renderer: TerminalRenderer, width: Int, height: Int) {

@@ -1,5 +1,25 @@
 # Mobile Terminal 验证记录
 
+## v0.3.0 正式版 · Material 3 与 UML 磁盘扩容，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-arm64-release.apk` | `dda12b176b7d90a225413afd4f4cf0ae5f5ac978a32800ede303811bb673ae14` |
+| APK 签名证书 | `08612573c1273a83517e1764520bb20b367d517fe2a2268ec6b072886223b509` |
+| `debian-docker.imgz` | `1784b2631545d7ec99653891ba53372851646dc3ec7e87ca8b7b9d0c53b6b66c` |
+| `virgl-guest.tar` | `ca06f8730165199d972beeb97c8d5eba54c8c5c161a6266a06218708d1b540d4` |
+| `wayland-guest.tar` | `d514af8890cacd0f13308c1de0d3e2bc246d1a891f61ec3384b34717ae9f3cad` |
+
+**正式包**使用 `dev.warpterminal.mobile`，versionCode 35，最低 API 29，目标 API 36，1,160,321,232 字节。`assembleRelease`、Lint Vital、25 项 Release 单元测试、`zipalign`、APK v3 签名、9 个 UML 可执行文件和镜像校验通过。清单未启用调试。为兼容升级，沿用从 GitHub 下载的 v0.2.15 所用的 Android Debug 证书。Windows 和 WSL2 核对 APK 摘要一致。
+
+**主机**在 Debian 13 上运行 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`。PTY、Bash、Wayland、Docker 验证脚本、媒体协议、Vulkan、AHB、输入及 Kotlin 回归通过。主机驱动未提供二进制信号量和栅栏的 SYNC_FD、OPAQUE_FD，跳过这四项。另在 Windows 用 Node 运行 `test-uml-chromium-shared-image.cjs` 与 `test-uml-electron-drain.cjs`，均通过。
+
+**镜像**在 Linux 上挂载正式模板的临时副本，确认浏览器、Docker、Electron 及 `resize2fs` 存在，确认测试页、示例脚本、基准程序和 Docker 验证命令已移除。QEMU 执行 ARM64 `chrome --version` 返回 156.0.8078.149。依次将 16 GiB 扩到 19、32、64 GiB，在线 `resize2fs` 后核对块数和原有文件内容，每次卸载后 `e2fsck -fn` 均通过。
+
+**模拟器**为 Android SDK built for x86_64，Android 15 / API 35。单独构建同一套 Kotlin 界面的隔离调试包。手机 1080×2340、420 dpi 验证首次选择、设置抽屉、浅色和深色、字号、紧凑程序坞、重启及恢复默认。平板 2200×1440、280 dpi 预置 UML 偏好验证常驻抽屉、按环境筛选、资源和图形页，拒绝 15 与 257 GiB，保存 32 GiB 后重启可读回。用临时占位盘查看程序坞，未启动 ARM64 客体。首轮图标用例缺少本机 ABI 的合成器库，交叉编译 x86_64 版 TAWC 并重新安装后，`FileExchangeTest` 与 `ShortcutIconTest` 共 3 项全部通过。
+
+**真机**本轮无线 ADB 未连接。尚未在 ARM64 设备验证正式包覆盖安装、UML 开机扩容、图形应用软键盘、Docker 与 GPU。下方荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，Adreno 840）的结果仅对应 beta 构建。设备扩容用例通过 `WARP_TEST_UML_DISK_GIB=19 bash scripts/test-device --uml` 在独立调试包临时盘运行。
+
 ## 0.3.0-beta17 · Chromium ARM64 重编与网页视频直显，2026-12-17
 
 | 产物 | SHA-256 |

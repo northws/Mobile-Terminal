@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Use the same native libraries and pinned offline browser as the tested debug build.
+source "$(dirname "$0")/common"
+export ANDROID_HOME=${sdk:?Set ANDROID_SDK_ROOT}
+export WARP_TERMUX_DIR="$cache/termux" WARP_TAWC_DIR="$cache/tawc"
+export WARP_ANDROID_LIBS="$artifacts/android-libs"
+export WARP_ANDROID_ASSETS=${WARP_RELEASE_ASSETS:-$artifacts/release-assets}
+if [[ ! -d $WARP_ANDROID_ASSETS ]]; then
+    unshare --mount --propagation private bash "$root/scripts/stage-uml-release" "$WARP_ANDROID_ASSETS"
+fi
+(
+    cd "$WARP_ANDROID_ASSETS/generated/uml"
+    sha256sum -c rootfs.sha256
+    # Refuse a cached disk staged before the current guest boot or launcher changes.
+    tar -xOf wayland-guest.tar ./umarm-init | cmp - "$root/scripts/uml-guest-init.sh"
+    tar -xOf virgl-guest.tar ./uml-gpu | cmp - "$root/scripts/uml-gpu"
+    cmp ../upstream.txt "$root/upstream/revisions.env"
+)
+run_gradle "$@" :app:clean :app:testReleaseUnitTest :app:assembleRelease
+unsigned=$root/android/app/build/outputs/apk/release/app-release-unsigned.apk
+apk=$artifacts/mobile-terminal-arm64-release.apk
+signer=$sdk/build-tools/36.0.0/apksigner
+"$signer" sign --ks "${WARP_RELEASE_KEYSTORE:?Set the existing release keystore path}" \
+    --ks-key-alias "${WARP_RELEASE_ALIAS:?Set the key alias}" --ks-pass env:WARP_RELEASE_STORE_PASS \
+    --key-pass env:WARP_RELEASE_KEY_PASS --out "$apk" "$unsigned"
+"$signer" verify --verbose --print-certs "$apk"
+python3 "$root/scripts/verify-uml-apk.py" "$apk" "$WARP_ANDROID_LIBS" --release
+(cd "$artifacts" && sha256sum "${apk##*/}" >"${apk##*/}.sha256")

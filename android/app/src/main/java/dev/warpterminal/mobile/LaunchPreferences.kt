@@ -92,7 +92,7 @@ internal fun GraphicsLaunchConfirmation(app: LinuxApp, graphics: GraphicsSession
     }
     var rememberApp by rememberSaveable(app.id) { mutableStateOf(false) }
     var rendering by rememberSaveable(app.id) { mutableStateOf(initial) }
-    AlertDialog(onDismissRequest = cancel, containerColor = glassColor(overlay = true),
+    AlertDialog(onDismissRequest = cancel,
         title = { Text("以兼容模式启动 ${app.displayName}？") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

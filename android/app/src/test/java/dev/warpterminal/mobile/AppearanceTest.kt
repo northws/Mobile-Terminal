@@ -8,7 +8,7 @@ class AppearanceTest {
     @Test fun missingOrUnknownChoicesFallBackIndependently() {
         assertEquals(Appearance(), Appearance.restore(null, null))
         assertEquals(Appearance(size = TerminalSize.Large), Appearance.restore("unknown", "Large"))
-        assertEquals(Appearance(palette = Palette.Paper), Appearance.restore("Paper", "old-size"))
+        assertEquals(Appearance(palette = Palette.Sky), Appearance.restore("Paper", "old-size"))
     }
 
     @Test fun allPersistedChoicesRoundTrip() {
@@ -17,11 +17,11 @@ class AppearanceTest {
         }
     }
 
-    @Test fun upgradeAndTransparencyLimitsPreserveOtherAppearanceChoices() {
-        assertEquals(35, Appearance.restore("Mint", "Standard").transparency)
-        assertEquals(Appearance(Palette.Ocean, TerminalSize.Large, 80), Appearance.restore("Ocean", "Large", 100))
-        assertEquals(0, Appearance.restore(null, null, -10).transparency)
-        assertEquals(57, Appearance.restore("Paper", "Compact", 57).transparency)
+    @Test fun oldPalettesAndInputSettings() {
+        assertEquals(Palette.Sky, Appearance().palette)
+        assertEquals(Palette.Ocean, Appearance.restore("Mint", "Standard").palette)
+        assertEquals(Appearance(Palette.Sky, TerminalSize.Large, true, false, true),
+            Appearance.restore("Paper", "Large", true, false, true))
     }
 
     @Test fun fullscreenSurvivesOnlyOnTheSameLiveTab() {
