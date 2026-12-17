@@ -1,5 +1,26 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · 外部 VkImage、原生同步和扩展 CTS，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vkshare-arm64-debug.apk` | `ace4ab61c91d7a4efccc8569c3091f37c9d70bfff5ab98b194da9b569e805159` |
+| `mobile-terminal-beta17-vkshare-vkqa.apk`，平板回读一致 | `7391f69d9b86be89b170819116133d3ff49e21cd517a98d6da6865ccdacd8816` |
+| `libvulkan_uml.so` | `ce468af06bbc10a0f7de21e6300999d74a505cbce08e93d92a8a031324a1b9f8` |
+| `libvirgl.so` | `cf89a537565d9d33ab507ea239624741cbda979859db10644eb9d063e9b0daca` |
+| `libvulkan_freedreno.so` | `77f6334f1df87ff4f201f8079d0a7e45278cc37902ec69053d4cdf9a2debf518` |
+| `uml-vk-image` | `f092c8532315dab7c9a9770d65bd6f1cb3db41cbb5300e606744ec6c664866c2` |
+| `uml-vk-sync` | `1faf698854af2c50bf12b9a45556e997ff5a64cf3b58ac1f87547bf2da2716a6` |
+| `debian-docker.imgz` | `4d935d49e067a29d65c649589ce949fa0b70600e212514881cc6a534c69569b9` |
+
+无线 ADB，荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，Adreno 840，4 KiB 页。仅覆盖安装隔离包 `dev.warpterminal.mobile.beta.vkqa`，已有测试盘 6 核、4096 MiB。以 `desktop` 用户运行，从 APK 的控制盘提取 `v17r7` 客体工具到临时目录，未替换用户磁盘。测试后正常关闭隔离包内的 UML。两包的 Turnip、VirGL 和客体 GPU 工具包哈希一致，标准包完成签名与资源校验。未运行 Android 模拟器。
+
+- [外部图像与同步](uml-external.md)专项 14 项，11 通过、3 不支持、0 失败。高通和 Turnip 均在两个 Vulkan 进程之间完成专用 RGBA8 图像的导入、布局转换和双向外部所有权交接。127×73 测试覆盖 fence 与 IPC、错配用途拒绝后复用 FD。1919×1079 分别使用时间线和两次 `SYNC_FD`，每个方向核对 2,070,601 个像素和行尾。两驱动均通过独立二进制 `SYNC_FD` 临时导入、`poll`、GPU 等待和 `-1` 导入。Turnip 另通过 BGRA8 129×67。高通的 BGRA8 和两驱动的二进制 `OPAQUE_FD` 均返回 77。
+- [Vulkan CTS 1.4.1.1](uml-cts.md) 在同一客体 ICD 上每个驱动运行 3,299 项。高通 1,607 通过、1,692 不支持、0 失败。应用 RGBA16F 修复后，Turnip 首轮 2,499 通过、799 不支持、1 失败。间歇性描述符错误在离开并行压力环境后仍能复现。最终包对 Adreno 840 的单采样 2D R32F 图像改用 CP 2D 清除。复跑 3,297 项，2,498 通过、799 不支持、0 失败。两项流水线缓存压力测试只在调整前跑过，均通过。描述符组 7 轮各 313 通过、67 不支持、0 失败。原先失败过的 7 个用例另跑 12 轮共 84 次均通过，其中一项 RGBA8 输入附件的间歇性失败原因仍未确认。本轮未运行完整 mustpass。
+- 最终隔离包回归高通和 Turnip 的 1.1、1.4 入口，14 项映射、队列、分发、推送描述符与设备地址测试均通过。两驱动的外部缓冲区、时间线和导出端退出后导入共 6 项通过。VirGL 报告 Adreno 840，独立 MediaCodec 纹理测试分别导入 96 帧，逐帧取样和关闭取样均通过，重复令牌被拒绝。模式 4 的 24 帧 I420 和时间戳校验通过。
+- WSL2 Debian 13 主机 `scripts/test-host`、Android 单元测试、Khronos 1.4.370.0 验证层和同步验证通过。主机 CTS 去重后 9,506 项，UML 通过 8,303 项、不支持 1,202 项、失败 1 项。唯一失败为 `conformance_version`，直接调用 Lavapipe 也失败。新旧客体与宿主交叉运行 `commands` 均为 472 / 105 / 0。主机不提供原生外部二进制信号量，`eventfd` 只验证代理传输。Turnip 补丁从固定的 Mesa 26.3.2 归档无模糊重放，再编译后与实测库逐字节一致。
+- 本轮 Vulkan 图像共享与浏览器的 SharedImage 接口独立。随包 Chromium 网页视频仍使用 I420，未在本轮验收浏览器零拷贝。
+
 ## 0.3.0-beta17 · Vulkan 外部内存、CTS 和 MediaCodec 纹理，2026-12-17
 
 | 产物 | SHA-256 |

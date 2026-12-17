@@ -28,10 +28,10 @@ static bool available(VkExtensionProperties *props, uint32_t count, const char *
 }
 static VkResult create_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
                               const VkAllocationCallbacks *allocator, VkDevice *out) {
-    const char *names[10];
+    const char *names[21];
     const char *const *original = info->ppEnabledExtensionNames;
     uint32_t required = info->enabledExtensionCount;
-    if (required > 5) fail();
+    if (required > 16) fail();
     uint32_t n = 0;
     bool sync = false;
     if (getenv("UML_DISPLAY_SOCKET") && getenv("UML_WAYLAND")) {

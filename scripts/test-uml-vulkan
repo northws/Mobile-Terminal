@@ -2,6 +2,7 @@
 # Independent standard Vulkan loader, ICD and host renderer processes. Uses
 # Lavapipe to exercise the protocol without requiring any Android hardware.
 source "$(dirname "$0")/common"
+python3 "$root/scripts/uml-vulkan/test-cts.py"
 # Opt in to validating both loader boundaries. The layer reports faults on
 # stdout even for successful Vulkan calls. Check the log as well as status.
 if [[ ${WARP_TEST_VK_VALIDATION:-0} == 1 ]]; then
@@ -120,6 +121,37 @@ if VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe ./version; then
                 start
                 UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 ./external
                 wait "$worker"
+            )
+        done
+        "${cc[@]}" "$source_dir/image-test.c" -lvulkan -o image
+        "${cc[@]}" "$source_dir/sync-test.c" -lvulkan -o sync
+        "${cc[@]}" -DUML_SYNC_LEASE_TEST "$source_dir/sync-test.c" -lvulkan -ldl -pthread -o sync-lease
+        ./sync-lease
+        for mode in image image-timeline sync opaque combined; do
+            (
+                export UML_TEST_EXTERNAL=1
+                unset UML_VK_EXTERNAL_SEMAPHORE UML_VK_SYNC_OPAQUE UML_VK_IMAGE_RETRY UML_VK_IMAGE_SYNC_FD
+                case $mode in
+                    image) test=(./image rgba 127 73)
+                        # Negative import probes intentionally violate valid usage.
+                        if [[ -z ${VK_INSTANCE_LAYERS:-} ]]; then export UML_VK_IMAGE_RETRY=1; fi ;;
+                    image-timeline) test=(./image bgra 1919 1079); export UML_VK_EXTERNAL_SEMAPHORE=1 ;;
+                    combined) test=(./image rgba 809 357); export UML_VK_IMAGE_SYNC_FD=1 ;;
+                    sync) test=(./sync) ;;
+                    opaque) test=(./sync); export UML_VK_SYNC_OPAQUE=1 ;;
+                esac
+                start
+                rc=0
+                UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 "${test[@]}" || rc=$?
+                if (( rc )); then
+                    # Capability probes exit before opening a lease connection.
+                    kill "$worker" 2>/dev/null || true
+                    wait "$worker" || true
+                    if [[ $rc != 77 || $mode == image* ]]; then exit "$rc"; fi
+                    echo "Unsupported native binary semaphore mode $mode"
+                else
+                    wait "$worker"
+                fi
             )
         done
     fi

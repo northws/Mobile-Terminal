@@ -2,7 +2,8 @@
 
 Invoked by scripts/test-uml-vulkan inside its isolated build directory. Requires
 an external deqp-vk and the matching runtime data next to it. Never bundle CTS
-with an APK. Keep unsupported/failed/waived results distinct from passes.
+with an APK. Check saved device results with --check-qpa and optional --against.
+Keep unsupported/failed/waived results distinct from passes.
 """
 from collections import Counter
 from pathlib import Path
@@ -25,6 +26,19 @@ SUITES = {
                 'compute.pipeline.indirect_dispatch.*'),
     'resolve': ('renderpass2.depth_stencil_resolve.misc.*',
                 'renderpass2.depth_stencil_resolve.image_2d_32_32.samples_4.*'),
+    'descriptor': ('binding_model.inline_uniform_blocks.*', 'binding_model.descriptor_update.*',
+                   'binding_model.descriptor_copy.*', 'binding_model.dynamic_offset.*',
+                   'binding_model.descriptor_combination.*', 'binding_model.stages.*'),
+    'secondary': ('dynamic_rendering.partial_secondary_cmd_buff.no_draws.*',
+                  'dynamic_rendering.partial_secondary_cmd_buff.unused_attachments.*',
+                  'dynamic_rendering.partial_secondary_cmd_buff.depth_stencil_resolve.samples_4.d32_sfloat.*'),
+    'sync': ('synchronization2.basic.*', 'synchronization2.smoke.*', 'synchronization2.none_stage.*',
+             'synchronization.smoke.*', 'synchronization.timeline_semaphore.wait.*',
+             'synchronization.internally_synchronized_objects.*', 'synchronization2.timeline_semaphore.wait.*',
+             'synchronization2.layout_transition.*'),
+    'order': ('synchronization*.timeline_semaphore.*.write_copy_buffer_read_*.buffer_16384',
+              'synchronization*.signal_order.binary_semaphore.write_copy_buffer_read_*.buffer_16384',
+              'synchronization*.signal_order.timeline_semaphore.write_copy_buffer_read_*.buffer_16384'),
     'driver': ('api.driver_properties.*',),
 }
 
@@ -47,7 +61,10 @@ def checked_results(qpa):
             if line.startswith('#beginTestCaseResult '):
                 if active is not None or not started or finished:
                     raise RuntimeError('Unexpected CTS case boundary')
-                active = line.split()[1]
+                fields = line.split()
+                if len(fields) != 2 or fields[1] in results:
+                    raise RuntimeError('Missing or duplicate case ID')
+                active = fields[1]
             if line.startswith('#endTestCaseResult'):
                 if active not in results:
                     raise RuntimeError('Missing CTS result')
@@ -64,6 +81,23 @@ def checked_results(qpa):
     if active or not finished or not results:
         raise RuntimeError('Incomplete VK-GL-CTS results')
     return results
+
+
+def check_logs(paths):
+    """Combine disjoint device runs without counting any retries twice."""
+    combined = {}
+    for path in paths:
+        results = checked_results(path)
+        overlap = combined.keys() & results.keys()
+        if overlap:
+            raise RuntimeError(f'{path} repeats {len(overlap)} cases including {min(overlap)}')
+        combined.update(results)
+        print(f'{path} cases={len(results)} {dict(Counter(results.values()))}')
+    print(f'Total cases={len(combined)} {dict(Counter(combined.values()))}')
+    problems = [(k, v) for k, v in combined.items() if v not in ('Pass', 'NotSupported')]
+    for name, status in problems[:16]:
+        print(f'{name} {status}')
+    return combined.keys(), bool(problems) or 'Pass' not in combined.values()
 
 
 def compare(binary, lavapipe, suite):
@@ -128,14 +162,29 @@ def compare(binary, lavapipe, suite):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--print-cases', action='store_true', help='Print the --deqp-case value for a device run')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--print-cases', choices=SUITES, help='Print the --deqp-case value for a device run')
+    mode.add_argument('--check-qpa', type=Path, nargs='+', help='Check a set of disjoint device logs')
+    parser.add_argument('--against', type=Path, nargs='+', help='Check another set with identical test names')
     parser.add_argument('binary', type=Path, nargs='?')
     parser.add_argument('lavapipe', type=Path, nargs='?')
-    parser.add_argument('suite', choices=SUITES)
+    parser.add_argument('suite', choices=SUITES, nargs='?')
     args = parser.parse_args()
+    if (args.print_cases or args.check_qpa) and (args.binary or args.lavapipe or args.suite):
+        parser.error('unexpected arguments for offline operation')
+    if args.check_qpa:
+        names, failed = check_logs(args.check_qpa)
+        if args.against:
+            other, issues = check_logs(args.against)
+            if names != other:
+                raise RuntimeError(f'CTS cases differ between runs including {min(names ^ other)}')
+            failed |= issues
+        raise SystemExit(int(failed))
+    if args.against:
+        parser.error('--against requires --check-qpa')
     if args.print_cases:
-        print(case_filter(args.suite))
-    elif args.binary and args.lavapipe:
+        print(case_filter(args.print_cases))
+    elif args.binary and args.lavapipe and args.suite:
         compare(args.binary.resolve(strict=True), args.lavapipe.resolve(strict=True), args.suite)
     else:
-        parser.error('binary and lavapipe are required for direct comparison')
+        parser.error('binary, lavapipe and suite are required for direct comparison')

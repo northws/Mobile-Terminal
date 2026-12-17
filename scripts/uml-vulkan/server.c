@@ -7,6 +7,9 @@
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
 #include "wire.h"
+#ifdef __ANDROID__
+#include <android/hardware_buffer.h>
+#endif
 #include <dlfcn.h>
 #include <stdio.h>
 static _Noreturn void fail(void) { _exit(0); }
@@ -70,7 +73,13 @@ struct object {
     bool scan, sync_fd, fresh, addresses, replay, external_dedicated;
     VkExternalMemoryHandleTypeFlagBits external;
     uint32_t external_index;
-    bool timeline, external_sem;
+    struct ext_image_desc image_desc;
+    VkMemoryRequirements image_req;
+#ifdef __ANDROID__
+    struct AHardwareBuffer *shared_ahb;
+#endif
+    bool timeline, joint_sem;
+    uint32_t external_sem, native_sem;
     VkFormat format;
     VkPhysicalDevice gpu;
     uint64_t allocation, mapped, owner;
@@ -113,6 +122,9 @@ static void forget(uintptr_t id) {
     else if (obj->parent) table[obj->parent].child = obj->sibling;
     if (obj->sibling) table[obj->sibling].prev = obj->prev;
     drop_shadow(obj);
+#ifdef __ANDROID__
+    if (obj->shared_ahb) AHardwareBuffer_release(obj->shared_ahb);
+#endif
     *obj = (struct object){.sibling = free_head};
     if (recycle) free_head = id;
 }
@@ -247,8 +259,11 @@ static void mapping(uint32_t op) {
     } else fail();
     check_end();
 }
+static bool interop_api;
 #include "host14.h"
 static VkExternalMemoryHandleTypeFlagBits external_type(VkPhysicalDevice gpu, uint32_t n, const VkExtensionProperties *props);
+#include "sync-wire.h"
+static struct sync_caps binary_caps(VkPhysicalDevice gpu,uint32_t n,const VkExtensionProperties *props);
 #include "query-host.h"
 #define UML_COPY_SERVER
 #include "host-copy.h"
@@ -266,6 +281,7 @@ static void scanout(uint32_t op) {
 }
 #endif
 #include "external-host.h"
+#include "image-host.h"
 #include "server.inc"
 void uml_icd_serve(int fd, uint32_t driver) {
     if (driver == UML_TURNIP_MAGIC) {
@@ -285,6 +301,8 @@ void uml_icd_serve(int fd, uint32_t driver) {
             external_lease(driver);
             fail();
         } else if (op >= EXT_BUFFER_CAPS && op <= EXT_SEM_IMPORT) external_dispatch(op);
+        else if (op >= SYNC_CAPS && op <= SYNC_IMPORT) sync_dispatch(op);
+        else if (op >= EXT_IMAGE_CAPS && op <= EXT_IMAGE_ALLOC) shared_image_dispatch(op);
         else if (op >= SCAN_ALLOC) scanout(op);
         else if (op >= MAP || (op >= MAP_DELTA && op <= DOWNLOAD_DELTA)) mapping(op);
         else if (op >= COPY_CAPS && op <= COPY_TO_HOST) image_transfer(op);

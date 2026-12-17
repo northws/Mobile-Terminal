@@ -23,6 +23,20 @@ static inline struct shader_features shader_chain(void) {
         .pointers.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES};
 }
 enum { FORMAT_LIST = 1u << 11, PROVOKING = 1u << 12, LAST_VERTEX = 1u << 13, XFB_PRESERVE = 1u << 14 };
+/* Device extension/feature word, independent of the API version handshake. */
+enum { UML_NESTED_EXT = 1u << 19, UML_NESTED = 1u << 20, UML_NESTED_RENDER = 1u << 21,
+       UML_NESTED_SIMULTANEOUS = 1u << 22, UML_INLINE_EXT = 1u << 23, UML_UNUSED_EXT = 1u << 24,
+       UML_UNUSED_FEATURE = 1u << 25, UML_VIEWPORT_EXT = 1u << 26, QUERY_NESTED = 8 };
+#define STENCIL_DESCRIPTION UINT32_MAX
+#define STENCIL_INPUT (UINT32_MAX-1u)
+#define STENCIL_DEPTH (UINT32_MAX-2u)
+#define STENCIL_RESOLVE (UINT32_MAX-3u)
+#define UML_NESTED_FEATURES (UML_NESTED | UML_NESTED_RENDER | UML_NESTED_SIMULTANEOUS)
+struct nested_info {
+    VkPhysicalDeviceNestedCommandBufferFeaturesEXT features;
+    VkPhysicalDeviceNestedCommandBufferPropertiesEXT props;
+    VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused;
+};
 struct provoking_info {
     VkPhysicalDeviceProvokingVertexFeaturesEXT features;
     VkPhysicalDeviceProvokingVertexPropertiesEXT props;
@@ -152,6 +166,9 @@ static inline struct feature14 filter_features14(const struct feature14 *f) {
     KEEP(v12.descriptorBindingVariableDescriptorCount);
     KEEP(v12.runtimeDescriptorArray);
     KEEP(v12.timelineSemaphore);
+    KEEP(v12.shaderOutputViewportIndex);
+    KEEP(v12.shaderOutputLayer);
+    KEEP(v12.separateDepthStencilLayouts);
     KEEP(v12.drawIndirectCount);
     KEEP(v12.hostQueryReset);
     KEEP(v12.shaderFloat16);
@@ -162,6 +179,8 @@ static inline struct feature14 filter_features14(const struct feature14 *f) {
     KEEP(v12.scalarBlockLayout);
     KEEP(v12.uniformBufferStandardLayout);
     KEEP(v13.pipelineCreationCacheControl);
+    KEEP(v13.inlineUniformBlock);
+    KEEP(v13.descriptorBindingInlineUniformBlockUpdateAfterBind);
     KEEP(v13.privateData);
     KEEP(v13.maintenance4);
     KEEP(v13.synchronization2);

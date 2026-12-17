@@ -21,7 +21,7 @@ int main(void) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) || listen(fd, 1)) return 2;
     if (!getenv("UML_TEST_EXTERNAL")) return serve(accept(fd,NULL,NULL));
-    int workers=getenv("UML_VK_EXTERNAL_SEMAPHORE") ? 4 : 3;
+    int workers=getenv("UML_VK_IMAGE_SYNC_FD") ? 5 : getenv("UML_VK_EXTERNAL_SEMAPHORE") ? 4 : 3;
     /* Mirror vtest's per-connection worker, including the export lease. */
     for (int i=0;i<workers;++i) {
         int client=accept(fd,NULL,NULL);

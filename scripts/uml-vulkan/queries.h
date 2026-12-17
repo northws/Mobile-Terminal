@@ -38,6 +38,10 @@ static uint32_t device_features(VkDeviceCreateInfo *ci) {
     uint32_t bits = 0;
     for (uint32_t i=0; i<ci->enabledExtensionCount; ++i) {
         const char *name = ci->ppEnabledExtensionNames[i];
+        if (!strcmp(name, VK_EXT_NESTED_COMMAND_BUFFER_EXTENSION_NAME)) bits |= UML_NESTED_EXT;
+        if (!strcmp(name, VK_EXT_INLINE_UNIFORM_BLOCK_EXTENSION_NAME)) bits |= UML_INLINE_EXT;
+        if (!strcmp(name, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME)) bits |= UML_VIEWPORT_EXT;
+        if (!strcmp(name, VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME)) bits |= UML_UNUSED_EXT;
         if (!strcmp(name, VK_EXT_SHADER_REPLICATED_COMPOSITES_EXTENSION_NAME)) bits |= UML_REPLICATED_EXT;
         if (!strcmp(name, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) bits |= UML_EXT_SEMAPHORE;
         if (!strcmp(name, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) bits |= UML_EXT_MEMORY;
@@ -45,7 +49,15 @@ static uint32_t device_features(VkDeviceCreateInfo *ci) {
         if (!strcmp(name, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) bits |= PROVOKING;
     }
     for (int i = 0; p && i < 32; ++i, p = p->pNext) {
-        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_REPLICATED_COMPOSITES_FEATURES_EXT) {
+        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NESTED_COMMAND_BUFFER_FEATURES_EXT) {
+            const VkPhysicalDeviceNestedCommandBufferFeaturesEXT *nested = (const void *)p;
+            if (nested->nestedCommandBuffer) bits |= UML_NESTED;
+            if (nested->nestedCommandBufferRendering) bits |= UML_NESTED_RENDER;
+            if (nested->nestedCommandBufferSimultaneousUse) bits |= UML_NESTED_SIMULTANEOUS;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT) {
+            const VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT *unused = (const void *)p;
+            if (unused->dynamicRenderingUnusedAttachments) bits |= UML_UNUSED_FEATURE;
+        } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_REPLICATED_COMPOSITES_FEATURES_EXT) {
             const VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT *r = (const void *)p;
             if (r->shaderReplicatedComposites) bits |= UML_REPLICATED_FEATURE;
         } else if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT) {
@@ -198,6 +210,17 @@ static void fill_provoking(struct query_request q, void *chain, VkStructureType 
     fill_chain(chain, &pv.features, sizeof(pv.features));
     fill_chain(chain, &pv.props, sizeof(pv.props));
 }
+static void fill_nested(struct query_request q, void *chain, VkStructureType type) {
+    if (!interop_api || (!find_next(chain,type) && !find_next(chain,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT))) return;
+    q.type = QUERY_NESTED;
+    input(&q,sizeof(q));
+    call_host(QUERY_11);
+    struct nested_info nested;
+    output(&nested,sizeof(nested));
+    fill_chain(chain,&nested.features,sizeof(nested.features));
+    fill_chain(chain,&nested.props,sizeof(nested.props));
+    fill_chain(chain,&nested.unused,sizeof(nested.unused));
+}
 static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysicalDeviceProperties2 *props) {
     BEGIN_CALL();
     struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_PROPERTIES};
@@ -241,6 +264,7 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
         }
     }
     fill_provoking(q, props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
+    fill_nested(q, props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NESTED_COMMAND_BUFFER_PROPERTIES_EXT);
     if (guest_api() >= VK_API_VERSION_1_2 && props->pNext) read14(q.id, PROPERTIES_14, props->pNext);
     if (aggregate || find_next(props->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)) {
         VkPhysicalDeviceMaintenance3Properties m;
@@ -257,6 +281,7 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
 }
 static void requirements(VkDevice d, uintptr_t object, uint32_t type, VkMemoryRequirements2 *req) {
     BEGIN_CALL();
+    if (type==QUERY_IMAGE && shared_requirements(object,&req->memoryRequirements,req->pNext)) { end_call(); return; }
     struct query_request q = {.id = object_id((uintptr_t)d, true), .object = object, .type = type};
     input(&q, sizeof(q));
     call_host(QUERY_11);
@@ -297,6 +322,7 @@ static void wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDe
         fill_chain(features->pNext,&repl,sizeof(repl));
     }
     fill_provoking(q, features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT);
+    fill_nested(q, features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NESTED_COMMAND_BUFFER_FEATURES_EXT);
     VkPhysicalDeviceProtectedMemoryFeatures protected = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES};
     fill_chain(features->pNext, &protected, sizeof(protected));
     fill_chain(features->pNext, &extra.ycbcr, sizeof(extra.ycbcr));
@@ -339,6 +365,11 @@ static VkResult wrap_vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice 
      * formats. The host omits the payload on that error. */
     props->imageFormatProperties = (VkImageFormatProperties){0};
     const VkBaseInStructure *p = info->pNext;
+    if (p && p->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO) {
+        const VkPhysicalDeviceExternalImageFormatInfo *ext=(const void *)p;
+        if (ext->handleType) return shared_image_caps(gpu,info,ext,props);
+        p=p->pNext;
+    }
     if (p && (p->pNext || p->sType != VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO))
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
@@ -388,9 +419,12 @@ static void wrap_vkGetPhysicalDeviceExternalBufferProperties(VkPhysicalDevice gp
 static void wrap_vkGetPhysicalDeviceExternalSemaphoreProperties(VkPhysicalDevice gpu,
         const VkPhysicalDeviceExternalSemaphoreInfo *info, VkExternalSemaphoreProperties *props) {
     props->exportFromImportedHandleTypes = props->compatibleHandleTypes = props->externalSemaphoreFeatures = 0;
-    if (!timeline_api || info->handleType != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT) return;
     const VkSemaphoreTypeCreateInfo *type=find_next(info->pNext,VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
-    if (!type || type->semaphoreType != VK_SEMAPHORE_TYPE_TIMELINE) return;
+    if (!type || type->semaphoreType==VK_SEMAPHORE_TYPE_BINARY) {
+        binary_properties(gpu,info->handleType,props);
+        return;
+    }
+    if (!timeline_api || type->semaphoreType!=VK_SEMAPHORE_TYPE_TIMELINE || info->handleType!=SEM_OPAQUE) return;
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
     VkPhysicalDeviceFeatures2 caps={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&timeline};
     wrap_vkGetPhysicalDeviceFeatures2(gpu,&caps);

@@ -31,6 +31,12 @@ static VkResult wrap_vkCreateDescriptorUpdateTemplate(VkDevice device,
     if (n > MAX_OBJECTS) return VK_ERROR_OUT_OF_HOST_MEMORY;
     for (uint32_t i = 0; i < n; ++i) {
         const VkDescriptorUpdateTemplateEntry *e = ci->pDescriptorUpdateEntries+i;
+        if (e->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+            if (!interop_api || push || !e->descriptorCount || e->descriptorCount > MAX_PACKET ||
+                ((e->dstArrayElement | e->descriptorCount) & 3) || e->offset > SIZE_MAX-e->descriptorCount)
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            continue;
+        }
         size_t unit = descriptor_bytes(e->descriptorType);
         if (!unit || !e->descriptorCount || e->descriptorCount > MAX_OBJECTS || e->offset > SIZE_MAX-unit ||
             (e->stride && e->descriptorCount-1 > (SIZE_MAX-e->offset-unit)/e->stride))
@@ -52,6 +58,16 @@ static void expand_template(VkDevice d, VkDescriptorSet set, VkCommandBuffer cmd
     const struct uml_template *t = (const void *)handle;
     for (uint32_t i = 0; i < t->count; ++i) {
         const VkDescriptorUpdateTemplateEntry *e = t->entries+i;
+        if (e->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+            /* Inline data is contiguous, irrespective of the entry's stride. */
+            VkWriteDescriptorSetInlineUniformBlock block = {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
+                .dataSize=e->descriptorCount, .pData=(const uint8_t *)data+e->offset};
+            VkWriteDescriptorSet write = {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .pNext=&block, .dstSet=set,
+                .dstBinding=e->dstBinding, .dstArrayElement=e->dstArrayElement, .descriptorCount=e->descriptorCount,
+                .descriptorType=e->descriptorType};
+            wrap_vkUpdateDescriptorSets(d,1,&write,0,NULL);
+            continue;
+        }
         size_t unit = descriptor_bytes(e->descriptorType);
         /* One entry can spill into consecutive bindings. Preserve its count. */
         void *values = malloc(unit*e->descriptorCount);

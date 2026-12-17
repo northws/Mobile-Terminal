@@ -142,7 +142,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-Beta17 的 Vulkan 更新用 `wayland-gpu-v17r6` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4` 或 `wayland-gpu-v17r5` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+Beta17 的 Vulkan 更新用 `wayland-gpu-v17r7` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4`、`wayland-gpu-v17r5` 或 `wayland-gpu-v17r6` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -158,19 +158,19 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo 'a6f4adcc62b869e2a81d480cf7ced48c60f4a750bcd954af58163cf603f68c7d  virgl-guest.tar' | sha256sum -c -
-    echo '5b14f196274878a11e238b6f2e68b77d43f949c1cccab6474d09c2b6dcfbc861  wayland-guest.tar' | sha256sum -c -
+    echo 'c215aa5f8dba3d1e94ebb41e9f27e628964a826a4b22062526854ac80c13f117  virgl-guest.tar' | sha256sum -c -
+    echo '5dce65650387a632da2e30eac142593b0dddb2bb117708063d8f22186db9f66b  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v17r6
+    test ! -e /umarm-init.before-wayland-v17r7
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v17r6
+    ln /umarm-init /umarm-init.before-wayland-v17r7
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -318,7 +318,7 @@ uml-wayland env UML_VK_BGRA=1 uml-gpu --turnip14 uml-vk-window 90 2964 2061
 ```
 
 - `--vulkan14` 和 `--turnip14` 只为目标进程选择 Vulkan-Loader 1.4.328 和 `uml14.json`。ICD 创建实例前协商宿主版本，物理设备版本受驱动限制。普通命令继续使用 Debian 加载器和 `uml.json`。同一连接可创建多个实例，渲染器按对象所属实例分派调用。版本号表示本实验允许的最高 API，尚未覆盖全部核心功能，不能据此认定通过 CTS。
-- 1.4 入口协商支持后，同一驱动上的两个进程可以共享 `VkBuffer` 存储和时间线信号量。客体 `OPAQUE_FD` 引用宿主资源，不能直接传入 Android 的 fd。通用外部图像和外部二进制信号量仍未支持。详见[外部内存与同步](uml-external.md)和 [Vulkan CTS 对照测试](uml-cts.md)。
+- 1.4 入口协商支持后，同一驱动上的两个进程可以共享 `VkBuffer`、专用 2D `VkImage` 的存储和时间线信号量。客体 `OPAQUE_FD` 引用宿主资源，不能直接传入 Android 的 fd。按驱动能力开放二进制 `SYNC_FD` 和 `OPAQUE_FD`。客体同步文件代理支持 `poll` 与本 ICD 临时导入。详见[外部内存与同步](uml-external.md)和 [Vulkan CTS 对照测试](uml-cts.md)。
 - 从 Mesa 26.3.2 的 `vk.xml` 生成新增命令，并为 `vkMapMemory2`、`vkUnmapMemory2` 处理客体映射。`vkCmdBindDescriptorSets2` 和 `vkCmdPushConstants2` 向计算管线输入存储缓冲区与常量，`vkCmdPipelineBarrier2` 和 `vkQueueSubmit2` 配合时间线信号量和 fence 完成同步。`VkPhysicalDeviceVulkan12/13/14Features` 仅公开已接入的特性。拒绝请求不支持的聚合特性，包括多设备地址。外部内存、host image copy 和任意扩展链仍有限制。封送代码覆盖动态渲染和复制命令，未逐项验收。
 - Beta13 的两套 1.4 驱动支持 `VkPhysicalDeviceDescriptorIndexingFeatures`、`VkPhysicalDeviceDescriptorIndexingProperties` 及聚合结构。20 个细分特性按宿主能力过滤。布局创建与查询转发 `VkDescriptorSetLayoutBindingFlagsCreateInfo`，布局支持返回 `VkDescriptorSetVariableDescriptorCountLayoutSupport`，分配时转发 `VkDescriptorSetVariableDescriptorCountAllocateInfo`。数量必须和所属数组匹配。兼容旧客体没有附加数据的请求。布局上限还受实际资源、池大小与设备限制约束。
 - `uml-webgpu` 以 `desktop` 身份运行独立 Node 22.22.0 与 Dawn `webgpu` 0.6.2。`vulkan` 和 `turnip` 参数用于复测兼容入口。脚本拒绝软件适配器，读取并校验 1,024 个 WGSL 结果和 64×64 三角形的非边缘像素。仅此测试显式读回结果。重编版浏览器的 `navigator.gpu` 已用 Dawn Vulkan 和 Skia 纹理拷贝验证，详见[浏览器 WebGPU](uml-chromium.md#浏览器-webgpu)。
@@ -385,7 +385,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo 'a6f4adcc62b869e2a81d480cf7ced48c60f4a750bcd954af58163cf603f68c7d  virgl-guest.tar' | sha256sum -c -
+    echo 'c215aa5f8dba3d1e94ebb41e9f27e628964a826a4b22062526854ac80c13f117  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

@@ -15,11 +15,15 @@
 #define UML_EXT_SEMAPHORE (1u << 16)
 #define UML_REPLICATED_EXT (1u << 17)
 #define UML_REPLICATED_FEATURE (1u << 18)
+#define UML_INTEROP_API (1u << 23)
 #define UML_RESOLVE_API (1u << 24)
 #define UML_SHADER_API (1u << 25)
 #define UML_TIMELINE_API (1u << 26)
 #define UML_EXT_API (1u << 27)
 enum { EXT_LEASE = 840, EXT_BUFFER_CAPS, EXT_ALLOC, EXT_PUBLISH, EXT_SEM_EXPORT, EXT_SEM_IMPORT };
+enum { EXT_IMAGE_CAPS = 850, EXT_IMAGE_CREATE, EXT_IMAGE_REQUIREMENTS, EXT_IMAGE_ALLOC };
+/* 2D optimal, one level/layer/sample, exclusive sharing, no image flags. */
+struct ext_image_desc { uint32_t format, width, height, usage; };
 struct ext_ticket { uint32_t magic, driver; uint8_t key[32]; };
 struct ext_alloc {
     uint64_t device, size, buffer;

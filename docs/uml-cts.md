@@ -11,7 +11,7 @@
 | x86_64 | `registry.freedesktop.org/mesa/mesa/debian/x86_64_test-vk@sha256:a8390b4f51d8a750a0f3d3e376ed0ea660a9c32cc8ffa2e9c8dcef296b7b38e5` | `98a50f91795d6a431f3ea1f980923661a0363c1ec614607c300586dff371bd7b` |
 | ARM64 | `registry.freedesktop.org/mesa/mesa/debian/arm64_test-vk@sha256:430ebd56e9c27b4b7e3eb6b330641aaa6a8f9967f01439f4ecb71a490fe31562` | `bc37d4f5fedf9eba52547b4f4c36e4353ef71e187d21bafcb29f99f9a94ccd1e` |
 
-两份镜像最后一层的 SHA-256 分别为 `1301c2f6a1083377b219135a764da13f4654f575b7380b15bb7c4676f57875b5` 和 `8ebfee3c27a7777ad48ff6a4ce9365a1995c4cc7fd6a54b33114f03ba7d5cb20`。提取 `deqp-vk/external/vulkancts/modules/vulkan/` 时保留整个目录，尤其是同目录的 `vulkan/amber/compute/`。镜像中的 `deqp-vk-main` 使用不同的提交和用例数。
+两份镜像最后一层的 SHA-256 分别为 `1301c2f6a1083377b219135a764da13f4654f575b7380b15bb7c4676f57875b5` 和 `8ebfee3c27a7777ad48ff6a4ce9365a1995c4cc7fd6a54b33114f03ba7d5cb20`。提取 `deqp-vk/external/vulkancts/modules/vulkan/` 时保留整个目录，尤其是同目录的 `vulkan/amber/compute/` 和 `vulkan/amber/binding_model/dynamic_offset/`。镜像中的 `deqp-vk-main` 使用不同的提交和用例数。
 
 ## 主机复现
 
@@ -19,7 +19,7 @@
 
 ```sh
 export WARP_TEST_VK_CTS=/opt/deqp-vk/external/vulkancts/modules/vulkan/deqp-vk
-for suite in quick commands compute resolve api driver; do
+for suite in quick commands compute resolve descriptor secondary sync order api driver; do
     WARP_VK_CTS_SET=$suite bash scripts/test-uml-vulkan || exit 1
 done
 ```
@@ -33,20 +33,64 @@ WSL2 Debian 13 x86_64，Lavapipe `llvmpipe (LLVM 19.1.7, 256 bits)`。下表每�
 | 组 | 覆盖内容 | 原生 Lavapipe | UML ICD + Lavapipe |
 | --- | --- | --- | --- |
 | `quick` | API 版本、入口、独立属性、RGBA8 图像格式查询 | 161 / 0 / 0 | 161 / 0 / 0 |
-| `api` | 版本、`api.info`、设备初始化 | 5,972 / 391 / 0 | 5,963 / 400 / 0 |
-| `commands` | 命令缓冲区、对象和私有数据、基础同步、填充更新、格式标记、维护功能、空句柄和基本绘制 | 482 / 95 / 0 | 472 / 105 / 0 |
+| `api` | 版本、`api.info`、设备初始化 | 5,972 / 391 / 0 | 5,964 / 399 / 0 |
+| `commands` | 命令缓冲区、对象和私有数据、基础同步、格式标记、维护、空句柄和基本绘制 | 482 / 95 / 0 | 481 / 96 / 0 |
 | `compute` | 基本计算、内建变量、间接分发 | 96 / 24 / 0 | 96 / 24 / 0 |
 | `resolve` | 深度及模板解析属性和 32×32、4 倍采样用例 | 37 / 526 / 0 | 37 / 526 / 0 |
 | `driver` | 驱动名称、标识和认证版本 | 4 / 0 / 1 | 4 / 0 / 1 |
-| 去重合计 | 共 7,628 项 | 6,591 / 1,036 / 1 | 6,572 / 1,055 / 1 |
+| `secondary` | 动态渲染中的次级命令、未用附件和 D32 深度解析 | 1,058 / 15 / 0 | 1,058 / 15 / 0 |
+| `descriptor` | 内联统一块、更新、复制、动态偏移、描述符组合和阶段 | 380 / 0 / 0 | 319 / 61 / 0 |
+| `order` | 同步 1 和同步 2 中 16 KiB 缓冲区信号顺序 | 102 / 68 / 0 | 102 / 68 / 0 |
+| `sync` | 同步 1/2 的 smoke、等待及基础子组 | 242 / 13 / 0 | 242 / 13 / 0 |
+| 去重合计 | 共 9,506 项，`api` 已包含全部 161 项 `quick` | 8,373 / 1,132 / 1 | 8,303 / 1,202 / 1 |
 
 - 旧版 `3acdadf` 的单实例限制使 `quick` 中 160 项失败。修复多实例调度后仍有 5 项失败，分别涉及错误返回时没有清零图像格式属性、Vulkan 内存模型独立特性、子组旋转能力不一致，以及两个函数查询测试。现已通过 161 项。主机还交叉测试旧版和当前版的客体与宿主，双向计算与映射均通过。
-- `commands` 中 `bad_inheritance_info_random` 暴露主命令缓冲区错误读取应忽略的继承信息。现在根据分配时保存的级别只读取次级命令缓冲区的继承信息。补充 `VK_EXT_private_data` 的设备入口后，40 个私有数据用例不再因扩展缺失失败。剩余 105 项不支持中，95 项原生也不支持，主要缺少专用计算队列等。UML 额外缺少嵌套命令缓冲区、内联统一块和着色器对象。
-- `compute` 在加入 `VK_EXT_shader_replicated_composites` 之前为 78 / 42 / 0。新协议仅在驱动同时公布扩展和特性时启用。最后 24 个不支持项涉及队列、协作矩阵及浮点非规格化值保留。`resolve` 在两个入口中均有大量未支持项，涉及解析模式组合和图像格式。`api` 的额外 9 个不支持项涉及线条光栅化、全局队列优先级、内联统一块、主机外部内存、顶点属性除数、变换反馈、robustness2 和 Roadmap 2022。
+- `commands` 中 `bad_inheritance_info_random` 暴露主命令缓冲区错误读取应忽略的继承信息。现在根据分配时保存的级别只读取次级命令缓冲区的继承信息。补充 `VK_EXT_private_data` 的设备入口后，40 个私有数据用例不再因扩展缺失失败。本轮新增 5 个嵌套命令缓冲区、4 个内联统一块用例通过。剩余 96 项中，95 项原生也不支持，另 1 项为着色器对象功能。
+- `compute` 在加入 `VK_EXT_shader_replicated_composites` 之前为 78 / 42 / 0。新协议仅在驱动同时公布扩展和特性时启用。最后 24 个不支持项涉及队列、协作矩阵及浮点非规格化值保留。`resolve` 在两个入口中均有大量未支持项，涉及解析模式组合和图像格式。`api` 的额外 8 个不支持项涉及线条光栅化、全局队列优先级及其查询、主机外部内存、顶点属性除数、变换反馈、robustness2 和 Roadmap 2022。
 - `driver` 唯一失败项为 `dEQP-VK.api.driver_properties.conformance_version`。Lavapipe 自报的一致性版本低于正在使用的 API 版本，绕过 UML 直接运行同样失败。保留真实驱动报告和非零测试退出码。
+- 单独用 Vulkan 验证层 1.4.370 运行 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan` 通过，该次未开启 CTS。另用验证层 1.4.309 运行 CTS 1.4.1.1 的 18 个嵌套命令和内联统一块用例，两侧均通过全部 18 项。两侧的两个 `maintenance3_check` 可变计数用例都会触发验证消息 08004。用例将内联统一块 `descriptorCount` 设为 1,000,000 字节，超过查询到的 `maxInlineUniformBlockSize` 4,096 字节。这里保留 CTS 与验证层各自的结果。
+- `descriptor` 的 61 项不支持中，60 项需要 `VK_KHR_acceleration_structure`，1 项需要 `VK_EXT_descriptor_buffer`。9 个内联统一块用例全部通过。两侧 `secondary` 的 15 个不支持项中，9 项超出附件数量限制，6 项涉及解析模式组合。`order` 的 68 项均缺少支持指定读取操作的队列。`sync` 的 13 项不支持用例与原生一致。
+- `secondary`、`descriptor`、`order` 和 `sync` 各自比较了完整原生与客体用例名集合。新增特性均用双端 `interop_api` 握手保护，旧服务端及旧 ICD 收到的能力位、消息格式保持原样。将旧客体 ICD 配新服务端和新客体 ICD 配旧服务端分别运行 `commands`，均维持旧基线 472 / 105 / 0。
 - `api` 大组在新增着色器特性和深度解析协议后完整复跑。随后平板上的 Turnip 暴露了一处大描述符布局查询问题。Khronos 的 [maintenance3_check.descriptor_set](https://github.com/KhronosGroup/VK-GL-CTS/blob/vulkan-cts-1.4.1.1/external/vulkancts/modules/vulkan/api/vktApiMaintenance3Check.cpp) 根据设备限制查询 8,388,608 个采样器，`pImmutableSamplers` 为空。以前封送层按 64 MiB 计算了并未传输的数组，触发 16 MiB 报文上限并断开连接。现在只有实传数组才会检查字节数。`scripts/test-uml-vulkan` 增加了相同计数的查询及随后的 `R4G4`、`RGBA8` 格式查询，主机修复前失败、修复后通过，重跑 `commands` 的统计与表中一致。未运行完整 mustpass 列表。
 
-## 2026-12-17 ARM64 平板记录
+## Adreno 840 上的 Turnip 像素偏差
+
+在荣耀 MagicPad3 Pro 13.3 的 UML 环境中，Turnip 26.3.2 间歇性出现 `dEQP-VK.binding_model.descriptor_update.random.uniform_buffer` 像素偏差。[Khronos 用例](https://github.com/KhronosGroup/VK-GL-CTS/blob/vulkan-cts-1.4.1.1/external/vulkancts/modules/vulkan/binding_model/vktBindingDescriptorUpdateTests.cpp#L1132-L1324) 连续提交 1,000 轮绘制，每轮等待完成，载入和保存同一张 64 × 64 的 RGBA16F 颜色附件，最后一次性复制到主机可见缓冲区。按用例的固定随机种子重放后，预期 RGB 为 `(-418, -639, -221)`。三份失败日志的 PNG 都只有第 0–7 和 16–23 行符合预期，其余 3,072 个像素在每张图内呈相同的偏色，不同轮次偏差不同。
+
+旧版全量映射、关闭 UBWC 和线性图像下都出现了相同现象。分别增加颜色附件屏障和全命令屏障也未解决问题。诊断用 ICD 将该用例的命令缓冲区设为允许同时使用，使 Turnip 绕过自动调优并选择 SYSMEM，连续 6 次通过。这些试验缩小了问题范围，尚未确认具体丢失累积颜色的硬件步骤。
+
+[`turnip-uml.patch`](../upstream/turnip-uml.patch) 在 Turnip 选择渲染模式时，仅对 Adreno 840 的单子通道、单采样、无深度和模板附件、含 `VK_FORMAT_R16G16B16A16_SFLOAT` 且同时要求 `LOAD` 和 `STORE` 的颜色附件优先选用 SYSMEM。保留原有强制使用 GMEM 的条件，正式 ICD 不改应用的命令缓冲区使用标志。可通过 `--deqp-case=dEQP-VK.binding_model.descriptor_update.random.uniform_buffer` 多次复测，再回归 `descriptor` 组。
+
+## 2026-12-17 ARM64 平板记录 · v17r7
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，Adreno 840，6 核、4096 MiB UML。每格依次为通过、不支持、失败。使用相同的 ARM64 CTS 1.4.1.1，比对两边八组的全部用例名。与 v17r6 相比新增 `descriptor`、`secondary`、`sync` 和 `order`，`driver` 的不同版本对照保留在 v17r6 记录中，本表未重复运行。
+
+| 组 | 高通系统驱动 512.842.53 | Turnip 26.3.2（含 RGBA16F 修复） |
+| --- | --- | --- |
+| `quick` | 161 / 0 / 0 | 161 / 0 / 0 |
+| `commands` | 547 / 30 / 0 | 487 / 90 / 0 |
+| `compute` | 99 / 21 / 0 | 97 / 23 / 0 |
+| `resolve` | 61 / 502 / 0 | 37 / 526 / 0 |
+| `descriptor` | 318 / 62 / 0 | 312 / 67 / 1 |
+| `secondary` | 2 / 1,071 / 0 | 1,058 / 15 / 0 |
+| `sync` | 249 / 6 / 0 | 245 / 10 / 0 |
+| `order` | 170 / 0 / 0 | 102 / 68 / 0 |
+| 每驱动共 3,299 项 | 1,607 / 1,692 / 0 | 2,499 / 799 / 1 |
+
+- 系统驱动使用 SHA-256 为 `994aa5f6e99c7b97188a77c37b6c59b8308a2c302809ac5ab79e000afd1499cd` 的隔离包，Turnip 使用 `76074f7eb51ac0eb3e5d720bd31eefcbeda78f8d55c591f6a05374b8bf193243`。后者替换了 Turnip 库。两次的客体 ICD、宿主渲染器和系统驱动一致。两边 `commands` 的 4 个内联统一块用例均通过。Turnip 的 5 个嵌套命令缓冲区用例通过，高通均报告不支持。高通 `secondary` 中 1,066 项缺少动态渲染未用附件能力，另 5 项涉及解析。
+- Turnip 的 `sync` 初测在 800 秒时限内没有跑完。正式统计将 253 项与 `internally_synchronized_objects.pipeline_cache_compute`、`pipeline_cache_graphics` 分开执行，后两项给 2,100 秒时限，两项均通过。复核每份 QPA 的会话结束标记、结果与用例名，合并两份日志，确认 255 个用例与系统驱动逐项相同。
+- RGBA16F 修复后的 `descriptor_update.random.uniform_buffer` 独跑 12 次均通过。表内 `descriptor` 的失败发生在 `descriptor_copy.graphics_uab.combined_image_sampler_5`。另跑 4 次 `graphics_uab.*`，每次均为 74 / 1 / 0。与流水线缓存压力测试并行再跑完整描述符组，三轮依次为 313 / 67 / 0、312 / 67 / 1、312 / 67 / 1。两次失败分别为 `graphics.storage_image_array1` 和 `graphics_uab.combined_image_sampler_array0`。三份失败图的 4,096 个像素均为 RGBA `(255, 0, 255, 0)`，对应[描述符复制测试](https://github.com/KhronosGroup/VK-GL-CTS/blob/vulkan-cts-1.4.1.1/external/vulkancts/modules/vulkan/binding_model/vktBindingDescriptorCopyTests.cpp)中着色器的校验失败分支。
+- 停止并行压力后再跑三轮 `descriptor`，依次为 312 / 67 / 1、310 / 67 / 3、313 / 67 / 0。涉及 `graphics.combined_image_sampler_6`、`descriptor_update.samplerless.input_attachment_sampler_one_set_1`、`compute.combined_image_sampler_4`、`graphics.input_attachment_4`。单独执行仍有波动，复测结果未覆盖原始失败或累加进表。
+
+### Turnip 清除路径复测
+
+多次出错的图像复制用例使用 `vkCmdClearColorImage` 初始化 `R32_SFLOAT` 图像，再交给计算着色器或片段着色器读取。最终 [Turnip 补丁](../upstream/turnip-uml.patch)修改 `use_generic_clear_for_image_clear`，仅在 Adreno 840 的两个芯片 ID（`0x44050a31` 和 `0x44050a21`）上，对单采样 2D `R32_SFLOAT` 图像选用 CP 2D 清除。其他格式保留驱动的默认选择。没有改写应用提交的屏障或替换 CTS 的输出。
+
+使用[最终隔离包](verification.md)重复 `descriptor` 七轮。每轮均为 313 通过、67 不支持、0 失败。对照每份 QPA，七轮各有相同的 380 个用例。将修复前失败的 7 个用例按原名取出，单独重复 12 轮，84 次均通过。`samplerless.input_attachment_sampler_one_set_1` 的输入是 RGBA8，未走这项 R32F 修复。其间歇性错误的具体原因仍未确认。上述复测期间没有同时跑流水线缓存压力测试。未把重复执行计为新增覆盖。
+
+最终隔离包共复跑 **3,297 项，2,498 通过、799 不支持、0 失败**。除 `descriptor` 取首轮完整日志外，`quick`、`commands`、`compute`、`resolve`、`order`、`secondary` 和 `sync` 也使用本次独立日志。`sync` 复跑 253 项，243 通过、10 不支持。计算和图形流水线缓存两项压力测试仅在上表的驱动上运行，未计入最终包复测。按名称对比共同的 3,297 项，唯一变化为 `descriptor_copy.graphics_uab.combined_image_sampler_5` 从失败变为通过。
+
+## 2026-12-17 ARM64 平板记录 · v17r6
 
 荣耀 MagicPad3 Pro 13.3，Android 17，Adreno 840。UML 客体加载 `v17r6` 工具。使用上表 ARM64 版 Vulkan CTS 1.4.1.1。每格依次为通过、不支持、失败。两套驱动分开统计。
 
@@ -77,4 +121,10 @@ for driver in vulkan14 turnip14; do
     uml-gpu --"$driver" env LD_PRELOAD=/usr/local/lib/uml-gpu/libvulkan_uml.so \
         ./deqp-vk --deqp-case="$cases" --deqp-log-filename="$driver.qpa" || exit 1
 done
+```
+
+把同一轮中分开运行的 QPA 日志复制到构建机。以下示例分别从两个目录读取同一组用例，要求每个目录内的文件没有重复用例。重试产生的日志要单独保存。脚本检查两侧用例名集合一致，打印逐文件和合计状态。用例失败、日志截断、用例重复或两侧集合不一致时返回非零。两边都漏跑相同的用例时，仍需对照原始用例列表。
+
+```sh
+python3 scripts/uml-vulkan/cts.py --check-qpa system/*.qpa --against turnip/*.qpa
 ```

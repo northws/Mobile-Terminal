@@ -10,7 +10,7 @@ static void negotiate_api(void) {
     }
     /* The original 1.4 client compares the entire word with >= 1.4. */
     uint32_t reply = active_api;
-    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API;
+    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API | UML_INTEROP_API;
     output(&reply, sizeof(reply));
 }
 static bool copy_aware, shader_aware, resolve_aware;
@@ -44,6 +44,13 @@ static void query14(uint32_t op) {
         /* An older guest validates the returned aggregate against its own
          * allowlist on vkCreateDevice. Hide newer bits until negotiated. */
         if (!shader_aware) supported.v13.pipelineCreationCacheControl = VK_FALSE;
+        if (!interop_api) {
+            supported.v12.shaderOutputViewportIndex = VK_FALSE;
+            supported.v12.shaderOutputLayer = VK_FALSE;
+            supported.v12.separateDepthStencilLayouts = VK_FALSE;
+            supported.v13.inlineUniformBlock = VK_FALSE;
+            supported.v13.descriptorBindingInlineUniformBlockUpdateAfterBind = VK_FALSE;
+        }
         if (!copy_aware) {
             supported.v14.hostImageCopy = VK_FALSE;
             if (!recycle) {
@@ -79,6 +86,8 @@ static void receive_features14(VkDeviceCreateInfo *ci) {
     struct feature14 raw;
     input(&raw, sizeof(raw));
     *f = filter_features14(&raw);
+    if (!interop_api && (f->v13.inlineUniformBlock || f->v13.descriptorBindingInlineUniformBlockUpdateAfterBind ||
+        f->v12.shaderOutputViewportIndex || f->v12.shaderOutputLayer || f->v12.separateDepthStencilLayouts)) fail();
     f->v12.pNext = &f->v13;
     f->v13.pNext = &f->v14;
     f->v14.pNext = (void *)ci->pNext;
@@ -146,4 +155,35 @@ static void receive_descriptor_counts(VkDescriptorSetAllocateInfo *info, uint32_
     counts->descriptorSetCount = info->descriptorSetCount;
     counts->pDescriptorCounts = pull(checked_size(info->descriptorSetCount, 4));
     info->pNext = counts;
+}
+static void receive_inline_pool(VkDescriptorPoolCreateInfo *ci) {
+    if (incoming.pos == incoming.len) return;
+    VkDescriptorPoolInlineUniformBlockCreateInfo *pool = alloc_zero(sizeof(*pool));
+    pool->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO;
+    input(&pool->maxInlineUniformBlockBindings,4);
+    ci->pNext = pool;
+}
+static void receive_inline_write(VkWriteDescriptorSet *write) {
+    if (write->descriptorType != VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) return;
+    if (!interop_api || !write->descriptorCount || ((write->descriptorCount | write->dstArrayElement) & 3)) fail();
+    VkWriteDescriptorSetInlineUniformBlock *block = alloc_zero(sizeof(*block));
+    block->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK;
+    block->dataSize = write->descriptorCount;
+    block->pData = pull(block->dataSize);
+    write->pNext = block;
+}
+static void receive_inheritance(VkCommandBufferBeginInfo *begin) {
+    if (incoming.pos == incoming.len) return;
+    if (!begin->pInheritanceInfo || !(begin->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) ||
+        begin->pInheritanceInfo->renderPass) fail();
+    VkCommandBufferInheritanceRenderingInfo *info = alloc_zero(sizeof(*info));
+    info->sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO;
+    input(&info->flags,4);
+    input(&info->viewMask,4);
+    input(&info->depthAttachmentFormat,4);
+    input(&info->stencilAttachmentFormat,4);
+    input(&info->rasterizationSamples,4);
+    input(&info->colorAttachmentCount,4);
+    if (info->colorAttachmentCount) info->pColorAttachmentFormats = pull(checked_size(info->colorAttachmentCount,4));
+    ((VkCommandBufferInheritanceInfo *)begin->pInheritanceInfo)->pNext = info;
 }

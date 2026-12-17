@@ -324,7 +324,7 @@ static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, u
     return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
 }
 static uint32_t guest_api(void);
-static bool resolve_api;
+static bool resolve_api, interop_api;
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
@@ -334,7 +334,7 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
     uint32_t bits;
     output(&bits, sizeof(bits));
     end_call();
-    VkExtensionProperties props[21] = {
+    VkExtensionProperties props[28] = {
         {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
         {VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION},
         {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION},
@@ -346,7 +346,20 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         {VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION},
         {VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_SPEC_VERSION},
     };
-    unsigned count = sizeof(props)/sizeof(*p) - 11;
+    unsigned count = sizeof(props)/sizeof(*p) - 18;
+    if (interop_api) {
+        props[count++] = (VkExtensionProperties){VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_SPEC_VERSION};
+        props[count++] = (VkExtensionProperties){VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION};
+        props[count++] = (VkExtensionProperties){VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME, VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_SPEC_VERSION};
+        if (bits & UML_VIEWPORT_EXT) props[count++] = (VkExtensionProperties){
+            VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME,VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_SPEC_VERSION};
+    }
+    if (interop_api && (bits & UML_UNUSED_EXT)) props[count++] = (VkExtensionProperties){
+        VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME, VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_SPEC_VERSION};
+    if (interop_api && (bits & UML_NESTED_EXT)) props[count++] = (VkExtensionProperties){
+        VK_EXT_NESTED_COMMAND_BUFFER_EXTENSION_NAME, VK_EXT_NESTED_COMMAND_BUFFER_SPEC_VERSION};
+    if (interop_api && (bits & UML_INLINE_EXT)) props[count++] = (VkExtensionProperties){
+        VK_EXT_INLINE_UNIFORM_BLOCK_EXTENSION_NAME, VK_EXT_INLINE_UNIFORM_BLOCK_SPEC_VERSION};
     if (bits & UML_REPLICATED_EXT) props[count++] = (VkExtensionProperties){
         VK_EXT_SHADER_REPLICATED_COMPOSITES_EXTENSION_NAME, VK_EXT_SHADER_REPLICATED_COMPOSITES_SPEC_VERSION};
     if (guest_api() >= VK_API_VERSION_1_4) props[count++] = (VkExtensionProperties){
@@ -458,8 +471,30 @@ static void send_formats(const void *chain) {
 }
 /* Preserve optional depth/stencil resolves without sending any pointers.
  * Only subpasses with a resolve chain append records to the existing call. */
+static void send_stencil_reference(const VkAttachmentReference2 *ref, uint32_t kind, uint32_t i, uint32_t j) {
+    if (!ref || !interop_api) return;
+    const VkAttachmentReferenceStencilLayout *layout = find_next(ref->pNext,VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT);
+    if (!layout) return;
+    input(&kind,4);
+    input(&i,4);
+    input(&j,4);
+    input(&layout->stencilLayout,4);
+}
 static void send_resolves(const VkRenderPassCreateInfo2 *ci) {
+    if (interop_api) for (uint32_t i=0; i<ci->attachmentCount; ++i) {
+        const VkAttachmentDescriptionStencilLayout *desc = find_next(ci->pAttachments[i].pNext,
+            VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT);
+        if (!desc) continue;
+        input(&(uint32_t){STENCIL_DESCRIPTION},4);
+        input(&i,4);
+        input(&desc->stencilInitialLayout,4);
+        input(&desc->stencilFinalLayout,4);
+    }
     for (uint32_t i=0; i<ci->subpassCount; ++i) {
+        const VkSubpassDescription2 *sub = ci->pSubpasses+i;
+        send_stencil_reference(sub->pDepthStencilAttachment,STENCIL_DEPTH,i,0);
+        for (uint32_t j=0; j<sub->inputAttachmentCount; ++j)
+            send_stencil_reference(sub->pInputAttachments+j,STENCIL_INPUT,i,j);
         const VkSubpassDescriptionDepthStencilResolve *resolve = find_next(ci->pSubpasses[i].pNext,
             VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
         if (!resolve) continue;
@@ -471,6 +506,7 @@ static void send_resolves(const VkRenderPassCreateInfo2 *ci) {
             input(&ref->attachment,4);
             input(&ref->layout,4);
             input(&ref->aspectMask,4);
+            send_stencil_reference(ref,STENCIL_RESOLVE,i,0);
         }
     }
 }
@@ -494,6 +530,7 @@ static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) 
 #include "client14.h"
 #include "external-client.h"
 #include "host-copy.h"
+#include "image-client.h"
 #include "client.inc"
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name) {
     return wrap_vkGetInstanceProcAddr(instance, name);

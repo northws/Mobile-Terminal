@@ -9,12 +9,13 @@ static bool negotiate_api(void) {
     call_host(NEGOTIATE_API);
     output(&version, sizeof(version));
     /* Do not dispatch new opcodes into a pre-resource renderer. */
-    if (!(version & UML_COPY_BIT) || (version & ~(UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API)) < VK_API_VERSION_1_4) return false;
+    if (!(version & UML_COPY_BIT) || (version & ~(UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API | UML_INTEROP_API)) < VK_API_VERSION_1_4) return false;
     timeline_api = (version & UML_TIMELINE_API) != 0;
     external_api = (version & UML_EXT_API) != 0;
     shader_api = (version & UML_SHADER_API) != 0;
     resolve_api = (version & UML_RESOLVE_API) != 0;
-    if (shader_api) input(&(uint32_t){UML_SHADER_API | (version & UML_RESOLVE_API)},4);
+    interop_api = shader_api && (version & UML_INTEROP_API) != 0;
+    if (shader_api) input(&(uint32_t){UML_SHADER_API | (version & (UML_RESOLVE_API | UML_INTEROP_API))},4);
     call_host(COPY_CAPS);
     check_end();
     return true;
@@ -60,7 +61,11 @@ static void send_semaphore(const VkSemaphoreCreateInfo *info, uint32_t count) {
     const VkSemaphoreTypeCreateInfo *s = find_next(info->pNext, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
     if (s) { input(&s->semaphoreType, 4); input(&s->initialValue, 8); }
     const VkExportSemaphoreCreateInfo *ex = find_next(info->pNext,VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO);
-    if (timeline_api && ex && ex->handleTypes) input(&ex->handleTypes,4);
+    if (timeline_api && ex && ex->handleTypes) {
+        /* Legacy streams always put the payload type before export flags. */
+        if (!s) { input(&(uint32_t){VK_SEMAPHORE_TYPE_BINARY},4); input(&(uint64_t){0},8); }
+        input(&ex->handleTypes,4);
+    }
 }
 static void send_timeline(const VkSubmitInfo *infos, uint32_t count) {
     for (uint32_t i=0; i<count; ++i) {
@@ -102,4 +107,32 @@ static void send_descriptor_counts(const VkDescriptorSetAllocateInfo *info, uint
     if (!counts || !counts->descriptorSetCount) return;
     if (counts->descriptorSetCount != info->descriptorSetCount || !counts->pDescriptorCounts) fail();
     input(counts->pDescriptorCounts, checked_size(info->descriptorSetCount, 4));
+}
+static void send_inline_pool(const VkDescriptorPoolCreateInfo *ci) {
+    const VkDescriptorPoolInlineUniformBlockCreateInfo *pool = find_next(ci->pNext,
+        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO);
+    if (pool) input(&pool->maxInlineUniformBlockBindings, 4);
+}
+/* In this descriptor type the count is a byte count, not a handle count. */
+static void send_inline_write(const VkWriteDescriptorSet *write, const void *chain) {
+    if (write->descriptorType != VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) return;
+    const VkWriteDescriptorSetInlineUniformBlock *block = find_next(chain,
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK);
+    if (!interop_api || !block || !block->pData || !block->dataSize ||
+        (block->dataSize & 3) || block->dataSize != write->descriptorCount) fail();
+    input(block->pData, block->dataSize);
+}
+static void send_inheritance(const VkCommandBufferBeginInfo *begin) {
+    if (!begin->pInheritanceInfo || !(begin->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) ||
+        begin->pInheritanceInfo->renderPass) return;
+    const VkCommandBufferInheritanceRenderingInfo *info = find_next(begin->pInheritanceInfo->pNext,
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO);
+    if (!info) return;
+    input(&info->flags,4);
+    input(&info->viewMask,4);
+    input(&info->depthAttachmentFormat,4);
+    input(&info->stencilAttachmentFormat,4);
+    input(&info->rasterizationSamples,4);
+    input(&info->colorAttachmentCount,4);
+    if (info->colorAttachmentCount) input(info->pColorAttachmentFormats,checked_size(info->colorAttachmentCount,4));
 }

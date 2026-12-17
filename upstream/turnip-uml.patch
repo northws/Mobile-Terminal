@@ -16,3 +16,51 @@
 -		HMI;
 +		HMI;
 +		vk_icdGetInstanceProcAddr;
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1834,7 +1834,28 @@
+    if (pass->has_msrtss)
+       return forced("Uses MSRTSS", render_mode::GMEM);
+
++   /* A840 occasionally loses accumulated color in horizontal bands when
++    * switching render modes across repeated RGBA16F load/store passes.
++    * Keep this case in sysmem without changing other devices or formats.
++    */
++   const uint32_t chip_id = cmd_buffer->device->physical_device->dev_id.chip_id;
++   if ((chip_id == 0x44050a31 || chip_id == 0x44050a21) &&
++       pass->subpass_count == 1) {
++      const tu_subpass &subpass = pass->subpasses[0];
++      if (subpass.samples == VK_SAMPLE_COUNT_1_BIT &&
++          subpass.depth_stencil_attachment.attachment == VK_ATTACHMENT_UNUSED) {
++         for (uint32_t i = 0; i < subpass.color_count; ++i) {
++            const uint32_t idx = subpass.color_attachments[i].attachment;
++            if (idx == VK_ATTACHMENT_UNUSED)
++               continue;
++            const tu_render_pass_attachment &att = pass->attachments[idx];
++            if (att.format == VK_FORMAT_R16G16B16A16_SFLOAT && att.load && att.store)
++               return forced("A840 RGBA16F load/store", render_mode::SYSMEM);
++         }
++      }
++   }
++
+    /* SYSMEM is always a safe default mode when we can't fully engage the autotuner. From testing, we know that for an
+     * incorrect decision towards SYSMEM tends to be far less impactful than an incorrect decision towards GMEM, which
+     * can cause significant performance issues.
+     */
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -4412,6 +4412,14 @@
+                                   struct tu_image *image)
+ {
+    const struct fd_dev_info *info = cmd->device->physical_device->info;
++   /* Use CP 2D on A840 to avoid stale R32F samples after generic clears. */
++   const uint32_t chip_id = cmd->device->physical_device->dev_id.chip_id;
++   if ((chip_id == 0x44050a31 || chip_id == 0x44050a21) &&
++       image->vk.format == VK_FORMAT_R32_SFLOAT &&
++       image->vk.image_type == VK_IMAGE_TYPE_2D &&
++       image->layout[0].nr_samples == 1)
++      return false;
++
+    return info->props.has_generic_clear &&
+           /* Clearing VK_FORMAT_R8G8_* with fast-clear value, certain
+            * dimensions (e.g. 960x540), and having GMEM renderpass afterwards
