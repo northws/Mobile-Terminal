@@ -32,9 +32,16 @@
  }
 
  static int
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -53,3 +53,4 @@
+    bool uml_present, uml_wayland;
++   bool uml_video_probed, uml_video_async;
+    bool uml_reported;
+    uint32_t uml_status, uml_width, uml_height;
 --- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
 +++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
-@@ -762,3 +762,42 @@
+@@ -762,3 +762,73 @@
 
     return &vtws->base;
  }
@@ -46,6 +53,20 @@
 +#include "virgl/virgl_resource.h"
 +#include "pipe/p_context.h"
 +#include <sys/socket.h>
++#include <errno.h>
++
++static bool uml_video_io(int fd, void *data, size_t bytes, bool write_data)
++{
++   char *p = data;
++   while (bytes) {
++      ssize_t n = write_data ? send(fd, p, bytes, MSG_NOSIGNAL) : recv(fd, p, bytes, 0);
++      if (n < 0 && errno == EINTR) continue;
++      if (n <= 0) return false;
++      p += n;
++      bytes -= n;
++   }
++   return true;
++}
 +
 +extern bool virgl_uml_screen(struct pipe_screen *);
 +PUBLIC int uml_virgl_import_video(uint32_t, uint32_t, uint32_t, const unsigned char *);
@@ -69,11 +90,28 @@
 +      return -4;
 +   struct virgl_resource *res = virgl_resource(pt);
 +   ctx->pipe->flush(ctx->pipe, NULL, 0);
-+   uint32_t request[] = {7, 0x554d5636u, res->hw_res->res_handle, width, height, 0, 0, 0, 0};
++   /* Probe once per winsys with no resource or ticket. Legacy peers
++    * return an ordinary invalid-resource status, never the echo. */
++   const uint32_t async = 0x554d4131u;
++   if (!vws->uml_video_probed) {
++      const char *mode = getenv("UML_VIDEO_ASYNC");
++      if (!mode || strcmp(mode, "0")) {
++         uint32_t probe[] = {7, 0x554d5636u, 0, async, 0, 0, 0, 0, 0};
++         uint32_t reply;
++         if (!uml_video_io(vws->sock_fd, probe, sizeof(probe), true) ||
++             !uml_video_io(vws->sock_fd, &reply, sizeof(reply), false)) return -5;
++         vws->uml_video_async = reply == async;
++      }
++      vws->uml_video_probed = true;
++   }
++   /* The vtest worker consumes this write before any subsequent sampling
++    * command, including in other contexts of the same share group. */
++   uint32_t words = vws->uml_video_async ? 8 : 7;
++   uint32_t request[] = {words, 0x554d5636u, res->hw_res->res_handle, width, height, 0, 0, 0, 0, async};
 +   memcpy(request+5, token, 16);
 +   uint32_t status = 0;
-+   if (send(vws->sock_fd, request, sizeof(request), MSG_NOSIGNAL) != sizeof(request) ||
-+       recv(vws->sock_fd, &status, sizeof(status), MSG_WAITALL) != sizeof(status)) return -5;
++   if (!uml_video_io(vws->sock_fd, request, (words + 2) * sizeof(uint32_t), true) ||
++       (!vws->uml_video_async && !uml_video_io(vws->sock_fd, &status, sizeof(status), false))) return -5;
 +   if (!status) virgl_resource_dirty(res, 0);
 +   return status;
 +}

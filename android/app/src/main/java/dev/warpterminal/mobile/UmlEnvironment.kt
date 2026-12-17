@@ -183,7 +183,11 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     // Called on the service main thread before accepting requests for this boot.
     fun beginSession() {
         check(!active)
-        prepareRunner()
+        active = true
+    }
+
+    // spawn runs on IO. No request may be submitted until guest is live.
+    private fun resetMarkers() {
         val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
             UmlAction.entries.map { "req-${it.request}" } +
             listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13", "wayland-gpu-v16", "wayland-gpu-v17", "wayland-gpu-v17r2", "wayland-gpu-v17r3", "wayland-gpu-v17r4", "wayland-gpu-v17r5", "wayland-gpu-v17r6", "wayland-gpu-v17r7", "wayland-gpu-v17r8",
@@ -193,13 +197,13 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
         }
         if (nativeWayland) File(control, "native-wayland").createNewFile()
-        active = true
     }
 
     override fun spawn(directory: String): Process {
         prepareRunner()
         if (!installed()) throw IOException("请先安装 UML Debian 环境")
         if (guest?.isAlive == true) throw IOException("UML 客体已在运行。请切回现有会话或正常关闭客体。")
+        resetMarkers()
         val grow = File(control, "grow-root")
         val requested = resources.diskGiB
         if (requested > minimumDiskGiB && !supportsGrowth) throw IOException("请先更新 UML 启动脚本")
@@ -282,8 +286,10 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     // Empty, fixed-name markers coalesce duplicate requests. No shell input crosses this boundary.
     fun desktop() = UmlDesktop(File(control, "apps.json"))
 
-    fun request(action: UmlAction, desktopKey: String? = null) {
-        check(active) { "UML 客体尚未启动" }
+    fun liveGuest() = guest?.takeIf { it.isAlive }
+
+    @Synchronized fun request(action: UmlAction, desktopKey: String? = null, session: Process? = guest) {
+        check(session != null && guest === session && session.isAlive) { "UML 客体尚未启动" }
         val marker = if (action == UmlAction.DESKTOP) {
             require(desktopKey != null && umlDesktopKey.matches(desktopKey))
             "req-app-$desktopKey"

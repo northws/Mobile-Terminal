@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 _Static_assert(sizeof(void *) == 8 && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "LP64 LE only");
 static _Noreturn void fail(void);
@@ -54,9 +55,51 @@ static size_t checked_size(size_t n, size_t unit) {
     if (n > MAX_PACKET / unit) fail();
     return n * unit;
 }
+/* Keep the wire format unchanged for older peers. sendmsg can complete
+ * inside either vector, including after an interrupted short write. */
+static void send_pair(void *header, size_t size, void *data, size_t bytes) {
+    struct iovec v[] = {{header,size},{data,bytes}};
+    struct msghdr msg = {.msg_iov=v, .msg_iovlen=bytes ? 2 : 1};
+    while (msg.msg_iovlen) {
+        ssize_t n = sendmsg(stream, &msg, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) fail();
+        size_t rest = n;
+        while (msg.msg_iovlen && rest >= msg.msg_iov->iov_len) {
+            rest -= msg.msg_iov->iov_len;
+            ++msg.msg_iov;
+            --msg.msg_iovlen;
+        }
+        if (rest) {
+            msg.msg_iov->iov_base = (char *)msg.msg_iov->iov_base + rest;
+            msg.msg_iov->iov_len -= rest;
+        }
+    }
+}
+#ifdef UML_SERVER_READAHEAD
+static struct { uint8_t data[65536]; size_t pos, end; } buffered;
+#endif
 static void transfer(void *ptr, size_t bytes, bool sending) {
     char *p = ptr;
     while (bytes) {
+#ifdef UML_SERVER_READAHEAD
+        if (!sending && (buffered.pos < buffered.end || bytes < sizeof(buffered.data))) {
+            if (buffered.pos == buffered.end) {
+                ssize_t got = recv(stream, buffered.data, sizeof(buffered.data), 0);
+                if (got < 0 && errno == EINTR) continue;
+                if (got <= 0) fail();
+                buffered.pos = 0;
+                buffered.end = got;
+            }
+            size_t copy = buffered.end - buffered.pos;
+            if (copy > bytes) copy = bytes;
+            memcpy(p, buffered.data + buffered.pos, copy);
+            buffered.pos += copy;
+            p += copy;
+            bytes -= copy;
+            continue;
+        }
+#endif
         ssize_t n = sending ? send(stream, p, bytes, MSG_NOSIGNAL) : recv(stream, p, bytes, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) fail();
@@ -68,12 +111,15 @@ static void transfer(void *ptr, size_t bytes, bool sending) {
  * Only the portion actually used is faulted in. Never send stale padding. */
 struct packet { _Alignas(8) uint8_t data[MAX_PACKET]; uint32_t len, pos; };
 static struct packet incoming, outgoing;
-static void *push(const void *p, size_t n) {
+static void *reserve_payload(size_t n) {
     uint32_t pos = outgoing.len, aligned = (pos + 7u) & ~7u;
     if (n > MAX_PACKET - aligned) fail();
     memset(outgoing.data + pos, 0, aligned - pos);
     outgoing.len = aligned + n;
-    return memcpy(outgoing.data + aligned, p, n);
+    return outgoing.data + aligned;
+}
+static void *push(const void *p, size_t n) {
+    return memcpy(reserve_payload(n), p, n);
 }
 static void *pull(size_t n) {
     uint32_t aligned = (incoming.pos + 7u) & ~7u;

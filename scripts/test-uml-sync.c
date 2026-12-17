@@ -17,16 +17,14 @@ static uint64_t uml_frame_id(uint8_t *buffer) { return *buffer; }
 static int receive_frame(int fd, bool fenced, uint8_t accept, uint8_t id, bool cached)
 {
     uint32_t h[7];
-    assert(recv(fd, h, sizeof(h), MSG_WAITALL) == sizeof(h));
+    uint64_t wire_id;
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(2*sizeof(int))]; } buf;
+    struct iovec iov[] = {{h,sizeof(h)},{&wire_id,sizeof(wire_id)}};
+    struct msghdr msg = {.msg_iov=iov, .msg_iovlen=2, .msg_control=buf.bytes, .msg_controllen=sizeof(buf)};
+    assert(recvmsg(fd, &msg, MSG_CMSG_CLOEXEC|MSG_WAITALL) == 36 && !(msg.msg_flags & MSG_CTRUNC));
+    assert(wire_id == id && h[4] == 2 && h[5] == 3 && h[6] == 4);
     assert(h[0] == 42 && h[1] == 480 && h[2] == 320 && h[3] ==
            ((fenced ? 0x574c0006u : 0x574c0004u) | (cached ? 32u : id ? 16u : 0u)));
-    uint64_t wire_id;
-    if (id) assert(recv(fd, &wire_id, sizeof(wire_id), MSG_WAITALL) == sizeof(wire_id) && wire_id == id);
-    uint8_t version;
-    union { struct cmsghdr align; char bytes[CMSG_SPACE(2*sizeof(int))]; } buf;
-    struct iovec iov = {&version, 1};
-    struct msghdr msg = {.msg_iov=&iov, .msg_iovlen=1, .msg_control=buf.bytes, .msg_controllen=sizeof(buf)};
-    assert(recvmsg(fd, &msg, MSG_CMSG_CLOEXEC) == 1 && version == 1 && !(msg.msg_flags & MSG_CTRUNC));
     struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
     assert(c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS);
     size_t size = (1u + fenced)*sizeof(int);

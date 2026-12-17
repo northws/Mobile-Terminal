@@ -53,3 +53,11 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `libhybris-chromium-egl.patch` 为 Chromium 的硬件探测和启动提供 Android 离屏 EGL 显示。ANGLE 会在缺少 DRM render node 时传入空的 GBM 设备句柄。补丁仅在 Chromium 启动器启用此适配时接受该请求，并通过 `eglGetProcAddress` 返回桥接库的扩展查询和签名匹配的 EXT 入口。
 - `libhybris-chromium-x11-compositing.patch` 让 ANGLE 通过 libhybris 查询 X11 的 EGL visual。Chromium 硬件合成模式会选择与 XWayland 合成窗口匹配的 ARGB8888 visual。窗口桥接失败时返回 EGL 错误，让 Chromium 可以回退。通过 `chrome://gpu`、TAWC 标签的动态图像以及 WebGL 1 和 2 像素读回验证。[Chromium X11 visual 选择](https://chromium.googlesource.com/chromium/src/+/main/ui/gfx/x/visual_manager.cc)
 - `libhybris-chromium-wayland-compositing.patch` 为 Chromium 进程内 GPU 打开原生 Wayland EGL 显示。ANGLE 将非空显示句柄标记为 GBM 时，应用显式启用的桥接会忽略该句柄，使用独立连接初始化 EGL，再通过原生窗口所属的 Wayland 连接提交缓冲区。通过 `chrome://gpu`、`android_wlegl` 缓冲区提交和 WebGL 1、2 像素读回验证。[Chromium Wayland EGL 输出](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc)
+
+## beta 的视频与呈现补丁，2026-12-18
+
+`chromium-uml-shared-image.patch` 和 `scripts/uml_video_decoder.h` 让已获消费者释放确认的纹理在同一视频流内复用。ANGLE 缓存 Mesa 导入入口。解码器合并发送并按 GPU 序列交付最多三个在途请求。失效的上下文、未验证的同步令牌和尺寸不符的图像不能复用。视频纹理通过 SharedImage 保留原始 AHB 与 EGLImage，独立于按显示释放信号回收的窗口池。
+
+`mesa-uml-video.patch` 与 `scripts/uml-video-render.c` 保留 7 字命令的状态回复。新客体以资源 0 和标记 `0x554d4131` 探测一次，收到相同标记后才可在原有序 vtest 连接发送带该尾字的 8 字命令。独立渲染进程先发布 GPU 栅栏再处理后续采样，导入失败时立即终止该进程。`UML_VIDEO_ASYNC=0` 可关闭探测。运行 `bash scripts/test-uml-video-sync` 检查协商、消息长度、错误退出和跨上下文等待。
+
+Android 私有扫描输出协议把尺寸、令牌、64 位缓冲区标识和可选文件描述符合并到一次 36 字节 `sendmsg`，首次 AHB 句柄另传。必须配套构建 `uml-send-frame.c` 和 `uml-present.rs`。客体 `uml_scanout_v1` 接口保持不变。Vulkan ICD 继续保留每条命令的回复语义，合并已预读的连续空回复。主机和设备结果见[验证记录](../docs/verification.md)。

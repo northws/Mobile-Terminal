@@ -95,7 +95,7 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 Beta16 的 BESS `vec0` 支持 7600 字节 MTU。umnetx 只在通往私有网关 4050、4051 和 4052 的 VirGL、Waypipe 和媒体 TCP 连接上使用 7560 字节 MSS。其他 TCP 连接继续使用 1460，UDP 仍受 1500 字节 MTU 限制。新启动脚本将默认路由 MTU 设为 1500。旧盘保留旧路由设置，升级启动脚本后生效。
 
-更新 Beta17 的客体 Mesa 后，可用 `uml-wayland env UML_VTEST_TCP=1 uml-gpu --chromium-uml` 对照原生 Wayland 的 VirGL 传输。Mesa 通过既有 UML 网关连接 Android 私有渲染器，省去客体的 `socat` 转发。连接失败时回退到原 Unix 套接字。X11、Waypipe、Vulkan ICD 和 MediaCodec 仍使用原传输。这个选项默认关闭，测试结果见[最大化时的验证记录](verification.md#030-beta17--已最大化时启动-chromium-gpu2026-12-17)。
+配套的 `uml-gpu` 默认设置 `UML_VTEST_TCP=1`。原生 Wayland Mesa 和 Vulkan ICD 通过既有 UML 网关 `10.0.2.2:4050` 直连 Android 私有渲染器，启用 `TCP_NODELAY`。Mesa 连接失败时重试原 Unix 套接字。设置 `UML_VTEST_TCP=0` 可让两者使用原转发路径。保留 `socat` 监听器供 X11、旧版工具和外部句柄租约使用。Waypipe 和 MediaCodec 使用各自的连接。
 
 [umnetx](https://github.com/AAQWQ11/umnetx/tree/b8a0db56d827bd21f776cb5ef1835383bfcf1d9b) 先在私有目录建立 `AF_UNIX/SOCK_SEQPACKET` 监听。UML 的 `vec0:transport=bess` 通过该连接交付以太网帧。客体使用 `10.0.2.15/24`、MAC `02:00:00:00:00:01`、网关 `10.0.2.2` 和 DNS `10.0.2.3`。辅助进程负责 ARP、DNS、TCP 和 UDP，使用 Android 普通网络套接字，无需宿主 TAP 或管理宿主 iptables。IPv6 未转发。ICMP 回应由辅助程序合成，不能用 ping 判断互联网可用性。
 

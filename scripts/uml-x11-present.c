@@ -8,6 +8,7 @@
 #include "uml-send-frame.c"
 #endif
 
+static uint32_t geometry_xid;
 static xcb_connection_t *uml_display(void)
 {
    static xcb_connection_t *conn;
@@ -29,6 +30,7 @@ static xcb_connection_t *uml_display(void)
       close(fd);
       return NULL;
    }
+   geometry_xid = 0;
    conn = xcb_connect_to_fd(fd, NULL);
    return xcb_connection_has_error(conn) ? NULL : conn;
 }
@@ -71,14 +73,29 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
    xcb_connection_t *c = uml_display();
    if (!c)
       return 3;
-   xcb_get_geometry_reply_t *geometry = xcb_get_geometry_reply(c, xcb_get_geometry(c, xid), NULL);
-   if (!geometry)
-      return 4;
-   uint8_t depth = geometry->depth;
-   bool match = geometry->width == w && geometry->height == h;
-   free(geometry);
-   if (!match || (depth != 24 && depth != 32))
-      return 5;
+   static uint32_t width, height;
+   static uint8_t depth;
+   xcb_generic_event_t *pending;
+   while ((pending = xcb_poll_for_event(c))) {
+      geometry_xid = 0;
+      free(pending);
+   }
+   if (geometry_xid != xid || width != w || height != h) {
+      uint32_t events = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+      // Pixmaps have geometry but cannot be watched. Issue both requests
+      // together and consume BadWindow locally, then bypass caching for them.
+      xcb_void_cookie_t watch = xcb_change_window_attributes_checked(c, xid, XCB_CW_EVENT_MASK, &events);
+      xcb_get_geometry_reply_t *geometry = xcb_get_geometry_reply(c, xcb_get_geometry(c, xid), NULL);
+      xcb_generic_error_t *error = xcb_request_check(c, watch);
+      geometry_xid = geometry && !error ? xid : 0;
+      free(error);
+      if (!geometry) return 4;
+      width = geometry->width;
+      height = geometry->height;
+      depth = geometry->depth;
+      free(geometry);
+   }
+   if (width != w || height != h || (depth != 24 && depth != 32)) return 5;
 
 #ifdef __ANDROID__
    AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id, NULL, NULL);
@@ -122,6 +139,7 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
    free(error);
    xcb_generic_event_t *event;
    while ((event = xcb_poll_for_event(c))) {
+      geometry_xid = 0;
       if (!event->response_type)
          failed = true;
       free(event);

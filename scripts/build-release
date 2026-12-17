@@ -16,6 +16,7 @@ fi
     tar -xOf virgl-guest.tar ./uml-gpu | cmp - "$root/scripts/uml-gpu"
     cmp ../upstream.txt "$root/upstream/revisions.env"
 )
+bash "$root/scripts/build-backend"
 run_gradle "$@" :app:clean :app:testReleaseUnitTest :app:assembleRelease
 unsigned=$root/android/app/build/outputs/apk/release/app-release-unsigned.apk
 apk=$artifacts/mobile-terminal-arm64-release.apk

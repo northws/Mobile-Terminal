@@ -6,6 +6,8 @@
 #include <endian.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include "gpu/command_buffer/service/scheduler.h"
+#include "base/task/bind_post_task.h"
 #include <algorithm>
 #include <array>
 #include "base/time/time.h"
@@ -47,7 +49,7 @@ class UmlVideoDecoder final : public VideoDecoder {
         std::fprintf(stderr, "UML-MediaCodec mode=%u frames=%u shared=%u pixel_bytes=%llu\n",
                      ahb_ ? 6u : 4u, outputs_, ahb_ ? outputs_ : 0u,
                      static_cast<unsigned long long>(pixel_bytes_));
-      ReportTimings();
+      pool_.reset();
       fd_.reset();
       outputs_ = 0;
       pixel_bytes_ = 0;
@@ -57,7 +59,7 @@ class UmlVideoDecoder final : public VideoDecoder {
       config_ = std::move(config);
       diagnostics_ = Flag("UML_MEDIACODEC_STATS");
       if (Flag("UML_MEDIACODEC_AHB") && !disable_ahb_) {
-        if (Import(std::nullopt, nullptr) && Connect(true)) return true;
+        if (Probe() && Connect(true)) { pool_ = base::MakeRefCounted<Pool>(); return true; }
         // No input queued yet. A missing ANGLE hook or an older host can
         // safely retry the same stream with the established I420 protocol.
         disable_ahb_ = true;
@@ -95,62 +97,83 @@ class UmlVideoDecoder final : public VideoDecoder {
       return true;
     }
 
-    std::optional<Frames> Decode(scoped_refptr<DecoderBuffer> buffer) {
+    using Done = base::OnceCallback<void(std::optional<Frames>)>;
+    // The stream thread can queue the next access unit while GPU imports run.
+    // Receipt order (including empty responses, failures and reset) is preserved
+    // by posting completion behind the last import on the same GPU sequence.
+    void Decode(scoped_refptr<DecoderBuffer> buffer, Done done) {
+      auto batch = base::MakeRefCounted<Batch>();
+      bool ok = ReadBatch(std::move(buffer), batch);
+      gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
+          [](Done done, scoped_refptr<Batch> batch, bool ok) {
+            if (!ok || batch->data.failed) std::move(done).Run(std::nullopt);
+            else std::move(done).Run(std::move(batch->data.frames));
+          }, std::move(done), std::move(batch), ok));
+    }
+    void Reset(base::OnceClosure cb) {
+      Close();
+      gpu_runner_->PostTask(FROM_HERE, std::move(cb));
+    }
+
+   private:
+    struct Decoded { Frames frames; bool failed = false; };
+    using Batch = base::RefCountedData<Decoded>;
+    bool ReadBatch(scoped_refptr<DecoderBuffer> buffer, scoped_refptr<Batch> batch) {
       bool eos = buffer->end_of_stream();
       if (!fd_.is_valid()) {
-        if (eos) return Frames{};
-        if (!buffer->is_key_frame() || !Open(config_)) return std::nullopt;
+        if (eos) return true;
+        if (!buffer->is_key_frame() || !Open(config_)) return false;
       }
       size_t length = eos ? 0 : buffer->size();
       if (!eos && (!length || length > 4 * 1024 * 1024 || buffer->decrypt_config()))
-        return std::nullopt;
+        return false;
       uint32_t len = htonl(length);
-      if (!Write(base::byte_span_from_ref(len))) return std::nullopt;
-      if (!eos) {
+      if (eos) {
+        if (!Write(base::byte_span_from_ref(len))) return false;
+      } else {
         uint64_t pts = htobe64(buffer->timestamp().InMicroseconds());
-        if (!Write(base::byte_span_from_ref(pts)) || !Write(buffer->subspan(0, length)))
-          return std::nullopt;
+        auto bytes = buffer->subspan(0, length);
+        iovec parts[] = {{&len, sizeof(len)}, {&pts, sizeof(pts)},
+                         {const_cast<uint8_t*>(bytes.data()), length}};
+        msghdr msg{};
+        msg.msg_iov = parts;
+        msg.msg_iovlen = 3;
+        ssize_t n;
+        do { n = sendmsg(fd_.get(), &msg, MSG_NOSIGNAL); } while (n < 0 && errno == EINTR);
+        if (n <= 0) return false;
+        size_t sent = static_cast<size_t>(n);
+        for (auto span : {base::span<const uint8_t>(base::byte_span_from_ref(len)),
+                          base::span<const uint8_t>(base::byte_span_from_ref(pts)),
+                          base::span<const uint8_t>(bytes)}) {
+          size_t skip = std::min(sent, span.size());
+          if (!Write(span.subspan(skip))) return false;
+          sent -= skip;
+        }
       }
-      Frames frames;
+      unsigned count = 0;
       const auto size = config_.visible_rect().size();
       while (ReadInt(len)) {
         if (!len) {
           if (eos) Close();
-          return frames;
+          return true;
         }
         uint64_t pts = 0;
-        if (frames.size() >= 32 || len != (ahb_ ? sizeof(Ticket) :
+        if (count++ >= 32 || len != (ahb_ ? sizeof(Ticket) :
             static_cast<size_t>(size.GetArea() * 3 / 2)) ||
-            !Read(base::byte_span_from_ref(pts))) return std::nullopt;
+            !Read(base::byte_span_from_ref(pts))) return false;
         const auto timestamp = base::Microseconds(static_cast<int64_t>(be64toh(pts)));
         if (ahb_) {
           Ticket ticket{};
-          scoped_refptr<gpu::ClientSharedImage> image;
-          // Consume before asking for the next ticket. An EOS flush can
-          // return more frames than the host ImageReader has spare slots.
-          if (!Read(ticket) || !Import(ticket, &image)) {
-            disable_ahb_ = true;
-            if (diagnostics_) std::fprintf(stderr, "UML-MediaCodec AHB import failed\n");
-            return std::nullopt;
-          }
-          auto release = base::BindOnce(
-              [](scoped_refptr<gpu::ClientSharedImage> owner, const gpu::SyncToken& token) {
-                owner->UpdateDestructionSyncToken(token);
-              }, image);
-          auto frame = VideoFrame::WrapSharedImage(PIXEL_FORMAT_ABGR, image,
-              image->creation_sync_token(), std::move(release), gfx::Rect(size),
-              config_.natural_size(), timestamp);
-          if (!frame) return std::nullopt;
-          // The Android shader has already sampled the YUV image into RGB.
-          frame->metadata().power_efficient = true;
-          frame->metadata().read_lock_fences_enabled = true;
-          frames.push_back(std::move(frame));
+          if (!Read(ticket) || !gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
+                  &Stream::ImportFrame, get_stub_, pool_, batch, size, config_.natural_size(),
+                  ticket, timestamp, diagnostics_ ? base::TimeTicks::Now() : base::TimeTicks())))
+            return false;
           ++outputs_;
           continue;
         }
         auto frame = VideoFrame::CreateFrame(PIXEL_FORMAT_I420, size, gfx::Rect(size),
             config_.natural_size(), timestamp);
-        if (!frame) return std::nullopt;
+        if (!frame) return false;
         // MojoVideoDecoderService requires this for platform frames. UMV1
         // accepts only hardware MediaCodec implementations on the host.
         frame->metadata().power_efficient = true;
@@ -160,17 +183,17 @@ class UmlVideoDecoder final : public VideoDecoder {
           size_t cols = size.width() >> (plane != 0);
           size_t rows = size.height() >> (plane != 0);
           if (frame->stride(plane) == cols) {
-            if (!Read(bytes.first(cols * rows))) return std::nullopt;
+            if (!Read(bytes.first(cols * rows))) return false;
           } else {
             for (size_t row = 0; row < rows; ++row)
-              if (!Read(bytes.subspan(row * frame->stride(plane), cols))) return std::nullopt;
+              if (!Read(bytes.subspan(row * frame->stride(plane), cols))) return false;
           }
         }
-        frames.push_back(std::move(frame));
+        batch->data.frames.push_back(std::move(frame));
         ++outputs_;
         pixel_bytes_ += len;
       }
-      return std::nullopt;
+      return false;
     }
 
    private:
@@ -184,8 +207,8 @@ class UmlVideoDecoder final : public VideoDecoder {
       std::array<int64_t, 600> queue, shared, total;
       size_t count = 0;
     };
-    std::unique_ptr<Timings> timings_;
-    void ReportTimings() {
+
+    static void ReportTimings(Timings* timings_) {
       if (!timings_ || !timings_->count) return;
       const size_t n = timings_->count;
       auto p95 = [n](auto& values) {
@@ -197,46 +220,84 @@ class UmlVideoDecoder final : public VideoDecoder {
                    n, p95(timings_->queue), p95(timings_->shared), p95(timings_->total));
       timings_->count = 0;
     }
-    struct ImportResult {
-      base::TimeTicks posted, started, imported;
-      base::WaitableEvent ready;
-      scoped_refptr<gpu::ClientSharedImage> image;
-      bool ok = false;
+    struct PoolData {
+      std::vector<scoped_refptr<gpu::ClientSharedImage>> idle;
+      Timings stats{};
+      unsigned reused = 0;
     };
-    // Only the dedicated MayBlock sequence waits. A queued task owns its
-    // result and callback independently, even if the timeout or reset wins.
-    bool Import(std::optional<Ticket> ticket, scoped_refptr<gpu::ClientSharedImage>* out) {
+    using Pool = base::RefCountedData<PoolData>;
+    scoped_refptr<Pool> pool_;
+    // All pool mutations run on the GPU sequence. Never reuse an image when
+    // the consumer did not supply a verified fence, or across stream epochs.
+    static void Recycle(GetStub get_stub, scoped_refptr<Pool> pool,
+                        scoped_refptr<gpu::ClientSharedImage> image, const gpu::SyncToken& token) {
+      image->UpdateDestructionSyncToken(token);
+      if (!token.HasData() || !token.verified_flush()) return;
+      auto* stub = get_stub.Run();
+      if (!stub) return;
+      auto* shared = stub->channel()->shared_image_stub();
+      if (!shared) return;
+      stub->channel()->scheduler()->ScheduleTask(gpu::Scheduler::Task(
+          shared->sequence(), base::BindOnce([](scoped_refptr<Pool> pool,
+                                      scoped_refptr<gpu::ClientSharedImage> image) {
+            if (pool->data.idle.size() < 6) pool->data.idle.push_back(std::move(image));
+          }, std::move(pool), std::move(image)), std::vector<gpu::SyncToken>{token}));
+    }
+    static void ImportFrame(GetStub get_stub, scoped_refptr<Pool> pool, scoped_refptr<Batch> batch,
+                            gfx::Size size, gfx::Size natural, Ticket key, base::TimeDelta timestamp,
+                            base::TimeTicks posted) {
+      auto start = base::TimeTicks::Now();
+      auto* stub = get_stub.Run();
+      auto* shared = stub ? stub->channel()->shared_image_stub() : nullptr;
+      auto& data = pool->data;
+      scoped_refptr<gpu::ClientSharedImage> image;
+      if (!data.idle.empty()) {
+        image = std::move(data.idle.back());
+        data.idle.pop_back();
+        ++data.reused;
+      }
+      if (!shared || !shared->shared_image_interface() ||
+          !shared->shared_image_interface()->ImportUmlVideo(size, key.data(), &image)) {
+        batch->data.failed = true;
+        return;
+      }
+      auto release = base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&Stream::Recycle, get_stub, pool, image));
+      auto frame = VideoFrame::WrapSharedImage(PIXEL_FORMAT_ABGR, image,
+          image->creation_sync_token(), std::move(release), gfx::Rect(size), natural, timestamp);
+      if (!frame) { batch->data.failed = true; return; }
+      frame->metadata().power_efficient = true;
+      frame->metadata().read_lock_fences_enabled = true;
+      batch->data.frames.push_back(std::move(frame));
+      if (!posted.is_null()) {
+        auto end = base::TimeTicks::Now();
+        auto& stats = data.stats;
+        size_t i = stats.count++;
+        stats.queue[i] = (start - posted).InMicroseconds();
+        stats.shared[i] = (end - start).InMicroseconds();
+        stats.total[i] = (end - posted).InMicroseconds();
+        if (stats.count == stats.queue.size()) {
+          ReportTimings(&stats);
+          std::fprintf(stderr, "UML-Import reused=%u\n", data.reused);
+        }
+      }
+    }
+    // Only the one-time capability probe waits on the MayBlock sequence.
+    bool Probe() {
       if (!gpu_runner_ || !get_stub_ || gpu_runner_->BelongsToCurrentThread()) return false;
-      using Pending = base::RefCountedData<ImportResult>;
+      struct Result { base::WaitableEvent ready; bool ok = false; };
+      using Pending = base::RefCountedData<Result>;
       auto pending = base::MakeRefCounted<Pending>();
-      if (ticket && diagnostics_) pending->data.posted = base::TimeTicks::Now();
       if (!gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
-              [](GetStub get_stub, gfx::Size size, std::optional<Ticket> key,
-                 scoped_refptr<Pending> result) {
-                const bool measure = !result->data.posted.is_null();
-                if (measure) result->data.started = base::TimeTicks::Now();
+              [](GetStub get_stub, scoped_refptr<Pending> result) {
                 auto* stub = get_stub.Run();
                 auto* shared = stub ? stub->channel()->shared_image_stub() : nullptr;
-                if (shared && shared->shared_image_interface()) {
+                if (shared && shared->shared_image_interface())
                   result->data.ok = shared->shared_image_interface()->ImportUmlVideo(
-                      size, key ? key->data() : nullptr, key ? &result->data.image : nullptr);
-                }
-                if (measure) result->data.imported = base::TimeTicks::Now();
+                      gfx::Size(), nullptr, nullptr);
                 result->data.ready.Signal();
-              }, get_stub_, config_.visible_rect().size(), ticket, pending))) return false;
-      if (!pending->data.ready.TimedWait(base::Seconds(4)) || !pending->data.ok) return false;
-      const auto& sample = pending->data;
-      if (!sample.posted.is_null() && sample.image) {
-        auto finished = base::TimeTicks::Now();
-        if (!timings_) timings_ = std::make_unique<Timings>();
-        size_t i = timings_->count++;
-        timings_->queue[i] = (sample.started - sample.posted).InMicroseconds();
-        timings_->shared[i] = (sample.imported - sample.started).InMicroseconds();
-        timings_->total[i] = (finished - sample.posted).InMicroseconds();
-        if (timings_->count == timings_->queue.size()) ReportTimings();
-      }
-      if (out) *out = std::move(pending->data.image);
-      return !out || !!*out;
+              }, get_stub_, pending))) return false;
+      return pending->data.ready.TimedWait(base::Seconds(4)) && pending->data.ok;
     }
     bool Write(base::span<const uint8_t> data) {
       while (!data.empty()) {
@@ -287,6 +348,7 @@ class UmlVideoDecoder final : public VideoDecoder {
   }
   bool IsPlatformDecoder() const override { return true; }
   VideoDecoderType GetDecoderType() const override { return VideoDecoderType::kMediaCodec; }
+  int GetMaxDecodeRequests() const override { return 3; }
   bool NeedsBitstreamConversion() const override { return true; }
   void Initialize(const VideoDecoderConfig& config, bool low_delay, CdmContext*,
                   InitCB cb, const OutputCB& output, const WaitingCB&) override {
@@ -305,7 +367,8 @@ class UmlVideoDecoder final : public VideoDecoder {
         }, std::move(cb)));
   }
   void Decode(scoped_refptr<DecoderBuffer> buffer, DecodeCB cb) override {
-    stream_.AsyncCall(&Stream::Decode).WithArgs(std::move(buffer)).Then(base::BindOnce(
+    stream_.AsyncCall(&Stream::Decode).WithArgs(std::move(buffer),
+        base::BindPostTaskToCurrentDefault(base::BindOnce(
         [](base::WeakPtr<UmlVideoDecoder> owner, DecodeCB cb, std::optional<Frames> frames) {
           if (!owner) return;
           if (frames) {
@@ -318,10 +381,10 @@ class UmlVideoDecoder final : public VideoDecoder {
             owner->stream_.AsyncCall(&Stream::Close);
           }
           std::move(cb).Run(frames ? DecoderStatus::Codes::kOk : DecoderStatus::Codes::kFailed);
-        }, weak_.GetWeakPtr(), std::move(cb)));
+        }, weak_.GetWeakPtr(), std::move(cb))));
   }
   void Reset(base::OnceClosure cb) override {
-    stream_.AsyncCall(&Stream::Close).Then(std::move(cb));
+    stream_.AsyncCall(&Stream::Reset).WithArgs(base::BindPostTaskToCurrentDefault(std::move(cb)));
   }
 
  private:

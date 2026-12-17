@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+prepare_warp
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$artifacts/cargo}"
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+export PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu="${PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu:-/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig}"
+export PKG_CONFIG_ALLOW_CROSS_aarch64_unknown_linux_gnu=1
+export OPENSSL_STATIC=1
+target=aarch64-unknown-linux-gnu
+(
+    cd "$cache/warp"
+    rustup target add "$target"
+    CARGO_PROFILE_RELEASE_LTO=thin cargo build --release -p warp_android_backend --target "$target"
+)
+aarch64-linux-gnu-strip --strip-unneeded \
+    -o "$WARP_ANDROID_ASSETS/generated/warp-android-backend" \
+    "$CARGO_TARGET_DIR/$target/release/warp-android-backend"

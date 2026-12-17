@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 import gi
 
@@ -38,15 +39,36 @@ def icon_paths(icon):
                     yield directory / 'pixmaps' / filename
 
 
+# scan runs as the desktop user in a fresh process for each package burst.
+# Never grant this process access to the init-owned control directory.
+CACHE = Path.home() / '.cache/mobile-terminal/icons-v1'
+
+
 def png(icon):
     for path in icon_paths(icon):
         try:
             if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
                 continue
+            stat = path.stat()
+            key = hashlib.sha256(os.fsencode(path) + f'/{stat.st_mtime_ns}/{stat.st_size}'.encode()).hexdigest()
+            cached = CACHE / key
+            try:
+                if cached.is_file() and cached.stat().st_size <= 110000:
+                    with cached.open('rb') as f:
+                        return f.read(110000).decode('ascii')
+            except (OSError, UnicodeError):
+                pass
             pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 128, 128, True)
             ok, data = pixbuf.save_to_bufferv('png', [], [])
             if ok and len(data) <= 80 * 1024:
-                return base64.b64encode(data).decode('ascii')
+                encoded = base64.b64encode(data).decode('ascii')
+                try:
+                    with tempfile.NamedTemporaryFile(dir=CACHE, delete=False) as tmp:
+                        tmp.write(encoded.encode('ascii'))
+                    os.replace(tmp.name, cached)
+                except OSError:
+                    pass
+                return encoded
         except (GLib.Error, OSError):
             continue
     return ''
@@ -63,6 +85,13 @@ def entries():
 
 
 def scan():
+    try:
+        CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        files = sorted((p for p in CACHE.iterdir() if len(p.name) == 64), key=lambda p: p.stat().st_mtime_ns)
+        for old in files[:-256]:
+            old.unlink()
+    except OSError:
+        pass
     rows = []
     budget = 6 * 1024 * 1024
     for key, app in sorted(entries(), key=lambda pair: pair[1].get_display_name().casefold()):

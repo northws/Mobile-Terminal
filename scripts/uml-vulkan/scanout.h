@@ -16,6 +16,7 @@ struct scan_slot {
     VkCommandBuffer acquire, release;
     VkFence submitted;
     VkSemaphore ready;
+    PFN_vkGetSemaphoreFdKHR export_fd;
     int retired;
     uint32_t family, w, h, frames;
     bool pending, acquired;
@@ -246,7 +247,7 @@ static VkResult init_scan(struct scan_slot *s, uint32_t usage, bool sync_fd, VkP
         (r = ownership(s, true)) || (r = ownership(s, false))) return r;
     VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if ((r = DRIVER(vkCreateFence)(s->device, &fence, NULL, &s->submitted))) return r;
-    if (sync_fd && DEVICE_FN(s->device, vkGetSemaphoreFdKHR)) {
+    if (sync_fd && (s->export_fd = DEVICE_FN(s->device, vkGetSemaphoreFdKHR))) {
         VkExportSemaphoreCreateInfo export = {.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
             .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
         VkSemaphoreCreateInfo sem = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &export};
@@ -296,7 +297,7 @@ static VkResult present_scan(struct scan_slot *s, VkQueue queue, uint32_t n, VkS
     if (s->ready) {
         VkSemaphoreGetFdInfoKHR info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
             .semaphore = s->ready, .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
-        result = DEVICE_FN(s->device, vkGetSemaphoreFdKHR)(s->device, &info, &fd);
+        result = s->export_fd(s->device, &info, &fd);
         if (result) return result;
     } else if ((result = DRIVER(vkWaitForFences)(s->device, 1, &s->submitted, VK_TRUE, 3000000000ull))) return result;
     if (getrandom(key, 16, 0) != 16) fail();

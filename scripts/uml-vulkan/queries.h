@@ -136,7 +136,10 @@ static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info
     call_host(address ? ADDRESS_ALLOC : DEDICATED_ALLOC);
     VkResult result;
     output(&result, sizeof(result));
-    if (!result) output_objects(out, 1, T_VkDeviceMemory, false);
+    if (!result) {
+        output_objects(out, 1, T_VkDeviceMemory, false);
+        track_allocation(device, *out, info->memoryTypeIndex, address != 0);
+    }
     end_call();
     return result;
 }

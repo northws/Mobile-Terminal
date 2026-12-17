@@ -2,6 +2,7 @@
  * in, zero or more packets out. A zero length input queues EOS and drains. */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,7 +44,8 @@ static void open_codec(int mode, unsigned w, unsigned h, unsigned fps, unsigned 
     inet_pton(AF_INET,"10.0.2.2",&addr.sin_addr);
     fd = socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
     struct timeval t = {.tv_sec=20};
-    if (fd < 0 || setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof(t)) ||
+    int one=1;
+    if (fd < 0 || setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one)) || setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof(t)) ||
         setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&t,sizeof(t)) || connect(fd,(void *)&addr,sizeof(addr)))
         die("start VirGL from the Android dock before using MediaCodec");
     uint32_t header[] = {htonl(0x554d5631),htonl(mode),htonl(w),htonl(h),htonl(fps),htonl(rate)};
@@ -61,8 +63,14 @@ static unsigned sample(unsigned index, size_t pos) {
 }
 static void packet(size_t size, int encode) {
     uint32_t n = htonl(size);
-    transfer(&n,4,1);
-    transfer(data,size,1);
+    struct iovec parts[] = {{&n,4},{data,size}};
+    struct msghdr msg = {.msg_iov=parts,.msg_iovlen=2};
+    ssize_t sent;
+    do sent=sendmsg(fd,&msg,MSG_NOSIGNAL); while (sent<0 && errno==EINTR);
+    if (sent<=0) die("codec unavailable");
+    if (sent<4) transfer((unsigned char *)&n+sent,4-sent,1);
+    size_t payload=sent>4 ? sent-4 : 0;
+    transfer(data+payload,size-payload,1);
     for (;;) {
         unsigned len = length();
         if (!len) break;
@@ -116,7 +124,10 @@ static void encode(FILE *input) {
 static void decode(FILE *input) {
     size_t used=0, start=0, zeros=0;
     int have_picture=0, have_start=0;
-    for (int ch; (ch=fgetc(input)) != EOF;) {
+    unsigned char chunk[32768];
+    size_t count;
+    while ((count=fread(chunk,1,sizeof(chunk),input))) for (size_t i=0;i<count;++i) {
+        int ch=chunk[i];
         if (used == LIMIT) die("access unit exceeds 4 MiB");
         data[used++] = ch;
         if (ch == 1 && zeros >= 2) {

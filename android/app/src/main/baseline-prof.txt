@@ -1,0 +1,12 @@
+Ldev/warpterminal/mobile/MainActivity;
+HSPLdev/warpterminal/mobile/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Ldev/warpterminal/mobile/MainActivityKt;
+HSPLdev/warpterminal/mobile/MainActivityKt;->SessionPanel(**)**
+HSPLdev/warpterminal/mobile/MainActivityKt;->BlockCard(**)**
+HSPLdev/warpterminal/mobile/MainActivityKt;->TerminalSurface(**)**
+Ldev/warpterminal/mobile/TerminalService;
+HSPLdev/warpterminal/mobile/TerminalService;->onCreate()V
+Ldev/warpterminal/mobile/TerminalTab;
+Ldev/warpterminal/mobile/TerminalGrid;
+HPLdev/warpterminal/mobile/TerminalGrid;->onDraw(Landroid/graphics/Canvas;)V
+HPLcom/termux/terminal/TerminalEmulator;->append([BI)V

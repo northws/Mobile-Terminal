@@ -145,7 +145,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
         var submitted = 0
         val packet = ByteArray(MAX_PACKET)
         // Output can arrive before MediaCodec accepts the next compressed packet.
-        val scratch = if (!encode && video == null && textures == null) ByteArray(w * 2) else null
+        val scratch = ByteArray(w * 2)
         val info = MediaCodec.BufferInfo()
         var index = 0L
         while (!stopped) {
@@ -165,7 +165,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                     val slot = codec.dequeueInputBuffer(5_000)
                     if (slot >= 0) {
                         if (!end && encode) {
-                            checkNotNull(codec.getInputImage(slot)).use { transfer(it, frame, w, h, null) }
+                            checkNotNull(codec.getInputImage(slot)).use { transfer(it, frame, w, h, scratch, true) }
                         } else if (!end) checkNotNull(codec.getInputBuffer(slot)).put(data, 0, size)
                         codec.queueInputBuffer(slot, 0, size, pts,
                             if (end) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
@@ -245,7 +245,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
     }
 
     // I420 on the wire. Android may use padded rows or interleaved chroma planes.
-    private fun transfer(image: Image, frame: ByteArray, w: Int, h: Int, decodeScratch: ByteArray?) {
+    private fun transfer(image: Image, frame: ByteArray, w: Int, h: Int, scratch: ByteArray, encode: Boolean = false) {
         val crop = image.cropRect
         require(image.format == ImageFormat.YUV_420_888 && crop.width() == w && crop.height() == h)
         var offset = 0
@@ -255,9 +255,9 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
             val stride = plane.pixelStride
             val width = w / scale
             val start = buffer.position() + crop.left / scale * stride + crop.top / scale * plane.rowStride
-            if (decodeScratch != null) {
+            if (!encode) {
                 copyUmlPlane(buffer, start, plane.rowStride, stride, width, h / scale,
-                    frame, offset, decodeScratch)
+                    frame, offset, scratch)
                 offset += width * (h / scale)
                 return@forEachIndexed
             }
@@ -266,9 +266,15 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                 if (stride == 1) {
                     buffer.position(base)
                     buffer.put(frame, offset, width)
-                } else for (x in 0 until width) {
-                    val pos = base + x * stride
-                    buffer.put(pos, frame[offset + x])
+                } else {
+                    // Preserve the companion samples on interleaved UV planes.
+                    val size = (width - 1) * stride + 1
+                    val rowBytes = if (size <= scratch.size) scratch else ByteArray(size)
+                    buffer.position(base)
+                    buffer.get(rowBytes, 0, size)
+                    for (x in 0 until width) rowBytes[x * stride] = frame[offset + x]
+                    buffer.position(base)
+                    buffer.put(rowBytes, 0, size)
                 }
                 offset += width
             }

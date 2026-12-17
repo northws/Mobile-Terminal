@@ -102,7 +102,7 @@ fn relay(
         libc::pollfd { fd: notifications.as_ref().map_or(-1, AsRawFd::as_raw_fd), events: libc::POLLIN, revents: 0 },
     ];
     let mut exited = false;
-    loop {
+    'relay: loop {
         if !exited && pty.child.try_wait()?.is_some() {
             exited = true;
             // Drain queued output, but don't wait for descendants holding the slave.
@@ -127,17 +127,21 @@ fn relay(
         }
         if exited && fds[1].revents == 0 { break; }
         if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-            match pty.master.read(&mut bytes) {
-                Ok(0) => break,
-                Ok(length) => {
-                    let chunk = &bytes[..length];
-                    protocol::write(output, protocol::TERMINAL, chunk)?;
-                    // The Android terminal emulator handles terminal replies.
-                    parser.parse_bytes(terminal, chunk, &mut io::sink());
+            // Bound drain time and preserve raw/event ordering for screen transitions.
+            for _ in 0..8 {
+                match pty.master.read(&mut bytes) {
+                    Ok(0) => break 'relay,
+                    Ok(length) => {
+                        let chunk = &bytes[..length];
+                        protocol::write(output, protocol::TERMINAL, chunk)?;
+                        // The Android terminal emulator handles terminal replies.
+                        parser.parse_bytes(terminal, chunk, &mut io::sink());
+                        terminal.send_events(output)?;
+                    }
+                    Err(error) if error.raw_os_error() == Some(libc::EIO) => break 'relay,
+                    Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => break,
+                    Err(error) => return Err(error),
                 }
-                Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
-                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
-                Err(error) => return Err(error),
             }
         }
         if parser.sync_output_remaining_timeout().is_some_and(|timeout| timeout.is_zero()) {

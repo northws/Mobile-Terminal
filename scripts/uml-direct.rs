@@ -56,8 +56,9 @@ unsafe extern "C" fn on_present(context: Ptr, _stats: Ptr) {
 
 unsafe extern "C" fn on_release(context: Ptr, fd: i32) {
     let lease = Arc::from_raw(context.cast::<Retirement>());
+    lease.displayed.store(true, std::sync::atomic::Ordering::Release);
     if fd >= 0 {
-        let sender = lease.0.clone();
+        let sender = lease.notices.clone();
         if sender
             .send(super::Notice::Display(
                 OwnedFd::from_raw_fd(fd),
@@ -65,7 +66,7 @@ unsafe extern "C" fn on_release(context: Ptr, fd: i32) {
             ))
             .is_err()
         {
-            lease.2.store(true, std::sync::atomic::Ordering::Release);
+            lease.failed.store(true, std::sync::atomic::Ordering::Release);
         }
     }
 }

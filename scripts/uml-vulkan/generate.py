@@ -351,6 +351,8 @@ class Generator:
                     pre.append(f'uintptr_t parent = (uintptr_t){n};')
                     if cmd == 'vkResetDescriptorPool':
                         post.append('if (!result) forget_children(parent);')
+                if self.host and p is params[0] and t in ('VkDevice','VkCommandBuffer','VkQueue','VkInstance','VkPhysicalDevice'):
+                    pre.append(f'struct object *owner_dispatch = dispatch_owner((uintptr_t){n}, T_{t});')
                 if self.host and address and n == 'device':
                     pre.append(f'device_addresses((uintptr_t)device, {int(cmd != "vkGetBufferDeviceAddress")});')
                 if self.host and cmd in ('vkCreateSemaphore', 'vkCreateFence') and n == 'device':
@@ -546,7 +548,19 @@ class Generator:
                 call = f'(turnip ? (PFN_vkCreateInstance)turnip(NULL, "vkCreateInstance") : vkCreateInstance)({args})'
             if cmd in modern:
                 call = f'MODERN({cmd})({args})'
+            if cmd not in ('vkCreateInstance', 'vkCreateDevice'):
+                target = f'((PFN_{cmd})entry(owner_dispatch, {op}))'
+                call = call.replace(f'DRIVER({cmd})', target).replace(f'MODERN({cmd})', target)
+                if cmd in modern:
+                    body.append('if (active_api < VK_API_VERSION_1_2) fail();')
+            if cmd == 'vkCreateInstance':
+                out = ['uintptr_t id = store(result ? 0 : (uintptr_t)*pInstance, T_VkInstance);',
+                       'if (id) init_dispatch(&table[id]);', 'output(&id, 8);']
+            if cmd == 'vkCreateCommandPool':
+                out = ['uintptr_t id = store(result ? 0 : (uintptr_t)*pCommandPool, T_VkCommandPool);',
+                       'if (id) table[id].owner = owner_dispatch-table;', 'output(&id, 8);']
             if cmd == 'vkCreateDevice':
+                body.append('(void)owner_dispatch;')
                 body += ['struct sync_caps native_sync={0}, native_fence={0};', 'VkExternalMemoryHandleTypeFlagBits native_external = 0;', 'bool addresses = false, replay = false;',
                          'if (active_api == VK_API_VERSION_1_4) {',
                          '    const VkPhysicalDeviceVulkan12Features *a = pCreateInfo->pNext;',
@@ -559,7 +573,7 @@ class Generator:
                          '    }',
                          '}']
                 out = ['uintptr_t id = store(result ? 0 : (uintptr_t)*pDevice,T_VkDevice);',
-                       'if (id) { table[id].addresses = addresses; table[id].replay = replay; table[id].external = native_external; table[id].gpu = physicalDevice; table[id].external_sem = ext.external_sem; table[id].native_sem = native_sync.handles; table[id].joint_sem = native_sync.joint; table[id].native_fence = native_fence.handles; table[id].joint_fence = native_fence.joint; }', 'output(&id,8);']
+                       'if (id) { init_dispatch(&table[id]); table[id].addresses = addresses; table[id].replay = replay; table[id].external = native_external; table[id].gpu = physicalDevice; table[id].external_sem = ext.external_sem; table[id].native_sem = native_sync.handles; table[id].joint_sem = native_sync.joint; table[id].native_fence = native_fence.handles; table[id].joint_fence = native_fence.joint; }', 'output(&id,8);']
             body.append((f'{ret} result = ' if result else '') + call + ';')
             if cmd == 'vkCreateImage':
                 out = ['output_image(result ? VK_NULL_HANDLE : *pImage, pCreateInfo->format);']
@@ -634,6 +648,7 @@ class Generator:
             if cmd == 'vkInvalidateMappedMemoryRanges':
                 body.append('const VkMappedMemoryRange *original = pMemoryRanges;')
             if cmd == 'vkCreateDevice':
+                body.insert(1, 'VkPhysicalDeviceMemoryProperties props = {0}; wrap_vkGetPhysicalDeviceMemoryProperties(physicalDevice, &props);')
                 body.append('uint32_t available=probe_mapping(physicalDevice);')
                 body.append('if ((bits & UML_EXT_FENCE) && (!interop_api || !(available & UML_EXT_FENCE))) { end_call(); return VK_ERROR_EXTENSION_NOT_PRESENT; }')
             if cmd == 'vkFreeMemory':
@@ -651,6 +666,24 @@ class Generator:
             if result:
                 body.append(f'{ret} result; output(&result,sizeof(result));')
             body.extend(out)
+            if cmd == 'vkCreateDevice':
+                body += ['if (!result) {', '    uint32_t mask = 0;',
+                         '    for (uint32_t i=0; i<props.memoryTypeCount; ++i) if (!(props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) mask |= 1u << i;',
+                         '    noncoherent[(VK_LOADER_DATA *)*pDevice-handles] = mask;', '}']
+            if cmd == 'vkAllocateMemory':
+                body.append('if (!result) track_allocation(device, *pMemory, pAllocateInfo->memoryTypeIndex, false);')
+            for kind, readonly in [('Buffer', 'TRANSFER_SRC UNIFORM_TEXEL_BUFFER UNIFORM_BUFFER INDEX_BUFFER VERTEX_BUFFER INDIRECT_BUFFER'),
+                                   ('Image', 'TRANSFER_SRC SAMPLED INPUT_ATTACHMENT')]:
+                resource = kind.lower()
+                if cmd == f'vkCreate{kind}':
+                    mask = ' | '.join(f'VK_{kind.upper()}_USAGE_{flag}_BIT' for flag in readonly.split())
+                    body.insert(1, f'bool source_only = !pCreateInfo->pNext && !pCreateInfo->flags && !(pCreateInfo->usage & ~({mask}));')
+                    body.append(f'if (!result) access_map[(uintptr_t)*p{kind}].source_only = source_only;')
+                if cmd == f'vkBind{kind}Memory':
+                    body.append(f'if (!result) track_binding((uintptr_t)memory, (uintptr_t){resource});')
+                if cmd == f'vkBind{kind}Memory2':
+                    body.insert(2, f'const VkBind{kind}MemoryInfo *bindings = pBindInfos;')
+                    body.append(f'if (!result) for (uint32_t i=0; i<bindInfoCount; ++i) track_binding((uintptr_t)bindings[i].memory, (uintptr_t)bindings[i].{resource});')
             if cmd == 'vkAllocateCommandBuffers':
                 body += ['if (!result) for (uint32_t i=0; i<pAllocateInfo->commandBufferCount; ++i)',
                          '    secondary_command[(VK_LOADER_DATA *)pCommandBuffers[i]-handles] = pAllocateInfo->level == VK_COMMAND_BUFFER_LEVEL_SECONDARY;']
@@ -677,16 +710,18 @@ class Generator:
                 # Poll via the same Vulkan call so WAIT_ANY and errors keep driver semantics.
                 assert args.endswith(', timeout')
                 limit = '0' if cmd == 'vkWaitSemaphores' else 'left < 4000000 ? left : 4000000'
-                delay = '(now_ns()-start > 10000000 ? 1500000 : 200000)' if cmd == 'vkWaitSemaphores' else '200000'
                 body.extend([f'static VkResult wrap_{cmd}({proto}) {{',
-                             'uint64_t start = now_ns(), left = timeout;',
+                             'uint64_t start = now_ns(), left = timeout, delay = 200000;',
                              'for (;;) {',
                              f'    uint64_t part = {limit};',
                              f'    VkResult result = slice_{cmd}({args[:-7]}part);',
                              '    if (result != VK_TIMEOUT || left <= part) return result;',
-                             f'    uint64_t delay = {delay};',
-                             '    if (left > 250000) nanosleep(&(struct timespec){.tv_nsec=left < delay ? left : delay}, NULL);',
                              '    uint64_t elapsed = now_ns() - start;',
+                             '    if (elapsed >= timeout) return VK_TIMEOUT;',
+                             '    left = timeout - elapsed;',
+                             '    nanosleep(&(struct timespec){.tv_nsec=left < delay ? left : delay}, NULL);',
+                             '    if (delay < 2000000) delay = delay == 200000 ? 500000 : delay * 2;',
+                             '    elapsed = now_ns() - start;',
                              '    if (elapsed >= timeout) return VK_TIMEOUT;',
                              '    left = timeout - elapsed;', '}', '}'])
         self.calls.append('\n    '.join(body))
@@ -702,7 +737,24 @@ out = Path(sys.argv[2])
 for host in (True, False):
     structs, calls = Generator(host).generate()
     if host:
-        calls = 'static void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
+        # Each live instance/device owns its own table. A missing optional
+        # entry fails only when invoked. Never mix Turnip and loader symbols.
+        init = [f'static void init_dispatch(struct object *obj) {{',
+                f'    obj->dispatch = calloc({len(api)+1}, sizeof(*obj->dispatch));',
+                '    if (!obj->dispatch) fail();',
+                '    PFN_vkGetInstanceProcAddr gi = turnip ? turnip : vkGetInstanceProcAddr;',
+                '    PFN_vkGetDeviceProcAddr gd = NULL;',
+                '    if (obj->type == T_VkDevice) {',
+                '        gd = (PFN_vkGetDeviceProcAddr)gi(obj->instance, "vkGetDeviceProcAddr");',
+                '        if (!gd) fail();', '    }']
+        for op, cmd in enumerate(api, 1):
+            if cmd in custom or cmd in ('vkCreateInstance', 'vkCreateDevice'):
+                continue
+            device = commands[cmd].findtext('param/type') in ('VkDevice','VkQueue','VkCommandBuffer')
+            cond, proc = ('gd', 'gd((VkDevice)obj->handle') if device else ('!gd', 'gi(obj->instance')
+            init.append(f'    if ({cond}) obj->dispatch[{op}] = {proc}, "{cmd}");')
+        init.append('}')
+        calls = '\n'.join(init) + '\nstatic void dispatch(uint32_t op) { switch (op) {\n' + calls + '\ndefault: fail(); }}'
     else:
         calls = promoted_features() + promoted_properties() + validate_features() + calls
         calls += '\n#include "idle.h"\n#include "queries.h"\n#include "wsi.h"\n#include "device11.h"\n'

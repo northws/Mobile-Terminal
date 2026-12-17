@@ -14,8 +14,11 @@
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
+#include <dlfcn.h>
 
-#define VIDEO_VK_SLOTS 3u
+// Decoder and compositor rotate independent queues. Imports retain the
+// existing gralloc storage. Allocate only on a miss, never preallocate AHBs.
+#define VIDEO_VK_SLOTS 12u
 #define VIDEO_VK_WAIT_NS 3000000000ull
 #define VIDEO_VK_FN(device, name) ((PFN_##name)vkGetDeviceProcAddr((device), #name))
 
@@ -31,6 +34,7 @@ struct video_vk_key {
 };
 
 struct video_vk_image {
+    uint64_t id;
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
@@ -70,7 +74,7 @@ struct video_vk_state {
     struct video_vk_key key;
     bool key_valid;
     struct video_vk_slot slots[VIDEO_VK_SLOTS];
-    uint32_t next_slot;
+    uint32_t next_slot, slot_limit, hits_in, hits_out;
     float period;
     uint32_t timestamp_bits;
 };
@@ -156,6 +160,29 @@ static void video_vk_clear_slot(struct video_vk_slot *slot)
     slot->framebuffer = VK_NULL_HANDLE;
     video_vk_destroy_image(&slot->input);
     video_vk_destroy_image(&slot->output);
+}
+
+// At most one sleeper per vtest worker. It never owns the driver context
+// across sleep, and checks the current stream again under the submit lock.
+static uint64_t video_last_submit;
+static bool video_reaper_running;
+static void *video_vk_reap_idle(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        const struct timespec delay = {.tv_sec = 2};
+        nanosleep(&delay, NULL);
+        pthread_mutex_lock(&video_vk_mutex);
+        if (!video_vk.device || video_vk_clock() - video_last_submit >= 2000000000ull) {
+            if (video_vk.device) {
+                for (uint32_t i = 0; i < video_vk.slot_limit; ++i) video_vk_clear_slot(&video_vk.slots[i]);
+            }
+            video_reaper_running = false;
+            pthread_mutex_unlock(&video_vk_mutex);
+            return NULL;
+        }
+        pthread_mutex_unlock(&video_vk_mutex);
+    }
 }
 
 static void video_vk_destroy_cache(void)
@@ -852,9 +879,22 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         crop[2] > input_desc.width - crop[0] || crop[3] > input_desc.height - crop[1] ||
         crop[2] != output_desc.width || crop[3] != output_desc.height) goto done;
 
-    uint32_t index = video_vk.next_slot++ % VIDEO_VK_SLOTS;
+    // Bound retained storage at higher resolutions. Shrinking the ring
+    // also drops any cached references outside the new active range.
+    uint32_t limit = (uint64_t)input_desc.width * input_desc.height > 1280u * 736u ? 8u : VIDEO_VK_SLOTS;
+    for (uint32_t i = limit; i < video_vk.slot_limit; ++i) video_vk_clear_slot(&video_vk.slots[i]);
+    video_vk.slot_limit = limit;
+    uint32_t index = video_vk.next_slot++ % limit;
     slot = &video_vk.slots[index];
-    video_vk_clear_slot(slot);
+    // Imports hold a gralloc reference through VkDeviceMemory. Move only
+    // retired bindings between slots, and keep the framebuffer with its view.
+    typedef int (*GetId)(const AHardwareBuffer *, uint64_t *);
+    static GetId get_id;
+    if (!get_id) get_id = (GetId)dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId");
+    uint64_t src=0, dst=0;
+    if (!get_id || get_id(input,&src)) src=0;
+    if (!get_id || get_id(output,&dst)) dst=0;
+    video_vk_wait_slot(slot);
     if (measure && video_vk.timestamp_bits && !slot->timestamps) {
         VkQueryPoolCreateInfo info = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
             .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 };
@@ -872,20 +912,51 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         if ((r = video_vk_build_cache(&key)) != VK_SUCCESS) { video_vk_log("pipeline-cache", r); goto done; }
     }
 
-    VkAndroidHardwareBufferPropertiesANDROID output_props;
-    VkAndroidHardwareBufferFormatPropertiesANDROID output_format;
-    r = video_vk_get_ahb_properties(output, &output_props, &output_format);
-    if (r != VK_SUCCESS) { video_vk_log("output-properties", r); goto done; }
-    if (output_format.format != VK_FORMAT_R8G8B8A8_UNORM ||
-        !(output_format.formatFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
-        video_vk_log("output-format", VK_ERROR_FORMAT_NOT_SUPPORTED); goto done;
+    for (unsigned i=0; i<limit; ++i) {
+        struct video_vk_slot *other=&video_vk.slots[i];
+        if (other==slot) continue;
+        if (src && other->input.id==src) {
+            video_vk_wait_slot(other);
+            struct video_vk_image tmp=other->input;
+            other->input=slot->input; slot->input=tmp;
+        }
+        if (dst && other->output.id==dst) {
+            video_vk_wait_slot(other);
+            struct video_vk_image tmp=other->output;
+            other->output=slot->output; slot->output=tmp;
+            VkFramebuffer fb=other->framebuffer;
+            other->framebuffer=slot->framebuffer; slot->framebuffer=fb;
+        }
     }
-    r = video_vk_import_image(&slot->input, input, &input_desc, VK_IMAGE_USAGE_SAMPLED_BIT,
-                              &in_props, &in_format);
-    if (r != VK_SUCCESS) { video_vk_log("input-import", r); goto done; }
-    r = video_vk_import_image(&slot->output, output, &output_desc, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-                              &output_props, &output_format);
-    if (r != VK_SUCCESS) { video_vk_log("output-import", r); goto done; }
+    if (src && slot->input.id==src) ++video_vk.hits_in;
+    else {
+        video_vk_destroy_image(&slot->input);
+        r = video_vk_import_image(&slot->input, input, &input_desc, VK_IMAGE_USAGE_SAMPLED_BIT,
+                                  &in_props, &in_format);
+        if (r != VK_SUCCESS) { video_vk_log("input-import", r); goto done; }
+        slot->input.id=src;
+    }
+    if (dst && slot->output.id==dst) ++video_vk.hits_out;
+    else {
+        if (slot->framebuffer) vkDestroyFramebuffer(video_vk.device,slot->framebuffer,NULL);
+        slot->framebuffer=VK_NULL_HANDLE;
+        video_vk_destroy_image(&slot->output);
+        VkAndroidHardwareBufferPropertiesANDROID output_props;
+        VkAndroidHardwareBufferFormatPropertiesANDROID output_format;
+        r = video_vk_get_ahb_properties(output, &output_props, &output_format);
+        if (r != VK_SUCCESS) { video_vk_log("output-properties", r); goto done; }
+        if (output_format.format != VK_FORMAT_R8G8B8A8_UNORM ||
+            !(output_format.formatFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+            video_vk_log("output-format", VK_ERROR_FORMAT_NOT_SUPPORTED); goto done;
+        }
+        r = video_vk_import_image(&slot->output, output, &output_desc, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                                  &output_props, &output_format);
+        if (r != VK_SUCCESS) { video_vk_log("output-import", r); goto done; }
+        slot->output.id=dst;
+    }
+    if (measure && video_vk.next_slot % 120 == 0)
+        fprintf(stderr,"UML-DISPLAY vk reuse input=%u output=%u ids=%d/%d slots=%u\n",
+                video_vk.hits_in, video_vk.hits_out, !!src, !!dst, limit);
     uint64_t imported = measure ? video_vk_clock() : 0;
     VkFramebufferCreateInfo framebuffer_info = {
         .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
@@ -896,7 +967,7 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         .height = output_desc.height,
         .layers = 1,
     };
-    if ((r = vkCreateFramebuffer(video_vk.device, &framebuffer_info, NULL, &slot->framebuffer)) != VK_SUCCESS) {
+    if (!slot->framebuffer && (r = vkCreateFramebuffer(video_vk.device, &framebuffer_info, NULL, &slot->framebuffer)) != VK_SUCCESS) {
         video_vk_log("framebuffer", r); goto done;
     }
     VkDescriptorImageInfo image_info = {
@@ -965,6 +1036,14 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         video_vk_sample(&import, "ahb", imported - available);
         video_vk_sample(&record, "record", recorded - imported);
         video_vk_sample(&submit_time, "submit", end - recorded);
+    }
+    video_last_submit = video_vk_clock();
+    if (!video_reaper_running) {
+        pthread_t thread;
+        if (!pthread_create(&thread, NULL, video_vk_reap_idle, NULL)) {
+            pthread_detach(thread);
+            video_reaper_running = true;
+        }
     }
     *release_fd_out = release_fd;
     result = true;

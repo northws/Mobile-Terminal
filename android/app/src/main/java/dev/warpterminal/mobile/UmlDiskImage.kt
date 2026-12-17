@@ -60,23 +60,34 @@ internal object UmlDiskImage {
             GZIPInputStream(compressed.buffered(), 128 * 1024).use { input ->
                 RandomAccessFile(destination, "rw").use { target ->
                     target.setLength(0)
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(256 * 1024)
+                    val words = ByteBuffer.wrap(buffer).order(ByteOrder.nativeOrder()).asLongBuffer()
                     var offset = 0L
+                    var filePos = 0L
                     while (true) {
                         checkCancelled()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        if (offset + count > expectedBytes) throw IOException("UML 磁盘解压后超过预期大小")
-                        var nonZero = false
-                        for (index in 0 until count) {
-                            if (buffer[index].toInt() != 0) {
-                                nonZero = true
-                                break
-                            }
+                        var count = 0
+                        while (count < buffer.size) {
+                            val n = input.read(buffer, count, buffer.size - count)
+                            if (n < 0) break
+                            count += n
                         }
-                        if (nonZero) {
-                            target.seek(offset)
-                            target.write(buffer, 0, count)
+                        if (count == 0) break
+                        if (offset + count > expectedBytes) throw IOException("UML 磁盘解压后超过预期大小")
+                        var start = -1
+                        for (block in 0 until count step 4096) {
+                            val end = minOf(count, block + 4096)
+                            var i = block
+                            while (i + 8 <= end && words.get(i / 8) == 0L) i += 8
+                            while (i < end && buffer[i] == 0.toByte()) i++
+                            if (i < end && start < 0) start = block
+                            if (start >= 0 && (i == end || end == count)) {
+                                val stop = if (i == end) block else end
+                                if (filePos != offset + start) target.seek(offset + start)
+                                target.write(buffer, start, stop - start)
+                                filePos = offset + stop
+                                start = -1
+                            }
                         }
                         offset += count
                     }

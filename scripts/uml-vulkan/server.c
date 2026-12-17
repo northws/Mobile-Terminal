@@ -6,6 +6,7 @@
 #ifdef __ANDROID__
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
+#define UML_SERVER_READAHEAD
 #include "wire.h"
 #ifdef __ANDROID__
 #include <android/hardware_buffer.h>
@@ -19,19 +20,23 @@ static _Noreturn void fail(void) { _exit(0); }
 static PFN_vkGetInstanceProcAddr turnip;
 static VkInstance active_instance;
 static uint32_t active_api = VK_API_VERSION_1_1;
-// Android's loader may be newer than the NDK target used to link this binary.
-static PFN_vkVoidFunction modern(const char *name) {
-    PFN_vkVoidFunction fn = (turnip ? turnip : vkGetInstanceProcAddr)(active_instance, name);
-    if (!fn || active_api < VK_API_VERSION_1_2) fail();
-    return fn;
+// Handwritten extension helpers also run in the single-threaded worker.
+// Cache per call site, invalidating when a driver recycles an instance handle.
+static uint64_t instance_generation;
+struct driver_entry { VkInstance instance; uint64_t generation; PFN_vkVoidFunction fn; };
+static inline PFN_vkVoidFunction cached_proc(struct driver_entry *slot, const char *name) {
+    if (!slot->fn || slot->instance != active_instance || slot->generation != instance_generation) {
+        slot->fn = (turnip ? turnip : vkGetInstanceProcAddr)(active_instance, name);
+        if (!slot->fn) fail();
+        slot->instance = active_instance;
+        slot->generation = instance_generation;
+    }
+    return slot->fn;
 }
-#define MODERN(name) ((PFN_##name)modern(#name))
-static PFN_vkVoidFunction resolve(const char *name) {
-    PFN_vkVoidFunction fn = turnip(active_instance, name);
-    if (!fn) fail();
-    return fn;
-}
-#define DRIVER(name) (turnip ? (PFN_##name)resolve(#name) : name)
+#define CACHED_PROC(name) __extension__ ({ static struct driver_entry proc; \
+    (PFN_##name)cached_proc(&proc, #name); })
+#define MODERN(name) (active_api >= VK_API_VERSION_1_2 ? CACHED_PROC(name) : (fail(), (PFN_##name)NULL))
+#define DRIVER(name) (turnip ? CACHED_PROC(name) : name)
 static void limit_properties(VkPhysicalDeviceProperties *props) {
     if (props->apiVersion > active_api) props->apiVersion = active_api;
     if (turnip) {
@@ -68,6 +73,7 @@ static VkPhysicalDevice scan_gpu;
 struct object {
     uintptr_t handle;
     VkInstance instance;
+    PFN_vkVoidFunction *dispatch;
     unsigned type, family;
     unsigned parent, child, prev, sibling;
     bool scan, sync_fd, fresh, addresses, replay, external_dedicated;
@@ -94,6 +100,18 @@ static struct object *lookup(uint64_t id, unsigned type) {
      * Resolve driver functions against the owner of the dispatchable ID. */
     if (table[id].instance) active_instance = table[id].instance;
     return &table[id];
+}
+static struct object *dispatch_owner(uint64_t id, unsigned type) {
+    struct object *obj = lookup(id, type);
+    if (type == T_VkCommandBuffer) obj = lookup(obj->parent, T_VkCommandPool);
+    if (type == T_VkQueue || type == T_VkCommandBuffer) obj = lookup(obj->owner, T_VkDevice);
+    if (type == T_VkPhysicalDevice) obj = lookup(obj->parent, T_VkInstance);
+    if (!obj->dispatch) fail();
+    return obj;
+}
+static PFN_vkVoidFunction entry(struct object *owner, unsigned op) {
+    if (!owner->dispatch[op]) fail();
+    return owner->dispatch[op];
 }
 static uint64_t shadow_bytes;
 static void drop_shadow(struct object *obj) {
@@ -122,6 +140,7 @@ static void forget(uintptr_t id) {
     else if (obj->parent) table[obj->parent].child = obj->sibling;
     if (obj->sibling) table[obj->sibling].prev = obj->prev;
     drop_shadow(obj);
+    free(obj->dispatch);
 #ifdef __ANDROID__
     if (obj->shared_ahb) AHardwareBuffer_release(obj->shared_ahb);
 #endif
@@ -129,6 +148,7 @@ static void forget(uintptr_t id) {
     if (recycle) free_head = id;
 }
 static void forget_instance(uintptr_t id) {
+    ++instance_generation;
     forget(id);
     active_instance = VK_NULL_HANDLE;
     for (unsigned i=1; i<next; ++i) if (table[i].type == T_VkInstance && table[i].handle) {
@@ -292,6 +312,8 @@ void uml_icd_serve(int fd, uint32_t driver) {
         if (!turnip) fail();
     } else if (driver != UML_ICD_MAGIC) fail();
     stream = fd;
+    uint32_t acks[64] = {0};
+    size_t pending = 0;
     for (;;) {
         uint32_t op;
         transfer(&op, 4, false);
@@ -315,8 +337,17 @@ void uml_icd_serve(int fd, uint32_t driver) {
         else if (op == QUERY_11) query_11();
         else if (op == DEDICATED_ALLOC || op == ADDRESS_ALLOC) dedicated_allocate(op);
         else dispatch(op);
-        transfer(&outgoing.len, 4, true);
-        transfer(outgoing.data, outgoing.len, true);
+        /* Only postpone an ACK if the next entire request is already here.
+         * Never wait for more input with a client blocked on our reply. */
+        if (!outgoing.len) ++pending;
+        size_t available = buffered.end - buffered.pos;
+        if (!outgoing.len && pending < 64 && available >= 8 && !sync_export_lost) {
+            uint32_t bytes;
+            memcpy(&bytes, buffered.data + buffered.pos + 4, 4);
+            if (bytes <= available - 8) continue;
+        }
+        if (pending) { transfer(acks, pending * sizeof(*acks), true); pending = 0; }
+        if (outgoing.len) send_pair(&outgoing.len, 4, outgoing.data, outgoing.len);
         /* One renderer owns every object on this stream. On an irreversible
          * transfer failure, never dispatch a wait against the reset payload. */
         if (sync_export_lost) fail();

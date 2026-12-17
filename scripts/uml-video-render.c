@@ -5,6 +5,10 @@
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
 #include <poll.h>
+#ifndef SYNC_IOC_MERGE
+#include <linux/sync_file.h>
+#endif
+#include <sys/ioctl.h>
 #include "uml-video-vulkan.h"
 
 static GLuint video_shader(GLenum kind, const char *text)
@@ -43,8 +47,15 @@ static GLuint video_program(void)
    return 0;
 }
 
+static int video_peer = -1;
 static int video_socket(const unsigned char *token)
 {
+   if (video_peer >= 0) {
+      int old = video_peer;
+      video_peer = -1;
+      if (send(old, token, 16, MSG_NOSIGNAL) == 16) return old;
+      close(old);
+   }
    const char *path = getenv("UML_VIDEO_SOCKET");
    struct sockaddr_un addr = {.sun_family=AF_UNIX};
    if (!path || path[0]!='/' || strlen(path) >= sizeof(addr.sun_path)) return -1;
@@ -114,6 +125,8 @@ static unsigned video_blit(int fd, AHardwareBuffer *buffer, GLuint target, uint3
    /* Each renderer worker owns one GL share group. */
    static EGLContext video;
    static GLuint program, fbo, texture;
+   static GLint crop_uniform;
+   static PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC get_buffer;
    EGLDisplay d = eglGetCurrentDisplay();
    EGLContext saved = eglGetCurrentContext();
    EGLSurface read = eglGetCurrentSurface(EGL_READ), draw = eglGetCurrentSurface(EGL_DRAW);
@@ -140,11 +153,11 @@ static unsigned video_blit(int fd, AHardwareBuffer *buffer, GLuint target, uint3
    if (!program) {
       program = video_program();
       if (!program) goto finish;
+      crop_uniform = glGetUniformLocation(program,"crop");
+      get_buffer = (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
       glGenFramebuffers(1,&fbo);
       glGenTextures(1,&texture);
    }
-   PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC get_buffer =
-      (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
    EGLClientBuffer native = get_buffer ? get_buffer(buffer) : NULL;
    EGLint params[] = {EGL_IMAGE_PRESERVED_KHR,EGL_TRUE,EGL_NONE};
    if (native) image = eglCreateImageKHR(d,EGL_NO_CONTEXT,EGL_NATIVE_BUFFER_ANDROID,native,params);
@@ -157,13 +170,13 @@ static unsigned video_blit(int fd, AHardwareBuffer *buffer, GLuint target, uint3
    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
    result = 12;
-   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError()) goto finish;
+   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) goto finish;
    AHardwareBuffer_Desc desc;
    AHardwareBuffer_describe(buffer,&desc);
    if (crop[2]>desc.width || crop[3]>desc.height || crop[0]>desc.width-crop[2] || crop[1]>desc.height-crop[3]) goto finish;
    glViewport(0,0,crop[2],crop[3]);
    glUseProgram(program);
-   glUniform4f(glGetUniformLocation(program,"crop"),(float)crop[0]/desc.width,(float)crop[1]/desc.height,
+   glUniform4f(crop_uniform,(float)crop[0]/desc.width,(float)crop[1]/desc.height,
                (float)crop[2]/desc.width,(float)crop[3]/desc.height);
    glDrawArrays(GL_TRIANGLES,0,3);
    result = glGetError() ? 13 : 0;
@@ -196,13 +209,19 @@ finish:
 }
 
 static unsigned video_convert(int fd, AHardwareBuffer *input, uint32_t handle,
-                              GLuint texture, uint32_t crop[4])
+                              GLuint texture, uint32_t crop[4], int acquire)
 {
    EGLDisplay d = eglGetCurrentDisplay();
    if (d && eglGetCurrentContext() && epoxy_has_egl_extension(d,"EGL_ANDROID_native_fence_sync") &&
        epoxy_has_egl_extension(d,"EGL_KHR_wait_sync")) {
       AHardwareBuffer *output = virgl_uml_video_target(handle,&texture);
       int ready = output ? video_acquire(d) : -1;
+      if (ready >= 0 && acquire >= 0) {
+         struct sync_merge_data merge = {.name="uml-video", .fd2=acquire, .fence=-1};
+         int rc = ioctl(ready, SYNC_IOC_MERGE, &merge);
+         close(ready);
+         ready = rc ? -1 : merge.fence;
+      }
       if (ready >= 0) {
          /* On pre-submit failure GLES is still ordered on its own stream by
           * video_blit. On post-submit failure the Vulkan helper drains first. */
@@ -218,6 +237,7 @@ static unsigned video_convert(int fd, AHardwareBuffer *input, uint32_t handle,
          }
       }
    }
+   if (acquire >= 0 && !virgl_uml_video_wait_fd(acquire)) return 15;
    return video_blit(fd,input,texture,crop);
 }
 
@@ -235,24 +255,53 @@ static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
    if (fd < 0) return 3;
    unsigned result = 4;
    uint32_t crop[4];
-   if (recv(fd,crop,sizeof(crop),MSG_WAITALL)==sizeof(crop)) {
+   struct iovec iov = {crop, sizeof(crop)};
+   union {struct cmsghdr c; char data[CMSG_SPACE(sizeof(int))];} rights = {0};
+   struct msghdr msg = {.msg_iov=&iov,.msg_iovlen=1,.msg_control=rights.data,.msg_controllen=sizeof(rights)};
+   ssize_t n = recvmsg(fd,&msg,MSG_WAITALL|MSG_CMSG_CLOEXEC);
+   int acquire = -1;
+   bool valid = n == sizeof(crop) && !(msg.msg_flags & MSG_CTRUNC);
+   if (n > 0) for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c=CMSG_NXTHDR(&msg,c)) {
+      if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { valid=false; continue; }
+      for (size_t i=0; CMSG_LEN((i+1)*sizeof(int))<=c->cmsg_len; ++i) {
+         int v; memcpy(&v,CMSG_DATA(c)+i*sizeof(int),sizeof(v));
+         if (acquire<0) acquire=v; else { valid=false; close(v); }
+      }
+   }
+   if (valid) {
       for (int i=0; i<4; ++i) crop[i]=ntohl(crop[i]);
       AHardwareBuffer *buffer = NULL;
       if (crop[2]==q[1] && crop[3]==q[2] && !AHardwareBuffer_recvHandleFromUnixSocket(fd,&buffer)) {
-         result = video_convert(fd,buffer,res->res_id,info.tex_id,crop);
+         result = video_convert(fd,buffer,res->res_id,info.tex_id,crop,acquire);
          AHardwareBuffer_release(buffer);
       }
    }
-   close(fd);
+   if (acquire >= 0) close(acquire);
+   if (result) close(fd); else video_peer = fd;
    return result;
 }
 
 int vtest_uml_video(uint32_t words)
 {
    struct vtest_context *ctx = vtest_get_current_context();
-   uint32_t q[7];
-   if (!ctx->uml_present || !ctx->context_initialized || words != 7 ||
-       ctx->input->read(ctx->input,q,sizeof(q)) != (int)sizeof(q)) return -EINVAL;
+   uint32_t async = 0x554d4131u;
+   uint32_t q[8];
+   if (!ctx->uml_present || !ctx->context_initialized || (words != 7 && words != 8)) return -EINVAL;
+   const int bytes = words * sizeof(uint32_t);
+   if (ctx->input->read(ctx->input,q,bytes) != bytes) return -EINVAL;
+   if (words == 7 && !q[0] && q[1] == async && !q[2])
+      return vtest_block_write(ctx->out_fd,&async,sizeof(async)) < 0 ? -EIO : 0;
+   if (words == 8 && q[7] != async) return -EINVAL;
    uint32_t result = video_import(ctx,q);
+   if (words == 8) {
+      // This command is restricted to an isolated single-client worker.
+      // The native wait is published before dispatching the next command.
+      // Never run later texture reads if the import failed.
+      static unsigned frames;
+      if (result || (++frames == 1 && getenv("UML_VIDEO_STATS")))
+         fprintf(stderr,"UML-DISPLAY video async status=%u\n",result);
+      if (result) _exit(75);
+      return 0;
+   }
    return vtest_block_write(ctx->out_fd,&result,sizeof(result)) < 0 ? -EIO : 0;
 }

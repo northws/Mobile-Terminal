@@ -9,6 +9,8 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <sys/un.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/time.h>
 #include <stdio.h>
 #include <time.h>
@@ -34,11 +36,23 @@ static void connect_renderer(void) {
     if (!path || strlen(path) >= sizeof(addr.sun_path)) fail();
     strcpy(addr.sun_path, path);
 #endif
-    stream = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const struct sockaddr *address = (const struct sockaddr *)&addr;
+    socklen_t size = sizeof(addr);
+#ifndef UML_ICD_TEST
+    struct sockaddr_in host = {.sin_family=AF_INET, .sin_port=htons(4050),
+        .sin_addr.s_addr=htonl(0x0a000202)};
+    const char *direct = getenv("UML_VTEST_TCP");
+    if (direct && !strcmp(direct, "1")) {
+        address = (const struct sockaddr *)&host;
+        size = sizeof(host);
+    }
+#endif
+    stream = socket(address->sa_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (address->sa_family == AF_INET && setsockopt(stream, IPPROTO_TCP, TCP_NODELAY, &(int){1}, sizeof(int))) fail();
     struct timeval timeout = {.tv_sec=30};
     if (stream < 0 || setsockopt(stream, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
         setsockopt(stream, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
-        connect(stream, (struct sockaddr *)&addr, sizeof(addr))) fail();
+        connect(stream, address, size)) fail();
     uint32_t hello[] = {UML_ICD_VERSION, UML_ICD_MAGIC};
     const char *driver = getenv("UML_VK_DRIVER");
     if (driver && !strcmp(driver, "turnip")) hello[1] = UML_TURNIP_MAGIC;
@@ -72,8 +86,7 @@ static void call_host(uint32_t op) {
     flush_recording();
     check_end();
     uint32_t header[] = {op, outgoing.len};
-    transfer(header, sizeof(header), true);
-    transfer(outgoing.data, outgoing.len, true);
+    send_pair(header, sizeof(header), outgoing.data, outgoing.len);
     outgoing.len = 0;
     receive_packet();
 }
@@ -124,6 +137,21 @@ static void objects(void *p, size_t count, unsigned type, bool dispatchable) {
         memcpy(slot, &id, 8);
     }
 }
+/* Conservative until an ordinary allocation has known, read-only bindings.
+ * Keep writes sticky even after destruction (aliased ranges and late waits). */
+struct access_info { bool explicit_sync, tracked, bound, may_write, source_only; };
+static struct access_info access_map[MAX_OBJECTS];
+static uint32_t noncoherent[MAX_OBJECTS];
+static void track_allocation(VkDevice d, VkDeviceMemory memory, uint32_t index, bool address) {
+    if (!memory || (uintptr_t)memory >= MAX_OBJECTS || index >= VK_MAX_MEMORY_TYPES) fail();
+    access_map[(uintptr_t)memory] = (struct access_info){.tracked=!address,
+        .explicit_sync=!!(noncoherent[(VK_LOADER_DATA *)d-handles] & (1u << index))};
+}
+static void track_binding(uintptr_t mem, uintptr_t resource) {
+    if (!mem || mem >= MAX_OBJECTS || resource >= MAX_OBJECTS) fail();
+    access_map[mem].bound = true;
+    access_map[mem].may_write |= !access_map[resource].source_only;
+}
 static void output_objects(void *p, size_t count, unsigned type, bool dispatchable) {
     (void)type;
     for (size_t i=0; i<count; i++) {
@@ -138,6 +166,7 @@ static void output_objects(void *p, size_t count, unsigned type, bool dispatchab
         /* Reuse can change type, including dispatchable vs. plain. Drop
          * both representations before publishing a replacement object. */
         if (id && (fresh || (type != T_VkPhysicalDevice && type != T_VkQueue))) {
+            access_map[id] = (struct access_info){0};
             clear_private(id);
             clear_private((uintptr_t)(handles + id));
         }
@@ -234,7 +263,11 @@ static void sync_mappings(VkDevice device, bool upload) {
     if (internal_tail) return;
     uintptr_t id = object_id((uintptr_t)device, true);
     for (struct mapping *m=maps; m; m=m->next)
-        if (m->r.device == id) sync_one(m, upload);
+        if (m->r.device == id) {
+            struct access_info a = access_map[m->r.memory];
+            if (a.explicit_sync || (!upload && a.tracked && a.bound && !a.may_write)) continue;
+            sync_one(m, upload);
+        }
 }
 static void sync_ranges(VkDevice device, const VkMappedMemoryRange *ranges, uint32_t count, bool upload) {
     for (uint32_t i = 0; i < count; ++i) {
@@ -254,7 +287,7 @@ static void drop_map(VkDeviceMemory memory) {
     for (struct mapping **link=&maps; *link; link=&(*link)->next) {
         struct mapping *m = *link;
         if (m->r.memory != (uintptr_t)memory) continue;
-        sync_one(m, true);
+        if (!access_map[m->r.memory].explicit_sync) sync_one(m, true);
         input(&m->r, sizeof(m->r));
         call_host(UNMAP);
         *link = m->next;

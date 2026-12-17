@@ -25,3 +25,6 @@ EGLSyncKHR eglCreateSyncKHR(EGLDisplay, EGLenum, const EGLint *);
 EGL
 cc -std=c11 -Wall -Wextra -Werror -pthread -I"$work" "$root/test-uml-video-sync.c" -o "$work/sync"
 "$work/sync"
+sed -n '/^int vtest_uml_video(/,$p' "$root/uml-video-render.c" >"$work/video-command.inc"
+cc -std=c11 -Wall -Wextra -Werror -I"$work" "$root/test-uml-video-command.c" -o "$work/command"
+"$work/command"

@@ -2,6 +2,12 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta 性能更新
+
+程序坞缓存应用图标，关闭 UML 后停止轮询。原生 Wayland 下的 Chromium GPU 可复用视频纹理和 Vulkan 导入对象。参见[视频验证方法](docs/uml-chromium.md#网页-sharedimage-实验入口)和[真机记录](docs/verification.md)。升级 APK 会保留已有磁盘。要使用全部视频优化，还需配套更新客体 Mesa、`uml-gpu` 和 Chromium。
+
+Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和 ThinLTO 构建 ARM64 终端后端。Release 另启用 R8、资源压缩和 Baseline Profile。改动原生组件后，先用 `bash scripts/build-debug` 生成配套库和模板，再按下方步骤构建 Release。测试命令为 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`，视频同步可单独用 `bash scripts/test-uml-video-sync` 验证。
+
 ## v0.3.0 正式版
 
 [下载 ARM64 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v0.3.0) · [验证记录](docs/verification.md)

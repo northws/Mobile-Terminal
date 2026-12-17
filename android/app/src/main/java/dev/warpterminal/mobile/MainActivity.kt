@@ -232,11 +232,12 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     var scanError by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     val scanning = ready && (dock || (tawcBackend && settings))
-    LaunchedEffect(scanning, ready, service.backendChoice, graphics.installRevision, refresh) {
+    LaunchedEffect(scanning, ready, service.backendChoice, service.uml.running(), graphics.installRevision, refresh) {
         if (!scanning) return@LaunchedEffect
         if (!tawcBackend) {
             val desktop = service.uml.desktop()
-            while (true) {
+            // Read the persisted catalogue once even while the guest is off.
+            do {
                 try {
                     desktop.changes()?.let { apps = it }
                     scanError = false
@@ -245,8 +246,9 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 } catch (_: Exception) {
                     scanError = true
                 }
+                if (!service.uml.running()) return@LaunchedEffect
                 delay(1500)
-            }
+            } while (service.uml.running())
         }
         graphics.detectGraphics(includeChromium = true)
         scanError = false
@@ -525,10 +527,9 @@ private fun TerminalSurface(tab: TerminalTab, modifier: Modifier, onView: (Termi
     val fontPx = gridFontPixels()
     val light = LocalAppearance.current.palette == Palette.Sky
     Column(modifier.fillMaxWidth()) {
-        val revision = tab.revision
         AndroidView(
             factory = { context -> TerminalGrid(context, tab, fontPx).also(onView) },
-            update = { it.lightSurface = light; it.setFontPixels(fontPx); if (revision >= 0) it.invalidate() },
+            update = { it.lightSurface = light; it.setFontPixels(fontPx) },
             modifier = Modifier.fillMaxWidth().weight(1f),
             onRelease = { onView(null) },
         )
@@ -677,8 +678,11 @@ private fun SessionPanel(
                     if (atTail) followTail = true
                 }
             }
-            LaunchedEffect(lastBlock?.id, lastBlock?.outputRevision, lastBlock?.code, followTail, outputHeight) {
-                if (followTail && tab.blocks.isNotEmpty()) state.requestScrollToItem(tab.blocks.size)
+            LaunchedEffect(lastBlock, followTail, outputHeight) {
+                if (followTail) snapshotFlow { lastBlock?.outputRevision to lastBlock?.code }.collect {
+                    withFrameNanos { }
+                    if (tab.blocks.isNotEmpty()) state.requestScrollToItem(tab.blocks.size)
+                }
             }
             val fontPx = gridFontPixels()
             val measure = remember(fontPx) { TerminalGrid.renderer(fontPx) }
@@ -780,7 +784,13 @@ private fun Shortcut(label: String, key: Int, tab: TerminalTab) {
 @Composable
 private fun BlockCard(block: CommandBlock) {
     val clipboard = LocalClipboardManager.current
-    val output = remember(block, block.outputRevision) { block.lines }
+    val output by produceState(emptyList<Output>(), block) {
+        snapshotFlow { block.outputRevision }.collect {
+            withFrameNanos { }
+            value = block.lines
+            delay(16)
+        }
+    }
     Card(shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -796,6 +806,10 @@ private fun BlockCard(block: CommandBlock) {
                 SelectionContainer(Modifier.padding(top = 8.dp)) {
                     val annotated = remember(output) { buildAnnotatedString {
                         output.forEach { line ->
+                            if (line.foreground == null && !line.bold) {
+                                append(line.text)
+                                return@forEach
+                            }
                             val color = line.foreground?.let { Color(it or 0xff000000.toInt()) } ?: Color.Unspecified
                             withStyle(SpanStyle(color = color, fontWeight = if (line.bold) FontWeight.Bold else null)) {
                                 append(line.text)

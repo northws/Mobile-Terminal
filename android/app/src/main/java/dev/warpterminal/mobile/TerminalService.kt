@@ -113,20 +113,30 @@ class TerminalService : Service() {
     private val windowTasks = mutableStateMapOf<Int, Int>()
     private val preferences by lazy { getSharedPreferences("terminal", MODE_PRIVATE) }
 
+    private lateinit var startup: kotlinx.coroutines.Job
+
     override fun onCreate() {
         super.onCreate()
         interrupted = preferences.getBoolean("had_sessions", false)
         backendChoice = LinuxBackendChoice.entries.firstOrNull {
             it.name == preferences.getString("backend", null)
         }
-        // Releases before 0.3 stored tawcroot without a backend preference.
-        if (backendChoice == null && linux.installed()) {
-            backendChoice = LinuxBackendChoice.TAWCROOT
-            preferences.edit().putString("backend", LinuxBackendChoice.TAWCROOT.name).apply()
-        }
-        if (backendChoice != null && runtime.installed()) {
-            installation = Installation.Ready
-            needsSudo = backendChoice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
+        installation = Installation.Working("正在检查 Linux 环境", null)
+        startup = scope.launch {
+            val saved = backendChoice
+            val (choice, ready, sudo) = withContext(Dispatchers.IO) {
+                val selected = saved ?: LinuxBackendChoice.TAWCROOT.takeIf { linux.installed() }
+                val present = when (selected) {
+                    LinuxBackendChoice.TAWCROOT -> linux.installed()
+                    LinuxBackendChoice.UML -> uml.installed()
+                    null -> false
+                }
+                Triple(selected, present, present && selected == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled())
+            }
+            backendChoice = choice
+            if (choice != saved) preferences.edit().putString("backend", choice?.name).apply()
+            needsSudo = sudo
+            installation = if (ready) Installation.Ready else Installation.Absent
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Linux 终端", NotificationManager.IMPORTANCE_LOW),
@@ -137,6 +147,14 @@ class TerminalService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(1, notification())
+        scope.launch {
+            startup.join()
+            dispatchStart(intent)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun dispatchStart(intent: Intent?) {
         val action = intent?.action
         when (action) {
             INSTALL -> install()
@@ -169,7 +187,6 @@ class TerminalService : Service() {
             }
         }
         finishIfIdle()
-        return START_NOT_STICKY
     }
 
     private fun install() {
@@ -302,33 +319,28 @@ class TerminalService : Service() {
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
                 val gpuBrowser = action == UmlAction.CHROMIUMGPU
-                if (native || action == UmlAction.VIRGL || gpuBrowser) {
-                    // A cold systemd boot also brings up the desktop user manager.
-                    for (attempt in 1..900) {
-                        if (uml.booted()) break
-                        if (!uml.running()) return@launch
-                        delay(50)
-                    }
-                    if (tabs.none { it.id == id && !it.exited }) return@launch
-                }
+                val session = awaitGuest(id) ?: return@launch
                 if (native) uml.startWayland()
                 if (action == UmlAction.VIRGL || gpuBrowser) {
-                    if (native && !uml.hasWaylandGpu()) {
+                    if (native && !withContext(Dispatchers.IO) { uml.hasWaylandGpu() }) {
                         uml.offerWaylandGpu()
                         umlNotice = "请按构建说明离线更新 Wayland 和 GPU 工具，关机后重试。"
                         return@launch
                     }
                     uml.startVirgl()
                     for (attempt in 1..200) {
-                        if (uml.hasVirglTools()) break
+                        if (withContext(Dispatchers.IO) { uml.hasVirglTools() }) break
                         if (!uml.booted()) return@launch
                         delay(100)
                     }
-                    if (!uml.hasVirglDock() || (uml.vulkanIcd && !uml.hasVulkanTools())) {
+                    val (dock, tools, current) = withContext(Dispatchers.IO) {
+                        Triple(uml.hasVirglDock(), !uml.vulkanIcd || uml.hasVulkanTools(), uml.hasCurrentGpuTools())
+                    }
+                    if (!dock || !tools) {
                         uml.offerVirglTools()
                         umlNotice = "旧磁盘可按构建说明离线升级 GPU 工具。"
-                        if ((gpuBrowser && !uml.hasVirglDock()) || !uml.hasVirglTools()) return@launch
-                    } else if (native && !uml.hasCurrentGpuTools()) {
+                        if ((gpuBrowser && !dock) || !withContext(Dispatchers.IO) { uml.hasVirglTools() }) return@launch
+                    } else if (native && !current) {
                         // Existing guests can keep using their original WSI and VirGL protocol.
                         uml.offerWaylandGpu()
                         umlNotice = "已提供离线升级包。更新 GPU 工具和启动脚本后可使用 Vulkan 大内存映射和跨线程同步。"
@@ -339,7 +351,7 @@ class TerminalService : Service() {
                     }
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
-                uml.request(action, desktopKey)
+                withContext(Dispatchers.IO) { uml.request(action, desktopKey, session) }
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -353,17 +365,39 @@ class TerminalService : Service() {
 
     internal fun clearUmlNotice() { umlNotice = null }
 
+    // The IO worker clears stale request files before publishing its process.
+    // Never deliver an old tab's operation to a replacement guest.
+    private suspend fun awaitGuest(id: Int): Process? {
+        repeat(900) {
+            if (tabs.none { it.id == id && !it.exited } || !uml.running()) return null
+            uml.liveGuest()?.let { return it }
+            delay(50)
+        }
+        throw IOException("等待 UML 启动超时")
+    }
+
     private fun shutdownUml() {
         if (backendChoice != LinuxBackendChoice.UML || !uml.running()) return
         if (graphics.activeCount > 0) {
             umlNotice = "请先保存文件并关闭图形窗口，再正常关机。"
             return
         }
-        runCatching { uml.request(UmlAction.SHUTDOWN) }.onFailure {
-            pendingBackend = null
-            umlNotice = "无法发送 UML 关机请求"
+        val id = tabs.firstOrNull { it.rawConsole && !it.exited }?.id ?: return
+        scope.launch {
+            try {
+                val session = awaitGuest(id) ?: return@launch
+                check(graphics.activeCount == 0)
+                withContext(Dispatchers.IO) { uml.request(UmlAction.SHUTDOWN, session = session) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (tabs.any { it.id == id && !it.exited }) {
+                    pendingBackend = null
+                    umlNotice = "无法发送 UML 关机请求"
+                }
+            }
+            updateNotification()
         }
-        updateNotification()
     }
 
     internal fun launchGraphics(app: LinuxApp, chromiumCompatibility: Boolean, rendering: ChromiumRendering,
@@ -684,8 +718,8 @@ internal class TerminalTab(
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var revision by mutableIntStateOf(0)
-        private set
+    val grids = mutableSetOf<TerminalGrid>()
+    private fun redraw() = grids.forEach { it.postInvalidateOnAnimation() }
     private val output = object : TerminalOutput() {
         override fun write(data: ByteArray, offset: Int, count: Int) {
             pasteBuffer?.write(data, offset, count) ?: input(data.copyOfRange(offset, offset + count))
@@ -739,14 +773,21 @@ internal class TerminalTab(
                     if (rawConsole) {
                         withContext(Dispatchers.Main.immediate) { ready = true }
                         running.inputStream.use { source ->
-                            val bytes = ByteArray(8192)
+                            val bytes = ByteArray(32768)
                             while (true) {
-                                val count = source.read(bytes)
+                                var count = source.read(bytes)
                                 if (count < 0) break
-                                val received = bytes.copyOf(count)
+                                val deadline = System.nanoTime() + 2_000_000L
+                                while (count < bytes.size && System.nanoTime() < deadline) {
+                                    val next = minOf(source.available(), bytes.size - count)
+                                    if (next <= 0) break
+                                    val n = source.read(bytes, count, next)
+                                    if (n <= 0) break
+                                    count += n
+                                }
                                 withContext(Dispatchers.Main.immediate) {
-                                    emulator.append(received, received.size)
-                                    revision++
+                                    emulator.append(bytes, count)
+                                    redraw()
                                 }
                             }
                         }
@@ -792,7 +833,7 @@ internal class TerminalTab(
     private fun receive(frame: Frame) {
         if (frame.kind == TERMINAL_FRAME) {
             emulator.append(frame.data, frame.data.size)
-            revision++
+            redraw()
             return
         }
         val value = frame.json()
@@ -902,7 +943,7 @@ internal class TerminalTab(
         if (exited || closing) return
         if (emulator.mColumns != columns || emulator.mRows != rows) {
             emulator.resize(columns, rows, cellWidth, cellHeight)
-            revision++
+            redraw()
             send(json("resize") { put("columns", columns); put("rows", rows) })
         }
     }

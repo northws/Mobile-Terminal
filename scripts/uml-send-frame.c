@@ -27,21 +27,26 @@ static int uml_frame_socket(void)
 
 /* One eventfd per lease, followed by the optional producer sync_file. Both
  * stay on the same-UID Android socket. Never put an fd on the UML stream. */
-static bool uml_send_sync(int socket_fd, int retired, int fence)
+static bool uml_send_metadata(int socket_fd, const void *header, size_t size, uint64_t id, int retired, int fence)
 {
    int fds[] = {retired, fence};
    size_t bytes = fence < 0 ? sizeof(int) : sizeof(fds);
    union { struct cmsghdr align; char data[CMSG_SPACE(sizeof(fds))]; } buf = {0};
-   uint8_t version = 1;
-   struct iovec iov = {&version, 1};
-   struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = buf.data,
-                        .msg_controllen = CMSG_SPACE(bytes)};
+   /* Fixed length keeps recvmsg from consuming the next AHB's SCM_RIGHTS. */
+   uint32_t words[7] = {0};
+   if (size != 16 && size != sizeof(words)) return false;
+   memcpy(words, header, size);
+   struct iovec iov[] = {{words, sizeof(words)}, {&id, sizeof(id)}};
+   struct msghdr msg = {.msg_iov=iov, .msg_iovlen=2};
+   if (retired < 0) return sendmsg(socket_fd, &msg, MSG_NOSIGNAL) == 36;
+   msg.msg_control = buf.data;
+   msg.msg_controllen = CMSG_SPACE(bytes);
    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
    c->cmsg_level = SOL_SOCKET;
    c->cmsg_type = SCM_RIGHTS;
    c->cmsg_len = CMSG_LEN(bytes);
    memcpy(CMSG_DATA(c), fds, bytes);
-   return sendmsg(socket_fd, &msg, MSG_NOSIGNAL) == 1;
+   return sendmsg(socket_fd, &msg, MSG_NOSIGNAL) == 36;
 }
 
 /* Registration is scoped to the socket, never the guest. Both ends update
@@ -96,9 +101,7 @@ static bool uml_send_buffer(AHardwareBuffer *buffer, uint32_t *header, size_t si
    bool cached = id && index < count;
    if (id) header[3] |= cached ? 32u : 16u;
    uint8_t accepted;
-   if (send(fd, header, size, MSG_NOSIGNAL) == (ssize_t)size &&
-       (!id || send(fd, &id, sizeof(id), MSG_NOSIGNAL) == sizeof(id)) &&
-       (!retired || uml_send_sync(fd, *retired, fence)) &&
+   if (uml_send_metadata(fd, header, size, id, retired ? *retired : -1, fence) &&
        (cached || !AHardwareBuffer_sendHandleToUnixSocket(buffer, fd)) &&
        recv(fd, &accepted, 1, 0) == 1) {
       if (accepted == 1) {

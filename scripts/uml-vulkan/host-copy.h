@@ -69,17 +69,16 @@ static void image_transfer(uint32_t op) {
     bool upload = op == COPY_FROM_HOST;
     VkMemoryToImageCopy *src = upload ? alloc_zero(q.count*sizeof(*src)) : NULL;
     VkImageToMemoryCopy *dst = upload ? NULL : alloc_zero(q.count*sizeof(*dst));
-    size_t *lengths = alloc_zero(q.count*sizeof(*lengths));
+    VkResult *reply = reserve_payload(sizeof(VkResult));
     for (uint32_t i=0; i<q.count; ++i) {
         struct copy_region r;
         input(&r, sizeof(r));
         struct packed_rows p;
         if (!copy_size(r, block_info(obj->format, r.layers.aspectMask), MAX_PACKET, &p)) fail();
-        lengths[i] = p.total;
         if (upload) src[i] = (VkMemoryToImageCopy){.sType=VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY,
             .pHostPointer=pull(p.total), .imageSubresource=r.layers, .imageOffset=r.offset, .imageExtent=r.extent};
         else dst[i] = (VkImageToMemoryCopy){.sType=VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY,
-            .pHostPointer=alloc_zero(p.total), .imageSubresource=r.layers, .imageOffset=r.offset, .imageExtent=r.extent};
+            .pHostPointer=reserve_payload(p.total), .imageSubresource=r.layers, .imageOffset=r.offset, .imageExtent=r.extent};
     }
     check_end();
     VkResult status = upload ? MODERN(vkCopyMemoryToImage)(device, &(VkCopyMemoryToImageInfo){
@@ -87,8 +86,8 @@ static void image_transfer(uint32_t op) {
         .regionCount=q.count, .pRegions=src}) : MODERN(vkCopyImageToMemory)(device, &(VkCopyImageToMemoryInfo){
         .sType=VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO, .srcImage=image, .srcImageLayout=q.layout,
         .regionCount=q.count, .pRegions=dst});
-    output(&status, sizeof(status));
-    if (!status && !upload) for (uint32_t i=0; i<q.count; ++i) output(dst[i].pHostPointer, lengths[i]);
+    *reply = status;
+    if (status) outgoing.len = sizeof(status);
 }
 #else
 static VkFormat image_formats[MAX_OBJECTS];
@@ -137,6 +136,11 @@ static void copy_lines(const struct row_plan *v, bool upload) {
         packed = outgoing.data+pos;
         outgoing.len = pos+p.total;
     } else packed = pull(p.total);
+    if (v->pitch == p.bytes && v->slice == p.rows * p.bytes) {
+        if (upload) memcpy(packed, v->ptr, p.total);
+        else memcpy(v->ptr, packed, p.total);
+        return;
+    }
     for (size_t z=0; z<p.slices; ++z) for (size_t y=0; y<p.rows; ++y) {
         uint8_t *line = v->ptr + z*v->slice + y*v->pitch;
         if (upload) memcpy(packed,line,p.bytes);

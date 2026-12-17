@@ -475,6 +475,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
             }
             java.io.FileOutputStream(archive, offset > 0).use { target ->
                 connection.inputStream.use { source ->
+                    var nextUpdate = 0L
                     val bytes = ByteArray(64 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
@@ -483,7 +484,11 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
                         offset += size
                         if (offset > BuildConfig.DEBIAN_BYTES) throw IOException("Debian 下载文件大小超出预期")
                         target.write(bytes, 0, size)
-                        progress("正在下载 Debian", offset.toFloat() / BuildConfig.DEBIAN_BYTES)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now >= nextUpdate || offset == BuildConfig.DEBIAN_BYTES) {
+                            nextUpdate = now + 80
+                            progress("正在下载 Debian", offset.toFloat() / BuildConfig.DEBIAN_BYTES)
+                        }
                     }
                 }
             }

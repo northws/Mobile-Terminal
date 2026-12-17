@@ -12,7 +12,7 @@
  #include "gpu/command_buffer/service/scheduler.h"
  #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
  #include "gpu/command_buffer/service/shared_image_interface_in_process_base.h"
-@@ -54,6 +59,58 @@
+@@ -54,6 +59,59 @@
    scheduler_->DestroySequence(sequence_);
  }
 
@@ -22,15 +22,16 @@
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
 +  if (!MakeContextCurrentOnGpuThread(/*needs_gl=*/true)) return false;
 +  using Import = int (*)(unsigned, unsigned, unsigned, const unsigned char*);
-+  auto import_video = reinterpret_cast<Import>(
++  static const auto import_video = reinterpret_cast<Import>(
 +      gl::GetGLProcAddress("glImportUmlVideoCHROMIUM"));
 +  if (!import_video) return false;
 +  if (!ticket) return !output && !import_video(0, 0, 0, nullptr);
 +  if (!output || size.IsEmpty()) return false;
 +
-+  // One immutable publication per frame. The media service holds the owning
-+  // ClientSharedImage until Mojo supplies the consumer's release sync token.
-+  auto mailbox = Mailbox::Generate();
++  // Recycled images arrive only after the consumer's release token ran.
++  auto image = std::move(*output);
++  if (image && image->size() != size) return false;
++  auto mailbox = image ? image->mailbox() : Mailbox::Generate();
 +  SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_GLES2_READ,
 +                               SHARED_IMAGE_USAGE_GLES2_WRITE,
 +                               SHARED_IMAGE_USAGE_RASTER_READ,
@@ -38,10 +39,10 @@
 +  SharedImageInfo info(viz::SinglePlaneFormat::kRGBA_8888, size,
 +                       gfx::ColorSpace::CreateSRGB(), kTopLeft_GrSurfaceOrigin,
 +                       kOpaque_SkAlphaType, usage, "UmlMediaCodec");
-+  if (!shared_image_stub_->factory()->CreateSharedImage(mailbox, info,
++  if (!image && !shared_image_stub_->factory()->CreateSharedImage(mailbox, info,
 +                                                        kNullSurfaceHandle))
 +    return false;
-+  auto image = base::WrapRefCounted<ClientSharedImage>(new ClientSharedImage(
++  if (!image) image = base::WrapRefCounted<ClientSharedImage>(new ClientSharedImage(
 +      mailbox, info, GenVerifiedSyncToken(), holder_, GL_TEXTURE_2D));
 +  auto* manager = shared_image_stub_->channel()->gpu_channel_manager();
 +  SharedImageRepresentationFactory reps(manager->shared_image_manager(),
@@ -133,13 +134,14 @@
 +        backend != EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE)
 +        return -1;
 +
-+    const char *dir = std::getenv("LIBGL_DRIVERS_PATH");
-+    std::string path = std::string(dir ? dir : "/usr/local/lib/uml-gpu") + "/swrast_dri.so";
-+    void *dri = dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
-+    if (!dri)
-+        return -1;
 +    using Import = int (*)(GLuint, GLuint, GLuint, const unsigned char *);
-+    Import importVideo = reinterpret_cast<Import>(dlsym(dri, "uml_virgl_import_video"));
++    // Keep a loader reference for as long as this cached address is callable.
++    static const Import importVideo = []() -> Import {
++        const char *dir = std::getenv("LIBGL_DRIVERS_PATH");
++        std::string path = std::string(dir ? dir : "/usr/local/lib/uml-gpu") + "/swrast_dri.so";
++        void *dri = dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
++        return dri ? reinterpret_cast<Import>(dlsym(dri, "uml_virgl_import_video")) : nullptr;
++    }();
 +    int status = -1;
 +    if (importVideo && !ticket && !name)
 +        status = 0;
@@ -158,7 +160,6 @@
 +                texture->setInitState(gl::InitState::Initialized);
 +        }
 +    }
-+    dlclose(dri);
 +    return status;
 +}
 +

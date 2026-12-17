@@ -23,6 +23,11 @@ import com.termux.view.TerminalRenderer
 
 internal class TerminalGrid(context: Context, private val tab: TerminalTab, fontPx: Int) : View(context) {
     var lightSurface = false
+        set(value) {
+            if (field == value) return
+            field = value
+            postInvalidateOnAnimation()
+        }
     private val savedColors = IntArray(TextStyle.NUM_INDEXED_COLORS)
     private var renderedFontPx = fontPx
     private var renderer = renderer(fontPx)
@@ -70,7 +75,13 @@ internal class TerminalGrid(context: Context, private val tab: TerminalTab, font
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        tab.grids.add(this)
         requestFocus()
+    }
+
+    override fun onDetachedFromWindow() {
+        tab.grids.remove(this)
+        super.onDetachedFromWindow()
     }
 
     fun showKeyboard() {

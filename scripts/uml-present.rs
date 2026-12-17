@@ -22,7 +22,7 @@ use std::os::{
     unix::net::{UnixListener, UnixStream},
 };
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc, Arc,
 };
 use std::time::{Duration, Instant};
@@ -51,19 +51,27 @@ enum Notice {
     Display(OwnedFd, Arc<Retirement>),
     Sampled(OwnedFd),
 }
-struct Retirement(
-    channel::Sender<Notice>,
-    Option<OwnedFd>,
-    std::sync::atomic::AtomicBool,
-);
+struct Retirement {
+    notices: channel::Sender<Notice>,
+    signal: Option<OwnedFd>,
+    failed: AtomicBool,
+    sampled: AtomicBool,
+    displayed: AtomicBool,
+}
 impl Drop for Retirement {
     fn drop(&mut self) {
         // If a release fence could not be watched, discard this cache entry.
-        if self.2.load(Ordering::Acquire) {
+        if self.failed.load(Ordering::Acquire) {
             return;
         }
-        if let Some(fd) = self.1.take() {
-            let _ = self.0.send(Notice::Sampled(fd));
+        if let Some(fd) = self.signal.take() {
+            if self.sampled.load(Ordering::Acquire) {
+                let _ = self.notices.send(Notice::Sampled(fd));
+            } else if self.displayed.load(Ordering::Acquire) {
+                // Each display fence holds its own Arc until signalled. An
+                // abandoned frame with no consumer must not enter the pool.
+                released(&fd);
+            }
         }
     }
 }
@@ -93,10 +101,19 @@ impl ExternalBuffer for Scanout {
     }
     fn import_gles(
         &self,
-        _: &mut GlesRenderer,
+        renderer: &mut GlesRenderer,
         _: Option<&SurfaceData>,
         _: &[Rectangle<i32, BufferCoord>],
     ) -> Option<Result<GlesTexture, ExternalBufferImportError>> {
+        if let Some(fd) = &self.acquire {
+            let ctx = renderer.egl_context();
+            if unsafe { ctx.make_current() }.is_err() || fd.try_clone().ok().and_then(|f| {
+                EGLFence::import(ctx.display(), f).and_then(|f| f.wait(ctx.display())).ok()
+            }).is_none() { return Some(Err("UML acquire fence failed".into())); }
+        }
+        if let Some(lease) = &self.lease {
+            lease.sampled.store(true, Ordering::Release);
+        }
         static IMPORTED: AtomicUsize = AtomicUsize::new(0);
         let n = IMPORTED.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 3 || n % 120 == 0 {
@@ -207,35 +224,23 @@ fn allocation_id(buffer: &Buffer) -> Option<u64> {
     let mut id = 0;
     (unsafe { get(buffer.0, &mut id) } == 0).then_some(id)
 }
-fn receive_sync(
-    client: &UnixStream,
-    fenced: bool,
-) -> std::io::Result<(Option<OwnedFd>, Option<OwnedFd>)> {
+fn receive_metadata(client: &mut UnixStream) -> std::io::Result<([u32; 7], u64, Vec<OwnedFd>)> {
     use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
     let mut bytes = [0u8; rustix::cmsg_space!(ScmRights(2))];
     let mut control = RecvAncillaryBuffer::new(&mut bytes);
-    let mut tag = [0];
-    let r = recvmsg(
-        client,
-        &mut [std::io::IoSliceMut::new(&mut tag)],
-        &mut control,
-        RecvFlags::CMSG_CLOEXEC,
-    )?;
+    let mut data = [0u8; 36];
+    let r = recvmsg(&*client, &mut [std::io::IoSliceMut::new(&mut data)],
+        &mut control, RecvFlags::CMSG_CLOEXEC)?;
     let mut fds = Vec::new();
     for msg in control.drain() {
-        if let RecvAncillaryMessage::ScmRights(rights) = msg {
-            fds.extend(rights);
-        }
+        if let RecvAncillaryMessage::ScmRights(rights) = msg { fds.extend(rights); }
     }
-    if r.bytes != 1
-        || tag[0] != 1
-        || r.flags.bits() as i32 & libc::MSG_CTRUNC != 0
-        || fds.len() != 1 + usize::from(fenced)
-    {
+    if r.bytes == 0 || r.flags.bits() as i32 & libc::MSG_CTRUNC != 0 {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    let mut fds = fds.into_iter();
-    Ok((fds.next(), fds.next()))
+    client.read_exact(&mut data[r.bytes..])?;
+    let words = std::array::from_fn(|i| u32::from_le_bytes(data[i*4..i*4+4].try_into().unwrap()));
+    Ok((words, u64::from_le_bytes(data[28..].try_into().unwrap()), fds))
 }
 // Keep the scanout bounds and cache policy in sync with uml-scanout-limits.h.
 const SCANOUT_WAYLAND_PIXELS: usize = 10 << 20;
@@ -267,13 +272,10 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
     client.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut registry = std::collections::VecDeque::<(u64, Buffer, usize)>::new();
     let mut hits = 0u64;
+    let (release, done) = mpsc::sync_channel(1);
     loop {
-        let mut words = [0u32; 4];
-        for word in &mut words {
-            let mut bytes = [0; 4];
-            client.read_exact(&mut bytes)?;
-            *word = u32::from_le_bytes(bytes);
-        }
+        let (metadata, id, fds) = receive_metadata(&mut client)?;
+        let mut words: [u32; 4] = metadata[..4].try_into().unwrap();
         let registration = if words[3] > 32 { words[3] & 0x30 } else { 0 };
         words[3] &= !registration;
         let [xid, w, h, depth] = words;
@@ -291,31 +293,16 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         {
             return Ok(());
         }
-        let token = if depth > 32 {
-            let mut key = [xid, 0, 0, 0];
-            for word in &mut key[1..] {
-                let mut bytes = [0; 4];
-                client.read_exact(&mut bytes)?;
-                *word = u32::from_le_bytes(bytes);
-            }
-            Some(key)
-        } else {
-            None
-        };
-        let mut id = [0u8; 8];
-        if registration != 0 {
-            client.read_exact(&mut id)?;
-        }
-        let id = u64::from_le_bytes(id);
+        let token = (depth > 32).then_some([xid, metadata[4], metadata[5], metadata[6]]);
+        if registration == 0 && id != 0 { return Ok(()); }
         let index = registry.iter().position(|e| e.0 == id);
         if registration != 0 && (id == 0 || index.is_some() != (registration == 32)) {
             return Ok(());
         }
-        let (retired, fence) = if depth > 32 && depth & 4 != 0 {
-            receive_sync(&client, depth & 2 != 0)?
-        } else {
-            (None, None)
-        };
+        let count = if depth > 32 && depth & 4 != 0 { 1 + usize::from(depth & 2 != 0) } else { 0 };
+        if fds.len() != count { return Ok(()); }
+        let mut fds = fds.into_iter();
+        let (retired, fence) = (fds.next(), fds.next());
         let buffer = if let Some(i) = index {
             registry[i].1.clone()
         } else {
@@ -344,7 +331,6 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         if (desc.width, desc.height, desc.layers, desc.format) != (w, texture_height, 1, 1) {
             return Ok(());
         }
-        let (release, done) = mpsc::sync_channel(1);
         if send
             .send(Request {
                 header: words,
@@ -353,7 +339,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
                 buffer: buffer.clone(),
                 retired,
                 fence,
-                release,
+                release: release.clone(),
             })
             .is_err()
         {
@@ -390,26 +376,8 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<No
         let Some(render) = state.render.get() else {
             return false;
         };
-        // Background hosts still submit buffers while TAWC has no bound
-        // Android surface. In that case no GlesFrame::finish runs to drain
-        // Smithay's deferred glDeleteTextures queue. Make the context current
-        // and collect released imports before allocating the next texture.
-        if render.renderer.cleanup_texture_cache().is_err() {
-            return false;
-        }
-        let renderer = &render.renderer;
-        let display = renderer.egl_context().display().get_display_handle();
         let size = (w as i32, h as i32);
-        let egl = renderer.egl_context().display();
-        let acquire = match req.fence.as_ref().map(OwnedFd::try_clone).transpose() {
-            Ok(fd) => fd,
-            Err(_) => return false,
-        };
-        if let Some(fd) = req.fence.take() {
-            if EGLFence::import(egl, fd).and_then(|f| f.wait(egl)).is_err() {
-                return false;
-            }
-        }
+        let acquire = req.fence.take();
         let pool = &mut state.uml_pending.1;
         let id = req
             .retired
@@ -425,16 +393,19 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<No
                 log::info!("UML-WL texture reuse count={}", n);
             }
             tex
-        } else if let Ok(tex) = render.importer.import_ahb(
-            renderer,
-            **display,
-            req.buffer.0,
-            size.0,
-            req.texture_height as i32,
-        ) {
-            tex
         } else {
-            return false;
+            // Drain deferred deletions on misses and the expiry timer only.
+            if render.renderer.cleanup_texture_cache().is_err() { return false; }
+            let renderer = &render.renderer;
+            let display = renderer.egl_context().display().get_display_handle();
+            let Ok(tex) = render.importer.import_ahb(
+                renderer,
+                **display,
+                req.buffer.0,
+                size.0,
+                req.texture_height as i32,
+            ) else { return false; };
+            tex
         };
         if let Some(id) = id {
             let pixels = w as usize * req.texture_height as usize;
@@ -455,7 +426,13 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<No
                     lease: req
                         .retired
                         .take()
-                        .map(|fd| Arc::new(Retirement(retire.clone(), Some(fd), false.into()))),
+                        .map(|fd| Arc::new(Retirement {
+                            notices: retire.clone(),
+                            signal: Some(fd),
+                            failed: false.into(),
+                            sampled: false.into(),
+                            displayed: false.into(),
+                        })),
                     texture: std::sync::Mutex::new(texture),
                     size: size.into(),
                     alpha: depth & 1 != 0,
@@ -503,7 +480,6 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<No
     let rendered = crate::event_loop::render_host(state, host);
     // Do not sample the buffer again after replying. The producer is free to
     // draw the next frame as soon as it receives the byte on the socket.
-    unsafe { glFinish() };
     if let Some(render) = state.render.get() {
         render.uml_frame = None;
     }
@@ -555,7 +531,7 @@ pub fn listen(handle: &LoopHandle<'static, TawcState>) -> Result<(), Box<dyn std
                         return;
                     }
                 }
-                lease.2.store(true, Ordering::Release);
+                lease.failed.store(true, Ordering::Release);
                 return;
             }
             _ => return,
@@ -589,9 +565,29 @@ pub fn listen(handle: &LoopHandle<'static, TawcState>) -> Result<(), Box<dyn std
             released(&fd);
         }
     })?;
+    let completions = handle.downgrade();
     handle.insert_source(recv, move |ev, _, state| {
         if let channel::Event::Msg(mut req) = ev {
             let status = present(state, &mut req, &retire);
+            // X11 reuses the texture immediately on ACK. Keep the reply
+            // pending until GPU completion without blocking other windows.
+            if req.token.is_none() {
+                if let (Some(render), Some(events)) = (state.render.get(), completions.upgrade()) {
+                    let ctx = render.renderer.egl_context();
+                    if let Ok(sync) = EGLFence::create(ctx.display()).and_then(|f| {
+                        unsafe { glFlush() };
+                        f.export()
+                    }) {
+                        let reply = req.release.clone();
+                        if events.insert_source(Generic::new(sync, Interest::READ, Mode::Level),
+                            move |_, _, _| {
+                                let _ = reply.send(u8::from(status));
+                                Ok(PostAction::Remove)
+                            }).is_ok() { return; }
+                    }
+                    unsafe { glFinish() };
+                }
+            }
             let _ = req.release.send(u8::from(status));
         }
     })?;

@@ -8,9 +8,34 @@
 #include <unistd.h>
 enum fault { PREPARE, DRIVER_ERROR, NO_ACK, NO_ACK_SENTINEL };
 int test_sync_client(int fd,enum fault mode,bool is_fence);
+void test_mapping_filter(void);
 
 #ifdef UML_ICD_TEST
 #include "client.c"
+void test_mapping_filter(void) {
+    /* No stream is open. Any redundant RPC here fails the test. */
+    VkDevice device=(VkDevice)&handles[1];
+    uint8_t data=1, last=0;
+    struct mapping m={.r={.device=1,.memory=3,.size=1},.data=&data,.last=&last};
+    maps=&m;
+    noncoherent[1]=1u<<2;
+    track_allocation(device,(VkDeviceMemory)3,2,false);
+    sync_mappings(device,true);
+    sync_mappings(device,false);
+    assert(last==0);
+    track_allocation(device,(VkDeviceMemory)3,0,false);
+    access_map[4].source_only=true;
+    track_binding(3,4);
+    sync_mappings(device,false);
+    track_binding(3,5); /* writable alias, then another read-only bind */
+    track_binding(3,4);
+    assert(access_map[3].may_write && !access_map[3].explicit_sync);
+    track_allocation(device,(VkDeviceMemory)3,0,true);
+    assert(!access_map[3].bound && !access_map[3].tracked);
+    maps=NULL;
+    noncoherent[1]=0;
+    access_map[3]=access_map[4]=(struct access_info){0};
+}
 int test_sync_client(int fd,enum fault mode,bool is_fence) {
     lost=false; /* A new renderer for each independent case. */
     stream=fd;
@@ -59,11 +84,13 @@ static VkResult get_semaphore(VkDevice d,const VkSemaphoreGetFdInfoKHR *q,int *f
     assert(!fence && d==(VkDevice)1 && q->semaphore==(VkSemaphore)2 && q->handleType==SEM_SYNC);
     return driver_get(fd);
 }
+static VkResult idle(VkDevice d);
 static PFN_vkVoidFunction device_proc(VkDevice d,const char *name) {
     assert(d==(VkDevice)1);
     if (!strcmp(name,"vkGetFenceFdKHR")) return (PFN_vkVoidFunction)get_fence;
-    assert(!strcmp(name,"vkGetSemaphoreFdKHR"));
-    return (PFN_vkVoidFunction)get_semaphore;
+    if (!strcmp(name,"vkGetSemaphoreFdKHR")) return (PFN_vkVoidFunction)get_semaphore;
+    if (!strcmp(name,"vkDeviceWaitIdle")) return (PFN_vkVoidFunction)idle;
+    return NULL;
 }
 static void properties(VkPhysicalDevice gpu,VkPhysicalDeviceProperties2 *p) {
     assert(!gpu && p->pNext);
@@ -124,6 +151,7 @@ static void test(int listener) {
         table[1]=(struct object){.handle=1,.type=T_VkDevice,.native_fence=FENCE_SYNC,.native_sem=SEM_SYNC};
         table[2]=(struct object){.handle=2,.owner=1,.type=fence ? T_VkFence : T_VkSemaphore,
             .native_fence=FENCE_SYNC,.external_sem=SEM_SYNC};
+        init_dispatch(&table[1]);
         next=3;
         uml_icd_serve(pair[1],UML_ICD_MAGIC);
         abort();
@@ -149,6 +177,7 @@ static void test(int listener) {
     close(calls);
 }
 int main(void) {
+    test_mapping_filter();
     setenv("UML_VK_DRIVER","turnip",1);
     unsetenv("UML_SYNC_REQUIRE_NATIVE");
     struct sockaddr_un addr={.sun_family=AF_UNIX};

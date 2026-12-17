@@ -27,6 +27,7 @@ struct wsi_chain {
     bool rgba;
     VkBuffer transfer;
     VkDeviceMemory staging;
+    void *mapped;
     VkPhysicalDeviceMemoryProperties memory;
     struct wl_display *display;
     struct wl_event_queue *events;
@@ -148,6 +149,7 @@ static void wrap_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain
     if (c->copied) wrap_vkDestroyFence(device, c->copied, NULL);
     if (c->pool) wrap_vkDestroyCommandPool(device, c->pool, NULL);
     if (c->transfer) wrap_vkDestroyBuffer(device, c->transfer, NULL);
+    if (c->mapped) wrap_vkUnmapMemory(device, c->staging);
     if (c->staging) wrap_vkFreeMemory(device, c->staging, NULL);
     for (unsigned i = 0; i < c->count; ++i) {
         struct wsi_slot *s = c->slots+i;
@@ -387,15 +389,18 @@ static VkResult wsi_copy(struct wsi_chain *c, struct wsi_slot *s, VkQueue queue,
     free(stages);
     if (r || (r = wrap_vkWaitForFences(c->device, 1, &c->copied, VK_TRUE, UINT64_MAX)) ||
         (r = wrap_vkResetFences(c->device, 1, &c->copied))) return r;
-    void *data;
-    r = wrap_vkMapMemory(c->device, c->staging, 0, c->bytes, 0, &data);
-    if (r) return r;
+    /* wsi_memory requires HOST_COHERENT. Fence completion synchronizes
+     * subsequent frames. The initial map downloads the first copy. */
+    if (!c->mapped) {
+        r = wrap_vkMapMemory(c->device, c->staging, 0, c->bytes, 0, &c->mapped);
+        if (r) return r;
+    }
+    void *data = c->mapped;
     if (c->rgba) {
         uint32_t *dst = s->pixels, *src = data;
         for (uint32_t i = 0; i < c->bytes/4; ++i)
             dst[i] = (src[i] & 0xff00ff00u) | ((src[i] & 255u) << 16) | ((src[i] >> 16) & 255u);
     } else memcpy(s->pixels, data, c->bytes);
-    wrap_vkUnmapMemory(c->device, c->staging);
     return VK_SUCCESS;
 }
 static VkResult wsi_commit(struct wsi_chain *c, struct wsi_slot *s) {

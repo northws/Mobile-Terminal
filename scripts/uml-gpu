@@ -14,6 +14,9 @@ if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
     echo 'Enable VirGL in the Android dock for this UML session first.' >&2
     exit 1
 fi
+# Wayland Mesa and the Vulkan ICD can use the private gateway directly.
+# Keep the listener available for X11, older guests and UNIX-only tools.
+export UML_VTEST_TCP=${UML_VTEST_TCP:-1}
 sock=/tmp/.virgl_test
 if [[ ! -S $sock ]]; then
     # Mesa 22 hardcodes this socket. Use a single private listener per boot.

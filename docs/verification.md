@@ -1,5 +1,39 @@
 # Mobile Terminal 验证记录
 
+## beta · 第二轮性能 review，2026-12-18
+
+真机为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，API 37，Adreno 840，4 KiB 页）。仅安装 `dev.warpterminal.mobile.beta.preview`。保留原有预览盘，单独使用测试盘，正式应用未变更。构建复用本机 Linux 缓存及离线镜像模板，增量链接 Chromium ARM64 156.0.8078.149、ANGLE、Mesa、VirGL 和 TAWC。
+
+| 最终产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `app-debug.apk` | 1,205,370,188 | `9ee0787419831b2337f76eee7bf6224b65e3e775b71e68b56efcfc91a6fee8fa` |
+| `debian-docker.imgz` | 1,081,356,523 | `05659128c3c975c034cd349e079bf17974b576d922937b173a3ddb731dbc3401` |
+
+### 终端、启动和图形回归
+
+- 在 Linux 运行 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`，通过 Rust 帧分片、真实 Bash 与 PTY、UML 控制台、umnetx、Wayland WSI、XCB 窗口和 pixmap、Vulkan、AHB、宿主视频命令与栅栏测试。包括无流连接时的非一致内存与只读下载过滤、写别名以及句柄重新分配。主机驱动不支持二进制信号量和栅栏的 `SYNC_FD`、`OPAQUE_FD`，跳过四项。Windows 运行 `node scripts/test-uml-chromium-shared-image.cjs` 和 `node scripts/test-uml-electron-drain.cjs` 通过。
+- Gradle Debug 和 Release 各通过 32 项 JVM 测试，覆盖稀疏解压跨 256 KiB 边界、非对齐尾块、中断重试、校验失败。Release 通过 R8，检查通配规则展开后包含 `SessionPanel`、`BlockCard` 和 `TerminalSurface`，未签名 APK 含 `baseline.prof` 和 `baseline.profm`。Debug 验签、9 个 UML 可执行文件及磁盘摘要通过。
+- 隔离真机的 Linux 会话、图形触控、文件交换和快捷方式图标共 10 项通过。`UmlSessionTest` 从最终 APK 解压临时盘，4 核、2 GiB 内存、16 GiB 稀疏盘，客体报告 2,050,052 KiB。182.27 秒内通过 systemd PID 1、系统和用户 D-Bus、普通用户和 sudo、Flatpak 冒烟测试、文件交换、Docker 实际拉取与运行 `hello-world`、正常关机、ext4 清洁位和日志恢复位检查。
+- 图形测试使用持久预览测试盘，同步更新并校验与最终模板一致的客体 ICD 和 Mesa。系统驱动和 Turnip 分别通过 `uml-gpu --vulkan14 uml-vk-dispatch` 和 `uml-gpu --turnip14 uml-vk-dispatch`，核对各 1024 个 SPIR-V 计算结果、YCbCr 采样器、map2、bind2、push2、barrier2、submit2 和时间线。可用队列分别为 2 和 1。
+
+### 最大化 Chromium GPU 播放
+
+应用在打开浏览器前已最大化，保持软键盘关闭。原生 Wayland，SurfaceControl 直显 3200×2053，CSS 视口 1219×695，DPR 2.625。每轮先做 WebGL 1/2 蓝绿像素校验，均报告 VirGL、Adreno 840、OpenGL ES 3.2。随后播放本地无控件 H.264，1280×720、30 fps、20 秒，先完整加载 Blob，延迟 2.5 秒播放。丢帧取播放结束时 `getVideoPlaybackQuality()` 的累计值，时间取 600 帧的 P95。每次改变模式前正常退出浏览器，重新加载行沿用上一个进程。
+
+| 最终 APK 测试顺序 | 丢帧 / 600 | GPU 排队 ms | SharedImage 提交 ms | 投递至任务完成 ms | SharedImage 复用 | Vulkan 输入 / 输出复用 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 默认异步 | 4 | 19.556 | 0.959 | 19.720 | 579 | 588 / 482 |
+| 异步重新加载 | 6 | 21.904 | 1.292 | 22.198 | 575 | 588 / 525 |
+| `UML_VIDEO_ASYNC=0` | 7 | 22.971 | 2.799 | 24.791 | 576 | 588 / 476 |
+| 同步重新加载 | 48 | 22.487 | 3.395 | 24.551 | 521 | 588 / 145 |
+| 恢复默认异步 | 8 | 21.085 | 1.043 | 21.416 | 572 | 588 / 460 |
+
+每轮客体 `mode=6 frames=600 shared=600`，宿主 `published=600 retired=600 failed=0 expired=0 pixel_bytes=0`，Vulkan 转换状态成功，直显日志 `fallback=0`。五轮 `forwarded=0 waited=0`，ImageReader 没有交出需要处理的有效 acquire fence，真机尚未覆盖有效解码栅栏跨进程转发。Vulkan 向 GLES 发布的释放栅栏有 `gpu_wait=1 fence=1` 记录。异步提交耗时截至客体发出有序命令，同步耗时包含宿主回复。两者均不代表面板端到端时延。异步三轮共丢 18/1800 帧。GPU 排队仍接近 20 ms，同步重载波动明显，样本不足以推断长期收益。
+
+首个开发包 `b602a320103e296bdfb85c281733eebe89abd3f1a66d1cf58a39b6e88ed70547` 在 3200×1969 下丢 33/600 帧，SharedImage 复用 539 次，三槽 Vulkan 缓存零命中。扩大并限制缓存、增加空闲回收、优化直显释放后的中间包 `225983766a3ef0b48a789479e9fb86ee5f07885b7648d05bc5d5790b02631d10` 在 3200×2053 下丢 9 和 5 帧。两次开发包均通过 10 项原生测试和 1 项完整 UML 测试。
+
+本轮未做从空缓存重建、正式签名安装、模拟器和 16 KiB 设备测试、完整 Vulkan CTS、第三方 Electron 真机回归、在线站点或长时播放。终端吞吐、冷启动耗时、功耗与磁盘实际占用尚未做同条件量化比较。
+
 ## beta · 终端性能、UML systemd 和视频分段计时，2026-12-18
 
 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，API 37，Adreno 840，4 KiB 页）安装独立预览包 `dev.warpterminal.mobile.beta.preview`。测试使用独立的 Debian 目录、UML 磁盘和配置。正式应用与其正在运行的客体保持原样。

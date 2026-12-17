@@ -93,7 +93,8 @@ internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
     builtins: List<Builtin> = Builtin.entries) {
     var query by rememberSaveable { mutableStateOf("") }
     val filter = query.trim()
-    val entries = builtins.filter { it.title.contains(filter, ignoreCase = true) }
+    val entries = remember(builtins, filter) { builtins.filter { it.title.contains(filter, ignoreCase = true) } }
+    val bundled = remember(apps) { apps.orEmpty().filter { it.umlBuiltin != null } }
     val matching = remember(apps, filter) { apps.orEmpty().filter {
         it.umlBuiltin == null && it.displayName.contains(filter, ignoreCase = true)
     } }
@@ -112,7 +113,7 @@ internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
         else if (apps == null) LinearProgressIndicator(Modifier.fillMaxWidth(.45f))
         if (apps != null && matching.isEmpty() && entries.isEmpty()) Text("未找到匹配的应用", Modifier.padding(16.dp))
         LinuxAppGrid(matching, graphics.appIcons, Modifier.widthIn(max = 1120.dp).fillMaxWidth().weight(1f),
-            open, entries, terminalAvailable, builtin, apps.orEmpty().filter { it.umlBuiltin != null })
+            open, entries, terminalAvailable, builtin, bundled)
     }
 }
 
@@ -122,6 +123,7 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
     builtin: (Builtin) -> Unit = {}, builtinApps: List<LinuxApp> = emptyList()) {
     val pixels = with(LocalDensity.current) { 56.dp.roundToPx().coerceAtMost(256) }
     val cache = remember(icons, pixels) { LruCache<LinuxApp, Bitmap>(64) }
+    val builtinCache = remember { LruCache<String, Bitmap>(12) }
     val visibleApps = remember(apps) { apps.distinctLaunchers() }
     LazyVerticalGrid(columns = GridCells.Adaptive(if (LocalAppearance.current.compactDock) 88.dp else 112.dp), modifier = modifier, contentPadding = PaddingValues(vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -131,13 +133,15 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
                 else -> entry
             }
             val png = builtinApps.firstOrNull { it.umlBuiltin == source }?.umlPng
-            val bitmap by produceState<Bitmap?>(null, png) {
-                value = png?.let { withContext(Dispatchers.Default) { decodeUmlIcon(it) } }
+            val bitmap by produceState<Bitmap?>(png?.let(builtinCache::get), png) {
+                value = png?.let { key -> builtinCache.get(key) ?: withContext(Dispatchers.Default) {
+                    decodeUmlIcon(key)?.also { builtinCache.put(key, it) }
+                } }
             }
             AppTile(entry.title, terminalAvailable || entry !in listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command), { builtin(entry) }) {
                 val icon = bitmap
                 if (icon == null) BuiltinIcon(entry)
-                else Image(icon.asImageBitmap(), contentDescription = null, modifier = Modifier.size(56.dp))
+                else Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null, modifier = Modifier.size(56.dp))
             }
         }
         items(visibleApps, key = LinuxApp::id) { app ->
@@ -149,7 +153,7 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
             }
             AppTile(app.displayName, open = { open(app) }) {
                 val icon = bitmap
-                if (icon != null) Image(icon.asImageBitmap(), contentDescription = null, modifier = Modifier.size(56.dp))
+                if (icon != null) Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null, modifier = Modifier.size(56.dp))
                 else Surface(Modifier.size(56.dp), MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(app.name.take(1).uppercase(), Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleLarge)

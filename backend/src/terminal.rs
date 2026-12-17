@@ -1,6 +1,18 @@
 use std::io::{self, Write};
 
-use serde_json::{Value, json};
+use serde::Serialize;
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Event {
+    Output { text: String, foreground: Option<u32>, bold: bool },
+    LineEdit { operation: &'static str, column: Option<usize> },
+    StatusLine { text: Option<String> },
+    Screen { alternate: bool },
+    Started { command: String },
+    Prompt { directory: String },
+    Finished { code: i32 },
+}
 use warp_terminal::model::{
     KeyboardModes, KeyboardModesApplyBehavior,
     ansi::*,
@@ -40,7 +52,8 @@ pub struct Terminal {
     prompt_directory: Option<String>,
     foreground: Option<u32>,
     bold: bool,
-    events: Vec<Value>,
+    events: Vec<Event>,
+    encoded: Vec<u8>,
 }
 
 impl Terminal {
@@ -48,7 +61,7 @@ impl Terminal {
         Self {
             session, rows: usize::from(rows), active: false, alternate: false, text: String::new(),
             status: StatusLine::default(), prompt_directory: None,
-            foreground: None, bold: false, events: Vec::new(),
+            foreground: None, bold: false, events: Vec::new(), encoded: Vec::with_capacity(512),
         }
     }
 
@@ -58,17 +71,16 @@ impl Terminal {
 
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
-            self.events.push(json!({
-                "type":"output", "text": std::mem::take(&mut self.text),
-                "foreground":self.foreground, "bold":self.bold,
-            }));
+            self.events.push(Event::Output {
+                text: std::mem::take(&mut self.text), foreground: self.foreground, bold: self.bold,
+            });
         }
     }
 
-    fn line_edit(&mut self, operation: &str, column: Option<usize>) {
+    fn line_edit(&mut self, operation: &'static str, column: Option<usize>) {
         if self.active && !self.alternate && !self.status.writing {
             self.flush_text();
-            self.events.push(json!({"type":"line_edit", "operation":operation, "column":column}));
+            self.events.push(Event::LineEdit { operation, column });
         }
     }
 
@@ -76,7 +88,7 @@ impl Terminal {
         self.flush_text();
         self.status.reset();
         if self.active {
-            self.events.push(json!({"type":"finished", "code":code}));
+            self.events.push(Event::Finished { code });
             self.active = false;
         }
     }
@@ -93,10 +105,12 @@ impl Terminal {
         if status != self.status.published {
             self.status.published = status.to_owned();
             let text = (!status.is_empty()).then_some(status);
-            self.events.push(json!({"type":"status_line", "text":text}));
+            self.events.push(Event::StatusLine { text: text.map(str::to_owned) });
         }
         for event in self.events.drain(..) {
-            protocol::event(writer, event)?;
+            self.encoded.clear();
+            serde_json::to_writer(&mut self.encoded, &event)?;
+            protocol::write(writer, protocol::JSON, &self.encoded)?;
         }
         Ok(())
     }
@@ -111,7 +125,7 @@ impl Handler for Terminal {
         self.flush_text();
         self.status.reset();
         self.active = true;
-        self.events.push(json!({"type":"started", "command":data.command}));
+        self.events.push(Event::Started { command: data.command });
     }
 
     fn command_finished(&mut self, data: CommandFinishedValue) {
@@ -131,7 +145,7 @@ impl Handler for Terminal {
         if matches!(marker, PromptMarker::EndPrompt)
             && let Some(directory) = self.prompt_directory.take()
         {
-            self.events.push(json!({"type":"prompt", "directory":directory}));
+            self.events.push(Event::Prompt { directory });
         }
     }
 
@@ -171,14 +185,14 @@ impl Handler for Terminal {
             self.flush_text();
             self.status.reset();
             self.alternate = true;
-            self.events.push(json!({"type":"screen", "alternate":true}));
+            self.events.push(Event::Screen { alternate: true });
         }
     }
 
     fn unset_mode(&mut self, mode: Mode) {
         if matches!(mode, Mode::SwapScreen { .. }) && self.alternate {
             self.alternate = false;
-            self.events.push(json!({"type":"screen", "alternate":false}));
+            self.events.push(Event::Screen { alternate: false });
         }
     }
 

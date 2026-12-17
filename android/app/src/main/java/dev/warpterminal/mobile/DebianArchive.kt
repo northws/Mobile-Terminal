@@ -14,7 +14,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 // TAWC also delays directory permissions and falls back to symlinks when
 // Android denies app-data hard links. This installer only accepts Debian's gzip archive.
 internal suspend fun extractDebianArchive(archive: File, destination: File) {
-    extractLinuxTar(GZIPInputStream(archive.inputStream().buffered()), destination)
+    extractLinuxTar(GZIPInputStream(archive.inputStream(), 64 * 1024), destination)
 }
 
 internal suspend fun extractLinuxTar(archive: InputStream, destination: File) {
@@ -35,6 +35,7 @@ internal suspend fun extractLinuxTar(archive: InputStream, destination: File) {
         return target
     }
 
+    val buffer = ByteArray(64 * 1024)
     TarArchiveInputStream(archive).use { source ->
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -60,7 +61,13 @@ internal suspend fun extractLinuxTar(archive: InputStream, destination: File) {
                     }
                 }
                 entry.isFile -> {
-                    target.outputStream().buffered().use { source.copyTo(it) }
+                    target.outputStream().use { file ->
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            file.write(buffer, 0, count)
+                        }
+                    }
                     Os.chmod(target.path, mode)
                 }
             }
