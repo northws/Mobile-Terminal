@@ -7,6 +7,8 @@ assets="$artifacts/android-assets/generated/uml"
 libs="$artifacts/android-libs/arm64-v8a"
 output="$artifacts/uml"
 mkdir -p "$output" "$libs" "$assets" "$cache/virgl"
+"$bin/aarch64-linux-android$UML_NDK_API-clang" -O2 -Wall -Wextra -Werror -shared -fPIC \
+    -Wl,-z,max-page-size=16384 "$root/scripts/uml-video-jni.c" -landroid -o "$libs/libumlvideo.so"
 # Link the same bionic XCB as the private Xwayland server. build-uml can
 # also run independently, before build-graphics has populated the cache.
 checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"
@@ -41,6 +43,8 @@ tar xf "mesa_$UML_MESA_VERSION.orig.tar.gz"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-icd.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-scanout.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-pool.patch"
+patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video.patch"
+cp "$root/scripts/uml-video-render.c" "$virgl/vtest/"
 source_dir="mesa-$UML_TURNIP_VERSION"
 archive="$cache/virgl/$source_dir.tar.xz"
 if [[ ! -f $archive ]]; then
@@ -55,7 +59,7 @@ cp -r "$source_dir/include/"{vulkan,vk_video} "$virgl/vtest/"
 icd="$root/scripts/uml-vulkan"
 wire="$virgl/vtest/uml-icd"
 mkdir "$wire"
-cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h,host14.h,host-copy.h} "$wire/"
+cp "$icd/"{protocol.h,wire.h,server.c,scanout.h,query-host.h,host14.h,host-copy.h,external-host.h} "$wire/"
 python3 "$icd/generate.py" "mesa-$UML_MESA_VERSION/src/vulkan/registry/vk.xml" "$wire" "$source_dir/src/vulkan/registry/vk.xml"
 cp "$root/scripts/uml-ahb.c" "$virgl/src/vrend/"
 cp "$root/scripts/"{uml-vk-host.c,uml-vk.h,uml-x11-present.c,uml-send-frame.c} "$virgl/vtest/"
@@ -95,6 +99,7 @@ patch --batch -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-virpipe-xlib
 patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-present.patch"
 patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-wayland.patch"
 patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-angle.patch"
+patch --batch --fuzz=0 -d "mesa-$UML_MESA_VERSION" -p1 <"$root/upstream/mesa-uml-video.patch"
 bash "$root/scripts/build-uml-glx" "mesa-$UML_MESA_VERSION"
 # Debian's gears clients do not handle WM_DELETE_WINDOW. Build private
 # versions so the compositor can request a clean exit from either demo.

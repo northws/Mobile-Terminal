@@ -10,10 +10,10 @@ static void negotiate_api(void) {
     }
     /* The original 1.4 client compares the entire word with >= 1.4. */
     uint32_t reply = active_api;
-    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT | UML_COPY_BIT;
+    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API;
     output(&reply, sizeof(reply));
 }
-static bool copy_aware;
+static bool copy_aware, shader_aware, resolve_aware;
 static bool hardware_addresses(const VkPhysicalDeviceProperties *props) {
 #ifdef __ANDROID__
     return copy_aware && props->vendorID == 0x5143 && props->deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
@@ -43,6 +43,7 @@ static void query14(uint32_t op) {
         }
         /* An older guest validates the returned aggregate against its own
          * allowlist on vkCreateDevice. Hide newer bits until negotiated. */
+        if (!shader_aware) supported.v13.pipelineCreationCacheControl = VK_FALSE;
         if (!copy_aware) {
             supported.v14.hostImageCopy = VK_FALSE;
             if (!recycle) {

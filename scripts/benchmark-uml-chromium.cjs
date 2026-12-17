@@ -5,12 +5,36 @@ const fs = require('node:fs');
 const {spawn} = require('node:child_process');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {once} = require('node:events');
+// This script is copied into the guest by itself. Keep the mode 6 report
+// reader self-contained and export it for the host-side regression test.
+class SharedImageReport {
+    sharedFrames = 0;
+    fallback = false;
+    add(line) {
+        if (!line.startsWith('UML-MediaCodec ')) return;
+        const stats = /^UML-MediaCodec mode=6 frames=(\d+) shared=(\d+) pixel_bytes=0$/.exec(line);
+        if (!stats || stats[1] !== stats[2] || !Number.isSafeInteger(Number(stats[1]))) {
+            this.fallback = true;
+            return;
+        }
+        this.sharedFrames += Number(stats[1]);
+    }
+    covers(count) {
+        return !this.fallback && Number.isSafeInteger(count) && count > 0 &&
+            Number.isSafeInteger(this.sharedFrames) && this.sharedFrames >= count;
+    }
+}
+if (require.main !== module) {
+    module.exports = SharedImageReport;
+    return;
+}
 const mode = process.argv[2] || 'cn';
 const commands = new Map([
     ['www', '--chromium'], ['cn', '--chromium'], ['webgpu', '--chromium-webgpu'],
     ['uml-www', '--chromium-uml'], ['uml-cn', '--chromium-uml'],
     ['results', '--chromium'], ['uml-results', '--chromium-uml'],
     ['webgl', '--chromium'], ['uml-webgl', '--chromium-uml'],
+    ['uml-ahb-video', '--chromium-uml'],
     ['uml-webgpu', '--chromium-uml'], ['uml-video', '--chromium-uml'], ['video', '--chromium'],
 ]);
 if (!commands.has(mode)) throw Error(`Expected one of ${[...commands.keys()].join(', ')}`);
@@ -22,16 +46,20 @@ if (mode.endsWith('video')) {
 }
 const media = new Map();
 const angleVulkan = process.env.UML_ANGLE_VK_WAYLAND === '1' && mode === 'uml-webgl';
+const requireAhb = mode === 'uml-ahb-video';
+const report = new SharedImageReport();
 const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
     ...(angleVulkan ? ['--use-angle=vulkan'] : []),
     '--disable-default-apps', '--no-default-browser-check', 'about:blank'],
-    {stdio:['ignore', 'ignore', angleVulkan ? 'pipe' : 'inherit', 'pipe', 'pipe']});
+    {env: requireAhb ? {...process.env, UML_MEDIACODEC_AHB:'1', UML_MEDIACODEC_STATS:'1'} : process.env,
+     stdio:['ignore', 'ignore', (angleVulkan || requireAhb) ? 'pipe' : 'inherit', 'pipe', 'pipe']});
 // WebGL readPixels can succeed offscreen even when the native window failed.
-if (angleVulkan) {
+if (angleVulkan || requireAhb) {
     const lines = require('node:readline').createInterface({input:child.stderr});
     lines.on('line', line => {
-        console.error(line);
+        if (requireAhb) report.add(line);
+        else console.error(line);
         if (/eglCreateWindowSurface failed|EGL_BAD_SURFACE|Internal Vulkan error/.test(line)) {
             process.exitCode = 1;
         }
@@ -177,6 +205,22 @@ async function run() {
             });
             const middle = await seek(video.duration / 2);
             if (!middle || !video.paused) throw Error('Paused seek failed');
+            if (${requireAhb}) {
+                // A single diagnostic sample at paused preroll, outside the
+                // playback timing. The testsrc2 fixture has multiple colors.
+                const canvas = document.createElement('canvas');
+                canvas.width = 32;
+                canvas.height = 18;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(video, 0, 0, 32, 18);
+                const {data} = ctx.getImageData(0, 0, 32, 18);
+                let colored = 0;
+                for (let i = 0; i < data.length; i += 4) {
+                    if (Math.max(data[i], data[i+1], data[i+2]) -
+                        Math.min(data[i], data[i+1], data[i+2]) > 32 && data[i+3] === 255) ++colored;
+                }
+                if (colored < 32) throw Error('No color bars in GPU video frame');
+            }
             await seek(0);
             // Seek preroll is included in the cumulative browser counters.
             const before = video.getVideoPlaybackQuality();
@@ -198,6 +242,11 @@ async function run() {
         const platform = media.get('kIsPlatformVideoDecoder');
         console.log('video', JSON.stringify(result), 'decoder', decoder, 'platform', platform);
         if (!(result.frames > result.dropped) || !result.width || !result.height) throw Error('No decoded video');
+        if (requireAhb) {
+            console.log('UMV1 shared images', report.sharedFrames, 'fallback', report.fallback);
+            if (!report.covers(result.playbackFrames))
+                throw Error('UMV1 mode 6 SharedImages not verified');
+        }
         if (decoder !== 'MediaCodecVideoDecoder' || String(platform) !== 'true') throw Error('MediaCodec not verified');
         return;
     }
@@ -241,6 +290,6 @@ async function run() {
 run().catch(e => { console.error(e.message); process.exitCode = 1; }).finally(async () => {
     if (child.exitCode === null && !child.signalCode) await rpc('Browser.close').catch(() => {});
     const [code] = await finished;
-    if (code !== 0) process.exitCode = 1;
+    if (code !== 0 || report.fallback) process.exitCode = 1;
     fs.rmSync(profile, {recursive:true, force:true, maxRetries:3});
 });

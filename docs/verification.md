@@ -1,5 +1,27 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · Vulkan 外部内存、CTS 和 MediaCodec 纹理，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-interop-arm64-debug.apk` | `ad90a4d8f61d9a254e956225e4c0f96de81a47a9e4a955e34e22d1680194125c` |
+| `mobile-terminal-beta17-interop-vkqa.apk`，平板回读一致 | `790d8770dc4c19c90b367927f9049dd7ec3e1fb0f1c0e312496fa4cd005f661f` |
+| `libvulkan_uml.so` | `922ba50fe8478a3d0c575b08d93b945f0d043b1529aca06939c760a6c985ffb5` |
+| `libvirgl.so` | `a4bc57786f1f3c1b57944361f4299584538b8e1b2b61a9c964e38bf27dd5d4ad` |
+| `swrast_dri.so` | `8a75ebcba4cafc7cea0a049eab50fa98395b13a639f61a7ba0bef2cd01661fce` |
+| `uml-vk-external` | `0195d3807e44a83e26ee7bf071d7ece440d66f24748c308cfd318e691a3fcddb` |
+| `uml-video-test`，含 B 帧用例 | `028646f91130aec03cab20ee2be33132cbb0e33ac305045b0769af65667371a6` |
+| `debian-docker.imgz` | `21550fd6879d6543d3d5c8183314fcd41fe9e78d08f9d6ae3ce25a7e973d5da8` |
+
+无线 ADB 覆盖安装隔离包 `dev.warpterminal.mobile.beta.vkqa`，荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，Adreno 840，4 KiB 页。6 核、4096 MiB，`desktop` 用户，在已有测试盘从控制盘加载 `v17r6` 工具到临时目录，核对 ICD、DRI 和测试程序哈希。测试后正常关闭该 UML。标准包只验签和核对产物，未覆盖用户应用。未运行模拟器。
+
+- [外部内存](uml-external.md)在高通和 Turnip 上各跑三组。两个独立 Vulkan 进程来回校验各 16,384 个 32 位字，覆盖所有权交接和 fence。共享时间线先提交等待再发信号，反向更新到 2。另一次销毁导出端设备并退出，接收端仍可导入句柄并校验数据。仅支持同一驱动的缓冲区与时间线，宿主线程参与同步。
+- 14 项映射与调度测试均返回 0，含 1.1、1.4、24 MiB 非零偏移、延迟信号、推送模板、GPU 地址和 3200×2136 图像主机复制。独立 Dawn 两驱动分别校验 1,024 个 WGSL 计算结果和 3,790 个三角形像素。原生 Wayland FIFO 各呈现 90 帧，窗口退出时两边均见 `socat Broken pipe`，程序返回 0，关闭顺序仍需检查。
+- [Vulkan CTS 1.4.1.1](uml-cts.md) 每驱动 1,426 项。高通 869 通过、557 不支持，Turnip 777 通过、648 不支持、1 失败。1.4.7.1 另测 9 项，Turnip 全过，高通 1 项失败。两版失败均为 `conformance_version`。本轮只运行子集。
+- [独立 EGL 测试](uml-chromium.md#独立-mediacodec-纹理测试)使用 `c2.qti.avc.decoder` 和 `virgl (Adreno (TM) 840)`。1280×720、24 fps 的两种双色 H.264 各测逐帧取样和关闭取样，四轮每轮均有 `published=96 retired=96 failed=0 expired=0 pixel_bytes=0`，观察到原生释放栅栏，重复令牌被拒绝。带 B 帧样本包含 32 次时间戳回退，EOS 排出 4 帧，输出顺序正确。模式 4 的 24 帧 I420 和 PTS 与 FFmpeg 参考一致。
+- Android GPU 仍采样 AHB 并写入 RGBA8 纹理。Chromium SharedImage、ANGLE 和 GPU Mojo 解码器改动只验证了 ARM64 目标文件编译、补丁重放及计数测试。APK 中的 Chromium 156.0.8078.149 仍走模式 4，未验证普通网页零像素回传、丢帧率或跳转。
+- 主机 WSL2 Debian 13 上 `scripts/test-host`、Khronos 1.4.370.0 验证层和同步验证通过。主机 CTS 去重 7,628 项，UML 6,572 通过、1,055 不支持、1 失败，原生 Lavapipe 同样未通过 `conformance_version`。Windows Node 另测 Chromium 计数和 Electron 退出判断通过。Mesa、VirGL 补丁从锁定源码无模糊重放并与构建源逐文件对比。
+
 ## 0.3.0-beta17 · Vulkan 聚合属性与 Khronos 验证层，2026-12-17
 
 | 产物 | SHA-256 |

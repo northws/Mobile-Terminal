@@ -1,0 +1,79 @@
+--- a/src/gallium/winsys/virgl/vtest/meson.build
++++ b/src/gallium/winsys/virgl/vtest/meson.build
+@@ -22,6 +22,6 @@
+   'virglvtest',
+   ['virgl_vtest_socket.c', 'virgl_vtest_winsys.c'],
+   include_directories : [inc_include, inc_src, inc_mapi, inc_mesa, inc_gallium, inc_gallium_aux, inc_gallium_drivers, inc_virtio],
+-  dependencies : [dep_libvirglcommon, idep_mesautil],
++  dependencies : [dep_libvirglcommon, idep_mesautil, idep_nir],
+   gnu_symbol_visibility : 'hidden',
+ )
+--- a/src/gallium/targets/dri/dri.sym
++++ b/src/gallium/targets/dri/dri.sym
+@@ -1,5 +1,6 @@
+ {
+ 	global:
++		uml_virgl_import_video;
+ 		__driDriverExtensions;
+ 		__driDriverGetExtensions*;
+ 		nouveau_drm_screen_create;
+--- a/src/gallium/drivers/virgl/virgl_screen.c
++++ b/src/gallium/drivers/virgl/virgl_screen.c
+@@ -74,6 +74,12 @@
+       return vscreen->caps.caps.v2.renderer;
+
+    return "virgl";
++}
++
++bool virgl_uml_screen(struct pipe_screen *screen);
++bool virgl_uml_screen(struct pipe_screen *screen)
++{
++   return screen && screen->get_name == virgl_get_name;
+ }
+
+ static int
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -762,3 +762,42 @@
+
+    return &vtws->base;
+ }
++
++#include "main/context.h"
++#include "main/texobj.h"
++#include "main/glthread.h"
++#include "virgl/virgl_screen.h"
++#include "virgl/virgl_resource.h"
++#include "pipe/p_context.h"
++#include <sys/socket.h>
++
++extern bool virgl_uml_screen(struct pipe_screen *);
++PUBLIC int uml_virgl_import_video(uint32_t, uint32_t, uint32_t, const unsigned char *);
++
++/* Called by the owner of the native Mesa context, after ANGLE has resolved
++ * the backing texture name. No GL object pointer crosses the wire. */
++PUBLIC int uml_virgl_import_video(uint32_t texture, uint32_t width, uint32_t height,
++                                  const unsigned char *token)
++{
++   GET_CURRENT_CONTEXT(ctx);
++   if (!ctx || !texture || !token || !virgl_uml_screen(ctx->screen)) return -1;
++   struct virgl_winsys *ws = virgl_screen(ctx->screen)->vws;
++   if (!ws || ws->flush_frontbuffer != virgl_vtest_flush_frontbuffer) return -2;
++   struct virgl_vtest_winsys *vws = virgl_vtest_winsys(ws);
++   if (!vws->uml_wayland) return -3;
++   _mesa_glthread_finish(ctx);
++   struct gl_texture_object *obj = _mesa_lookup_texture(ctx, texture);
++   struct pipe_resource *pt = obj ? obj->pt : NULL;
++   if (!pt || pt->target != PIPE_TEXTURE_2D || pt->width0 != width || pt->height0 != height ||
++       pt->nr_samples > 1 || pt->array_size != 1 || pt->last_level || pt->format != PIPE_FORMAT_R8G8B8A8_UNORM)
++      return -4;
++   struct virgl_resource *res = virgl_resource(pt);
++   ctx->pipe->flush(ctx->pipe, NULL, 0);
++   uint32_t request[] = {7, 0x554d5636u, res->hw_res->res_handle, width, height, 0, 0, 0, 0};
++   memcpy(request+5, token, 16);
++   uint32_t status = 0;
++   if (send(vws->sock_fd, request, sizeof(request), MSG_NOSIGNAL) != sizeof(request) ||
++       recv(vws->sock_fd, &status, sizeof(status), MSG_WAITALL) != sizeof(status)) return -5;
++   if (!status) virgl_resource_dirty(res, 0);
++   return status;
++}

@@ -12,6 +12,8 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 **0.3.0-beta17** 在 Android 12 及以上按连接复用 AHB 句柄，Android 16 及以上可将单个原生 Wayland 图像直接交给 SurfaceControl。合成线程按系统支持启用 ADPF。构建和验证入口为 `scripts/build-debug`、`scripts/test-host` 和 `scripts/test-device`。本轮真机使用隔离包。Vulkan 更新支持 128 MiB 映射、差量传输、分块复制大图和跨队列时间线信号。已有磁盘可按[升级说明](docs/uml-runtime.md)安装客体工具。窗口动画、Bing 首页首滚和网页视频仍有长帧，详见[验证记录](docs/verification.md)。
 
+Beta17 的 `v17r6` 客体工具新增 [Vulkan 跨进程缓冲区和时间线](docs/uml-external.md)，限同一 GPU 和驱动。系统 Vulkan、Turnip 和主机 Lavapipe 分别运行了 [Vulkan CTS 子集](docs/uml-cts.md)。MediaCodec 硬件解码帧已在真机通过 AHB 导入 VirGL，独立 EGL 测试无需跨内核传回像素。随包 Chromium 网页视频仍走 I420，实验性 [SharedImage 路径](docs/uml-chromium.md#网页-sharedimage-实验入口)需另行重编浏览器。
+
 **0.3.0-beta16** 在 Android 13 及以上增加本地 H.264 的 [AHardwareBuffer 直显](docs/uml-chromium.md#视频验收)。用 `uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/clip.h264` 打开控制页，参数需与实际裸流一致。画面由 Android 独立图层合成。普通网页视频仍经 I420 返回 Chromium，Bing 首页首次滚动仍可能卡顿。[实测记录](docs/verification.md) 分开列出各条路径的结果。
 
 **新盘默认以 `desktop` 登录。** 预装 `sudo`，`~/Downloads` 对应系统选择器的交换目录。为便于离线使用，`desktop` 可免密 `sudo` 并加入 `docker` 组。该账号下的应用也能获得客体 root 权限，请只运行可信软件。Android 无需 root。旧盘保留原登录设置，未改动的 beta13 盘可[手动离线升级](docs/uml-runtime.md#升级-beta13-桌面)。

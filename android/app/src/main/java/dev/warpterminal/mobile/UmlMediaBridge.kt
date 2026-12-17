@@ -20,7 +20,7 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 /** One bounded AVC stream per guest. Only the UID's private umnetx relay connects here. */
-internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : Closeable {
+internal class UmlMediaBridge(private val path: File, private val player: UmlVideoPlayer) : Closeable {
     private val endpoint = LocalSocket()
     private val server: LocalServerSocket
     @Volatile private var stopped = false
@@ -68,9 +68,10 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
     private fun stream(peer: LocalSocket, input: DataInputStream, output: DataOutputStream) {
         require(input.readInt() == 0x554d5631) // UMV1, big endian
         val mode = input.readInt()
-        require(mode in 1..5 && (mode != 5 || android.os.Build.VERSION.SDK_INT >= 33))
+        require(mode in 1..6 && (mode < 5 || android.os.Build.VERSION.SDK_INT >= 33))
         val encode = mode == 1
         val play = mode == 3 || mode == 5
+        val texture = mode == 6
         val width = input.readInt()
         val height = input.readInt()
         val fps = input.readInt()
@@ -81,11 +82,11 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
         val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.first { info ->
             info.isEncoder == encode && info.isHardwareAccelerated && !info.isSoftwareOnly &&
                 mime in info.supportedTypes && info.getCapabilitiesForType(mime).let { caps ->
-                    (play || COLOR_FormatYUV420Flexible in caps.colorFormats) && caps.videoCapabilities?.isSizeSupported(width, height) == true
+                    (play || texture || COLOR_FormatYUV420Flexible in caps.colorFormats) && caps.videoCapabilities?.isSizeSupported(width, height) == true
                 }
         }.name
         val fmt = MediaFormat.createVideoFormat(mime, width, height).apply {
-            if (!play) setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FormatYUV420Flexible)
+            if (!play && !texture) setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FormatYUV420Flexible)
             if (encode) {
                 setInteger(MediaFormat.KEY_BIT_RATE, rate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -98,13 +99,22 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
             runCatching { peer.shutdownInput() }
         } else null
         var hardware: UmlVideoOutput? = null
+        var textures: UmlVideoTextures? = null
         try {
+            if (texture && android.os.Build.VERSION.SDK_INT >= 33) {
+                textures = try {
+                    UmlVideoTextures(File(path.parentFile, "textures.sock"), width, height)
+                } catch (e: LinkageError) {
+                    // Let the client reconnect in mode 4 before it queues any input.
+                    throw IOException("Texture bridge unavailable", e)
+                }
+            }
             if (video != null) player.active = video
             val target = video?.awaitSurface()
             if (mode == 5 && android.os.Build.VERSION.SDK_INT >= 33) {
                 hardware = UmlHardwareVideo(checkNotNull(video), width, height)
             }
-            codec.configure(fmt, hardware?.surface ?: target, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
+            codec.configure(fmt, textures?.surface ?: hardware?.surface ?: target, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
             val rendered = java.util.concurrent.atomic.AtomicInteger()
             if (mode == 3) codec.setOnFrameRenderedListener({ _, _, _ -> rendered.incrementAndGet() },
                 android.os.Handler(android.os.Looper.getMainLooper()))
@@ -113,10 +123,10 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
             output.writeInt(id.size)
             output.write(id)
             output.flush()
-            pump(codec, input, output, encode, width, height, fps, video, hardware?.committed ?: rendered, mode == 4, hardware)
+            pump(codec, input, output, encode, width, height, fps, video, hardware?.committed ?: rendered, mode == 4 || texture, hardware, textures)
         } finally {
             try { codec.release() } finally {
-                try { hardware?.close() } finally {
+                try { hardware?.close(); textures?.close() } finally {
                     if (video != null && player.active === video) player.active = null
                 }
             }
@@ -125,14 +135,14 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
 
     private fun pump(codec: MediaCodec, input: DataInputStream, output: DataOutputStream,
                      encode: Boolean, w: Int, h: Int, fps: Int, video: UmlVideo?,
-                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?) {
-        val frame = ByteArray(if (video == null) w * h * 3 / 2 else 0)
+                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?, textures: UmlVideoTextures?) {
+        val frame = ByteArray(if (video == null && textures == null) w * h * 3 / 2 else 0)
         var pixelBytes = 0L
         var nextFrame = 0L
         var submitted = 0
         val packet = ByteArray(MAX_PACKET)
         // Output can arrive before MediaCodec accepts the next compressed packet.
-        val scratch = if (!encode && video == null) ByteArray(w * 2) else null
+        val scratch = if (!encode && video == null && textures == null) ByteArray(w * 2) else null
         val info = MediaCodec.BufferInfo()
         var index = 0L
         while (!stopped) {
@@ -140,7 +150,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
             val size = input.readInt()
             val end = size == 0
             require(end || if (encode) size == frame.size else size in 1..packet.size)
-            // UMV1 mode 4 carries a signed microsecond PTS after each nonempty
+            // UMV1 modes 4 and 6 carry a signed microsecond PTS after each nonempty
             // length, in both directions. The decoder may reorder pictures.
             val pts = if (timed && !end) input.readLong() else index++ * 1_000_000L / fps
             val data = if (encode) frame else packet
@@ -167,7 +177,10 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                         format.getInteger(MediaFormat.KEY_HEIGHT) in h..1088)
                 }
                 if (slot < 0) continue
-                if (video != null && info.size > 0) {
+                if (textures != null && info.size > 0) {
+                    codec.releaseOutputBuffer(slot, true)
+                    textures.publish(info.presentationTimeUs, output)
+                } else if (video != null && info.size > 0) {
                     // Pace decoded pictures in display order. Keep only one scheduled
                     // frame ahead so the codec's output queue can drain at EOS.
                     nextFrame = maxOf(nextFrame, System.nanoTime())
@@ -202,7 +215,7 @@ internal class UmlMediaBridge(path: File, private val player: UmlVideoPlayer) : 
                 }
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                     require(end && queued)
-                    if (timed) android.util.Log.i("UmlMedia", "UMV1 I420 ${w}x$h pixel_bytes=$pixelBytes")
+                    if (timed && textures == null) android.util.Log.i("UmlMedia", "UMV1 I420 ${w}x$h pixel_bytes=$pixelBytes")
                     if (video != null) {
                         val until = SystemClock.elapsedRealtime() + 1500
                         while (!video.cancelled && !stopped && rendered.get() < submitted &&

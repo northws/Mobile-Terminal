@@ -2,7 +2,8 @@
 scripts/** text eol=lf
 *.sh text eol=lf
 *.patch text eol=lf
-# Unified diff context adds one space before the kernel's tab indentation.
+# Unified diff context adds one space before tab indentation.
+upstream/mesa-uml-video.patch whitespace=-space-before-tab
 upstream/uml-vector-napi.patch whitespace=-space-before-tab
 upstream/uml-exchange-owner.patch whitespace=-space-before-tab
 upstream/uml-hostfs-getdents.patch whitespace=-space-before-tab

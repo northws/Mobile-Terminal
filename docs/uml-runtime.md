@@ -142,7 +142,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-Beta17 的 Vulkan 更新用 `wayland-gpu-v17r5` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3` 或 `wayland-gpu-v17r4` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+Beta17 的 Vulkan 更新用 `wayland-gpu-v17r6` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4` 或 `wayland-gpu-v17r5` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -158,19 +158,19 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '5d0ebbe21a5c494ddacecf99125f3a1f509b87af5b42802e0835eb200a27320f  virgl-guest.tar' | sha256sum -c -
-    echo '293d03a099dac61cb6b33b8d95cd3d6b94585342374a32fd4740b52193abb3e4  wayland-guest.tar' | sha256sum -c -
+    echo 'a6f4adcc62b869e2a81d480cf7ced48c60f4a750bcd954af58163cf603f68c7d  virgl-guest.tar' | sha256sum -c -
+    echo '5b14f196274878a11e238b6f2e68b77d43f949c1cccab6474d09c2b6dcfbc861  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v17r5
+    test ! -e /umarm-init.before-wayland-v17r6
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v17r5
+    ln /umarm-init /umarm-init.before-wayland-v17r6
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -259,6 +259,8 @@ uml-media play 640 360 24 < /host/Downloads/clip.h264
 
 umnetx 把客体 `10.0.2.2:4052` 转发到本应用私有 `media.sock`，宿主核对连接端 UID，不对外开放 TCP。`UmlMediaBridge` 只选择系统报告为硬件加速的 AVC 编解码器。`encode` 和 `decode` 还要求灵活 YUV420，按裁剪范围、行距和像素步长转换 Android Image。流末尾发送 EOS 并排空缓冲区，失败或断开时释放编解码器。UMV1 模式 1、2 分别接收、发送 I420，模式 3 直接送入 Android Surface。Beta13 新增模式 4，输入为按解码顺序排列的 Annex B 访问单元，输出为 I420。双向非空包在 32 位大端长度后插入 64 位大端有符号微秒 PTS，长度只计算负载。零长度输入表示 EOS，零长度输出结束本轮，可有零帧或多帧。Chromium 适配器使用实际输出时间戳处理 B 帧。详见[视频验收](uml-chromium.md#视频验收)。
 
+Beta17 新增 UMV1 模式 6。MediaCodec 通过 `ImageReader` 交出 AHB，客体收到 PTS 和 16 字节一次性令牌。VirGL 在 Android 侧导入图像，采样到 RGBA8 纹理，通过释放栅栏归还 AHB。此模式已经过独立 EGL 测试。随包 Chromium 仍使用模式 4，实验性 [SharedImage 路径](uml-chromium.md#网页-sharedimage-实验入口)需另行重编 Chromium。
+
 Beta16 在 API 33 起支持 UMV1 模式 5。`uml-media play-ahb` 将压缩访问单元发给 MediaCodec。`ImageReader` 用 `PRIVATE` 格式接收帧，按裁剪、尺寸和色彩空间通过 `SurfaceControl.Transaction` 提交硬件缓冲区和获取栅栏。释放栅栏在单独线程等待，持有图片直到合成器归还。EOS 时返回一个 8 字节负载，两个大端无符号 32 位整数分别记录提交帧数和已确认事务数。整个过程中不会把解码后的像素传回 UML。普通网页视频仍使用模式 4。
 
 ### Chromium 和 Electron 关窗
@@ -315,7 +317,8 @@ uml-wayland uml-gpu --vulkan14 uml-vk-window 90 2964 2061
 uml-wayland env UML_VK_BGRA=1 uml-gpu --turnip14 uml-vk-window 90 2964 2061
 ```
 
-- `--vulkan14` 和 `--turnip14` 只为目标进程选择 Vulkan-Loader 1.4.328 和 `uml14.json`。ICD 创建实例前协商宿主版本，物理设备版本受驱动限制。普通命令继续使用 Debian 加载器和 `uml.json`。1.4 入口每个连接同时使用一个实例。版本号表示本实验允许的最高 API，尚未覆盖全部核心功能，不能据此认定通过 CTS。
+- `--vulkan14` 和 `--turnip14` 只为目标进程选择 Vulkan-Loader 1.4.328 和 `uml14.json`。ICD 创建实例前协商宿主版本，物理设备版本受驱动限制。普通命令继续使用 Debian 加载器和 `uml.json`。同一连接可创建多个实例，渲染器按对象所属实例分派调用。版本号表示本实验允许的最高 API，尚未覆盖全部核心功能，不能据此认定通过 CTS。
+- 1.4 入口协商支持后，同一驱动上的两个进程可以共享 `VkBuffer` 存储和时间线信号量。客体 `OPAQUE_FD` 引用宿主资源，不能直接传入 Android 的 fd。通用外部图像和外部二进制信号量仍未支持。详见[外部内存与同步](uml-external.md)和 [Vulkan CTS 对照测试](uml-cts.md)。
 - 从 Mesa 26.3.2 的 `vk.xml` 生成新增命令，并为 `vkMapMemory2`、`vkUnmapMemory2` 处理客体映射。`vkCmdBindDescriptorSets2` 和 `vkCmdPushConstants2` 向计算管线输入存储缓冲区与常量，`vkCmdPipelineBarrier2` 和 `vkQueueSubmit2` 配合时间线信号量和 fence 完成同步。`VkPhysicalDeviceVulkan12/13/14Features` 仅公开已接入的特性。拒绝请求不支持的聚合特性，包括多设备地址。外部内存、host image copy 和任意扩展链仍有限制。封送代码覆盖动态渲染和复制命令，未逐项验收。
 - Beta13 的两套 1.4 驱动支持 `VkPhysicalDeviceDescriptorIndexingFeatures`、`VkPhysicalDeviceDescriptorIndexingProperties` 及聚合结构。20 个细分特性按宿主能力过滤。布局创建与查询转发 `VkDescriptorSetLayoutBindingFlagsCreateInfo`，布局支持返回 `VkDescriptorSetVariableDescriptorCountLayoutSupport`，分配时转发 `VkDescriptorSetVariableDescriptorCountAllocateInfo`。数量必须和所属数组匹配。兼容旧客体没有附加数据的请求。布局上限还受实际资源、池大小与设备限制约束。
 - `uml-webgpu` 以 `desktop` 身份运行独立 Node 22.22.0 与 Dawn `webgpu` 0.6.2。`vulkan` 和 `turnip` 参数用于复测兼容入口。脚本拒绝软件适配器，读取并校验 1,024 个 WGSL 结果和 64×64 三角形的非边缘像素。仅此测试显式读回结果。重编版浏览器的 `navigator.gpu` 已用 Dawn Vulkan 和 Skia 纹理拷贝验证，详见[浏览器 WebGPU](uml-chromium.md#浏览器-webgpu)。
@@ -339,7 +342,7 @@ uml-wayland uml-gpu --turnip uml-vk-window 90
 - 优先选择 `R8G8B8A8_UNORM`。系统驱动通过 `VK_ANDROID_external_memory_android_hardware_buffer` 和专用内存导入 AHB。Turnip 仅在宿主用 `VK_EXT_external_memory_dma_buf`、`VK_EXT_image_drm_format_modifier` 和显式线性行距导入本地 AHB 的存储，检查偏移、行距、大小和内存类型。该路径依赖高通设备的 gralloc 布局。两者让交换链 `VkImage` 和合成器采样同一块存储，省去 `vkCmdCopyImageToBuffer`、映射与整帧像素传输。
 - `vkQueuePresentKHR` 消耗应用提供的等待信号量，释放图像到 `VK_QUEUE_FAMILY_FOREIGN_EXT`，将二进制 semaphore 导出为 sync_file。不可导出时等本槽的 fence。TAWC 接受图像后才用 `uml_scanout_v1` 一次性标识提交窗口。复用时检查消费端通知和本槽的完成 fence，再取回所有权。直显每个连接最多 16 个槽，每次最多等待 64 个信号量。连接丢失或帧提交被拒绝会返回表面错误，应用需重建。
 - `B8G8R8A8_UNORM` 先在宿主创建 BGRA8 图像，释放提交时通过 `vkCmdBlitImage` 在 GPU 内转换到 RGBA8 AHB。日志的 `bgra=1` 表示这一次 GPU 复制。关闭直显或创建时不兼容时，像素大小不超过 16 MiB 减 4 KiB 的窗口可回退到 `wl_shm`，更大的窗口返回格式不支持。回退路径等单次复制的 fence，使用暂存区回读。`uml-gpu-bench --vulkan` 与 `uml-gpu-bench --turnip` 分别运行 90 帧回退与直显测试。用 `UmlDisplay` 的 `vk AHB` 或 `vk dma`、`syncfd`、`sent` 及 `UmlWayland` 的 `surfaces_shm` 核对实际路径。
-- 兼容入口的实例与设备上限均为 Vulkan 1.1，按物理设备能力报告。Beta11 增加单设备组、`vkGetDeviceQueue2`、设备掩码、带基址的计算调度、multiview、YCbCr 采样器转换和描述符更新模板。模板在客体按偏移与步长展开为有类型的描述符写入。非细分图形管线忽略 ANGLE 留空的细分状态。`pNext` 仅处理指定类型，包括 `VkPhysicalDeviceFeatures2`、ID、子组属性和专用内存需求。属性回填保留原链及未知节点。Beta10 还提供 `VK_KHR_maintenance3`、`VK_KHR_storage_buffer_storage_class`、`VK_KHR_16bit_storage` 和 `VK_KHR_variable_pointers`。16 位存储和可变指针的 6 个能力位从物理设备读取，创建设备时按请求在宿主重建特性链。维护扩展提供描述符集布局支持查询与分配上限查询。旧版客体仍可发送原格式的创建设备请求。这是一条实验路径，尚未通过 CTS。多物理设备组、任意外部内存 fd、跨内核同步对象和未列出的扩展链仍不支持。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多同时使用 65,535 个对象 ID，Turnip 每连接一次只用一个实例。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，旧协议单个映射最多 16 MiB 减 4 KiB，新协议单个映射最多 128 MiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，跨队列族并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。应用显式映射内存仍会传输数据。
+- 兼容入口的实例与设备上限均为 Vulkan 1.1，按物理设备能力报告。Beta11 增加单设备组、`vkGetDeviceQueue2`、设备掩码、带基址的计算调度、multiview、YCbCr 采样器转换和描述符更新模板。模板在客体按偏移与步长展开为有类型的描述符写入。非细分图形管线忽略 ANGLE 留空的细分状态。`pNext` 仅处理指定类型，包括 `VkPhysicalDeviceFeatures2`、ID、子组属性和专用内存需求。属性回填保留原链及未知节点。Beta10 还提供 `VK_KHR_maintenance3`、`VK_KHR_storage_buffer_storage_class`、`VK_KHR_16bit_storage` 和 `VK_KHR_variable_pointers`。16 位存储和可变指针的 6 个能力位从物理设备读取，创建设备时按请求在宿主重建特性链。维护扩展提供描述符集布局支持查询与分配上限查询。旧版客体仍可发送原格式的创建设备请求。这是一条实验路径，尚未通过 CTS。多物理设备组、任意外部内存 fd 和未列出的扩展链仍不支持。不能直接运行需要 XCB surface 的 `vkcube`。每连接最多同时使用 65,535 个对象 ID。采用同字节序 LP64，单包上限 16 MiB。映射在客体保留副本，旧协议单个映射最多 16 MiB 减 4 KiB，新协议单个映射最多 128 MiB，提交前同步修改，等待完成后取回结果。适合串行、显式同步的任务，跨队列族并发、持久映射和非一致内存的复杂同步尚未验证。建议使用 `HOST_VISIBLE | HOST_COHERENT` 和 fence。应用显式映射内存仍会传输数据。
 - 新客体通过 `QUERY_EXTENSIONS` 检查 `UML_RESOURCE_BIT`，显式发送 `ENABLE_REUSE` 才开始回收编号。旧客体继续单调分配 ID。宿主按父对象跟踪命令缓冲区、描述符集、队列和物理设备。销毁父对象或重置描述符池会释放相应子对象，重置命令池保留命令缓冲区。重复获取同一队列或物理设备时保留加载器分发表。客体私有数据槽只保存于 Linux 进程，销毁槽时清理数据。隐式释放的对象在编号复用前清理旧值。
 - 1.4 实验入口要求同版或更新宿主。创建资源前可查询缓冲区和图像的内存要求、专用分配偏好、稀疏图像需求和子资源布局。`vkGetPhysicalDeviceToolProperties` 由驱动枚举。`vkCmdPushDescriptorSetWithTemplate` 和 `vkCmdPushDescriptorSetWithTemplate2` 在客体展开模板，沿用驱动的推送描述符命令。用 `uml-gpu --vulkan14 env UML_VK_PUSH=1 uml-vk-dispatch` 和 `UML_VK_PUSH=2` 分别检查两种入口，可换成 `--turnip14`。用 `bash scripts/build-uml-vk-triangle --mapping` 构建独立测试，在客体加 `UML_VK_STRESS=1` 可在计算前循环分配两类池对象，各 66,560 个。
 - `hostImageCopy` 取决于驱动。通过 `VkFormatProperties3` 检查格式，通过 1.4 聚合属性或 `VkPhysicalDeviceHostImageCopyProperties` 查询可用布局。驱动负责布局转换和图像间复制。客体内存与图像间的复制按 `vk.xml` 记录的块大小、行跨度和层数打包有效数据，不传递客体指针。每次调用最多 4,096 个区域，预先校验所有区域后每包合并至多 64 个区域。超出 16 MiB 包体预算时，按层、深度和完整的块行拆分。单行仍需装入一包。若驱动中途返回错误，先前完成的分块仍然有效。暂不支持多平面和带 `VK_HOST_IMAGE_COPY_MEMCPY_BIT` 的内存传输。此路径会传输像素，和 Wayland AHB 直显、网页视频解码分别验收。
@@ -382,7 +385,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '5d0ebbe21a5c494ddacecf99125f3a1f509b87af5b42802e0835eb200a27320f  virgl-guest.tar' | sha256sum -c -
+    echo 'a6f4adcc62b869e2a81d480cf7ced48c60f4a750bcd954af58163cf603f68c7d  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

@@ -103,7 +103,44 @@ def active(n):
     # The unused descriptor arrays are undefined, even if their addresses happen to be nonzero.
     return {'pImageInfo': 'v->descriptorType <= 3 || v->descriptorType == 10',
             'pBufferInfo': 'v->descriptorType >= 6 && v->descriptorType <= 9',
-            'pTexelBufferView': 'v->descriptorType == 4 || v->descriptorType == 5'}.get(n)
+            'pTexelBufferView': 'v->descriptorType == 4 || v->descriptorType == 5',
+            'pImmutableSamplers': 'v->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER || v->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER'}.get(n)
+
+
+def proc_scopes():
+    # Device lookup must reject instance/physical-device commands and disabled
+    # extensions. Use command prototypes and versions, not name prefixes.
+    defs = {c.findtext('proto/name', c.get('name')): c for c in registry.findall('commands/command')}
+    def owner(cmd):
+        node = defs[cmd]
+        if node.get('alias'):
+            node = defs[node.get('alias')]
+        return node.findtext('param/type')
+    device = ('VkDevice', 'VkQueue', 'VkCommandBuffer')
+    extensions = ['VK_KHR_swapchain', 'VK_KHR_create_renderpass2', 'VK_KHR_dynamic_rendering', 'VK_KHR_bind_memory2', 'VK_KHR_get_memory_requirements2',
+                  'VK_KHR_maintenance1', 'VK_KHR_maintenance3', 'VK_KHR_maintenance5',
+                  'VK_KHR_descriptor_update_template', 'VK_KHR_external_memory_fd', 'VK_KHR_external_semaphore_fd',
+                  'VK_EXT_private_data']
+    entries = {}
+    for group in registry.findall('feature'):
+        version = group.get('number').replace('.', '_')
+        for c in group.findall('require/command'):
+            cmd = c.get('name')
+            if owner(cmd) in device:
+                entries[cmd] = f'VK_API_VERSION_{version}, 0'
+    for i, ext in enumerate(extensions):
+        for c in registry.findall(f'extensions/extension[@name="{ext}"]/require/command'):
+            cmd = c.get('name')
+            if owner(cmd) in device:
+                entries[cmd] = f'0, {1<<i}'
+    for cmd in defs:
+        if owner(cmd) == 'VkPhysicalDevice':
+            entries[cmd] = '0, 0'
+    text = ['static const char *const device_extensions[] = {']
+    text.extend(f'    "{e}",' for e in extensions)
+    text.append('};\nstatic const struct proc_scope proc_scopes[] = {')
+    text.extend(f'    {{"{k}", {v}}},' for k,v in sorted(entries.items()))
+    return '\n'.join([*text, '};\n'])
 
 
 def validate_features():
@@ -128,7 +165,7 @@ def promoted_properties():
         fields = {name(m): typename(m) for m in types[f'VkPhysicalDeviceVulkan{v}Properties'].findall('member')}
         for node in registry.findall(f'./feature[@number="1.{v % 10}"]/require/type'):
             t = node.get('name')
-            if not t.startswith('VkPhysicalDevice') or not t.endswith('Properties') or 'Vulkan' in t:
+            if not t.startswith('VkPhysicalDevice') or not t.endswith('Properties') or t.startswith('VkPhysicalDeviceVulkan1'):
                 continue
             members = types[t].findall('member')
             if len(members) <= 2 or any('*' in declaration(m) or fields.get(name(m)) != typename(m) for m in members[2:]):
@@ -152,7 +189,7 @@ def promoted_features():
                   if typename(m) == 'VkBool32'}
         for node in registry.findall(f'./feature[@number="1.{v % 10}"]/require/type'):
             t = node.get('name')
-            if not t.startswith('VkPhysicalDevice') or not t.endswith('Features') or 'Vulkan' in t:
+            if not t.startswith('VkPhysicalDevice') or not t.endswith('Features') or t.startswith('VkPhysicalDeviceVulkan1'):
                 continue
             members = types[t].findall('member')
             if not members or any(typename(m) != 'VkBool32' or name(m) not in fields for m in members[2:]):
@@ -219,10 +256,14 @@ class Generator:
             inner += f' {v} = NULL;'
         if self.host:
             cond = 'false'
+        # An absent optional array (e.g. pImmutableSamplers) consumes no packet
+        # bytes, even when the binding declares millions of descriptors.
         return f'''{{
-        size_t amount = {size};
-        size_t bytes = checked_size(amount, {unit});
-        if (present(!!({cond}))) {{ {set_data} {inner} }}
+        if (present(!!({cond}))) {{
+            size_t amount = {size};
+            size_t bytes = checked_size(amount, {unit});
+            {set_data} {inner}
+        }}
         {f'else {v} = NULL;' if self.host else ''}
     }}'''
 
@@ -379,10 +420,23 @@ class Generator:
         if cmd == 'vkCreateBuffer':
             if self.host:
                 pre += ['VkBufferOpaqueCaptureAddressCreateInfo opaque = {.sType=VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO};',
-                        'if (incoming.pos != incoming.len) { if (!copy_aware) fail(); input(&opaque.opaqueCaptureAddress,8); pCreateInfo->pNext = &opaque; }']
+                        'if (incoming.pos != incoming.len) { if (!copy_aware) fail(); input(&opaque.opaqueCaptureAddress,8); if (opaque.opaqueCaptureAddress) pCreateInfo->pNext = &opaque; }']
             else:
                 pre.insert(0, 'const VkBufferOpaqueCaptureAddressCreateInfo *opaque = find_next(pCreateInfo->pNext, VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO);')
-                pre.append('if (guest_api() == VK_API_VERSION_1_4 && opaque) input(&opaque->opaqueCaptureAddress,8);')
+                pre.append('if (guest_api() == VK_API_VERSION_1_4 && opaque) input(&opaque->opaqueCaptureAddress,8); else if (external_api && external && external->handleTypes) input(&(uint64_t){0},8);')
+        if cmd in ('vkCreateBuffer', 'vkGetDeviceBufferMemoryRequirements'):
+            ptr = 'pCreateInfo' if cmd == 'vkCreateBuffer' else 'pInfo->pCreateInfo'
+            if self.host:
+                pre.append(f'receive_external_buffer(device, (VkBufferCreateInfo *){ptr});')
+            else:
+                pre.insert(0, f'const VkExternalMemoryBufferCreateInfo *external = find_next({ptr}->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO);')
+                pre.append('if (external_api && external && external->handleTypes) send_object((uintptr_t)device,true);')
+        if cmd == 'vkCreateRenderPass2':
+            if self.host:
+                pre.append('receive_resolves(pCreateInfo);')
+            else:
+                pre.insert(0, 'const VkRenderPassCreateInfo2 *original = pCreateInfo;')
+                pre.append('if (resolve_api) send_resolves(original);')
         if cmd == 'vkCreateRenderPass':
             if self.host:
                 pre += ['VkRenderPassMultiviewCreateInfo views = {0};', 'receive_multiview(pCreateInfo, &views);']
@@ -424,20 +478,33 @@ class Generator:
             out = ['output(&pSupport->supported, sizeof(pSupport->supported));', extra]
         if self.host:
             body = [f'case {op}: {{', *pre, 'check_end();']
+            if cmd == 'vkCreateSemaphore':
+                precheck = ['bool exportable = false;', 'if (incoming.pos != incoming.len) {',
+                            '    uint32_t flags; input(&flags,4);',
+                            '    if (!copy_aware || flags != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT) fail();',
+                            '    exportable = true;', '}']
+                body[-1:-1] = precheck
+                out = ['output_semaphore(result ? VK_NULL_HANDLE : *pSemaphore,pCreateInfo,exportable,device);']
+            if cmd == 'vkDestroySemaphore':
+                body.append('if (old_semaphore) release_counter(old_semaphore);')
+            if cmd in ('vkWaitSemaphores', 'vkGetSemaphoreCounterValue'):
+                body.append('pump_device(device);')
+            if cmd == 'vkSignalSemaphore':
+                post.append('if (!result) pump_device(device);')
             if cmd == 'vkCreateInstance':
                 body.append('VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion=active_api};')
                 body.append('if (!pCreateInfo->pApplicationInfo) pCreateInfo->pApplicationInfo = &app;')
                 post.append('if (result == VK_SUCCESS) active_instance = *pInstance;')
             if cmd == 'vkDestroyInstance':
-                post.append('active_instance = VK_NULL_HANDLE;')
-            call = f'create_device({args})' if cmd == 'vkCreateDevice' else f'DRIVER({cmd})({args})'
+                post = ['forget_instance(old_instance);']
+            call = f'create_external_device({args}, ext.external, &native_external)' if cmd == 'vkCreateDevice' else f'DRIVER({cmd})({args})'
             if cmd == 'vkCreateInstance':
-                # An optional Dawn probe must not tear down ANGLE's live device.
-                call = '(turnip || active_api >= VK_API_VERSION_1_2) && active_instance ? VK_ERROR_INCOMPATIBLE_DRIVER : ' + call
+                # vkCreateInstance is a global command, including on a raw Turnip ICD.
+                call = f'(turnip ? (PFN_vkCreateInstance)turnip(NULL, "vkCreateInstance") : vkCreateInstance)({args})'
             if cmd in modern:
                 call = f'MODERN({cmd})({args})'
             if cmd == 'vkCreateDevice':
-                body += ['bool addresses = false, replay = false;',
+                body += ['VkExternalMemoryHandleTypeFlagBits native_external = 0;', 'bool addresses = false, replay = false;',
                          'if (active_api == VK_API_VERSION_1_4) {',
                          '    const VkPhysicalDeviceVulkan12Features *a = pCreateInfo->pNext;',
                          '    if (!a || a->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) fail();',
@@ -449,7 +516,7 @@ class Generator:
                          '    }',
                          '}']
                 out = ['uintptr_t id = store(result ? 0 : (uintptr_t)*pDevice,T_VkDevice);',
-                       'if (id) { table[id].addresses = addresses; table[id].replay = replay; }', 'output(&id,8);']
+                       'if (id) { table[id].addresses = addresses; table[id].replay = replay; table[id].external = native_external; table[id].gpu = physicalDevice; table[id].external_sem = ext.external_sem; }', 'output(&id,8);']
             body.append((f'{ret} result = ' if result else '') + call + ';')
             if cmd == 'vkCreateImage':
                 out = ['output_image(result ? VK_NULL_HANDLE : *pImage, pCreateInfo->format);']
@@ -463,11 +530,25 @@ class Generator:
             sliced = cmd in ('vkWaitForFences', 'vkWaitSemaphores')
             prefix = 'slice' if sliced else 'direct' if cmd in ('vkQueueWaitIdle','vkDeviceWaitIdle') else 'wrap'
             body = [f'static {ret} {prefix}_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
+            if cmd == 'vkBeginCommandBuffer':
+                # For primary buffers the application is free to supply an
+                # undefined inheritance pointer. Never descend into it.
+                body += ['VkCommandBufferBeginInfo begin = *pBeginInfo;',
+                         'if (!secondary_command[(VK_LOADER_DATA *)commandBuffer-handles]) begin.pInheritanceInfo = NULL;',
+                         'pBeginInfo = &begin;']
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
                 body.insert(1, 'struct feature14 requested = empty_features14();')
                 body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (protected_requested(pCreateInfo->pNext) || !valid_features14(requested) || ((requested.v12.bufferDeviceAddress || requested.v12.bufferDeviceAddressCaptureReplay) && !addresses_supported(physicalDevice, &requested))) return VK_ERROR_FEATURE_NOT_PRESENT; }')
                 body.insert(1, 'VkDeviceCreateInfo ci = *pCreateInfo; uint32_t bits = device_features(&ci); pCreateInfo = &ci;')
+                body.insert(2, 'if ((bits & UML_REPLICATED_FEATURE) && !(bits & UML_REPLICATED_EXT)) return VK_ERROR_FEATURE_NOT_PRESENT;')
+                body.insert(2, 'if ((bits & UML_REPLICATED_EXT) && !shader_api) return VK_ERROR_EXTENSION_NOT_PRESENT;')
+                body.insert(2, 'if ((bits & UML_EXT_SEMAPHORE) && !timeline_api) return VK_ERROR_EXTENSION_NOT_PRESENT;')
+                body.insert(2, 'if ((bits & UML_EXT_MEMORY) && !external_api) return VK_ERROR_EXTENSION_NOT_PRESENT;')
+            if cmd == 'vkCreateSemaphore':
+                body.insert(1, 'if (!external_semaphore_allowed(device,pCreateInfo)) return VK_ERROR_INVALID_EXTERNAL_HANDLE;')
+            if cmd == 'vkCreateBuffer':
+                body.insert(1, 'if (!external_buffer_allowed(device,pCreateInfo)) return VK_ERROR_INVALID_EXTERNAL_HANDLE;')
             if cmd == 'vkAllocateMemory':
                 body.insert(1, 'if (pAllocateInfo->pNext) return allocate_chain(device, pAllocateInfo, pMemory);')
             if cmd in ('vkQueueSubmit','vkQueueSubmit2','vkQueueBindSparse'):
@@ -483,6 +564,7 @@ class Generator:
             if cmd.startswith('vkDestroy') or cmd == 'vkFreeMemory':
                 body.append(f'clear_private((uintptr_t){name(params[-2])});')
             if cmd == 'vkCreateInstance':
+                body.append('uint32_t api = pCreateInfo->pApplicationInfo ? pCreateInfo->pApplicationInfo->apiVersion : 0;')
                 body.append('if (guest_api() > VK_API_VERSION_1_1 && !negotiate_api()) { end_call(); return VK_ERROR_INCOMPATIBLE_DRIVER; }')
             send = 'call_host'
             if cmd.startswith('vkCmd'):
@@ -492,8 +574,16 @@ class Generator:
             if result:
                 body.append(f'{ret} result; output(&result,sizeof(result));')
             body.extend(out)
+            if cmd == 'vkAllocateCommandBuffers':
+                body += ['if (!result) for (uint32_t i=0; i<pAllocateInfo->commandBufferCount; ++i)',
+                         '    secondary_command[(VK_LOADER_DATA *)pCommandBuffers[i]-handles] = pAllocateInfo->level == VK_COMMAND_BUFFER_LEVEL_SECONDARY;']
+            if cmd == 'vkCreateInstance':
+                body.append('if (!result) app_api[(VK_LOADER_DATA *)*pInstance-handles] = api ? api : VK_API_VERSION_1_0;')
+            if cmd == 'vkEnumeratePhysicalDevices':
+                body.append('if (pPhysicalDevices && (result == VK_SUCCESS || result == VK_INCOMPLETE)) for (uint32_t i=0; i<*pPhysicalDeviceCount; ++i) app_api[(VK_LOADER_DATA *)pPhysicalDevices[i]-handles] = app_api[(VK_LOADER_DATA *)instance-handles];')
             if cmd == 'vkCreateDevice':
-                body.append('if (result == VK_SUCCESS) wsi_register(*pDevice, physicalDevice, family, requested.v12.timelineSemaphore);')
+                body.append('if (!result) register_dispatch(*pDevice, physicalDevice, &ci, requested.v14.maintenance5);')
+                body.append('if (result == VK_SUCCESS) { wsi_register(*pDevice, physicalDevice, family, requested.v12.timelineSemaphore); external_devices[(VK_LOADER_DATA *)*pDevice - handles] = bits & (UML_EXT_MEMORY|UML_EXT_SEMAPHORE); }')
             if cmd == 'vkCreateImage':
                 body.append('if (!result) image_formats[(uintptr_t)*pImage] = pCreateInfo->format;')
             if cmd == 'vkGetDeviceQueue':
@@ -556,6 +646,7 @@ for host in (True, False):
             calls += f'    ENTRY(vk{cmd}KHR);\n'
         calls += '    return lookup_11(name);\n}\n'
     (out / ('server.inc' if host else 'client.inc')).write_text(structs + calls + "\n")
+(out / 'scopes.inc').write_text(proc_scopes())
 (out / 'objects.inc').write_text('enum { ' + ', '.join('T_' + t for t in handles) + ' };\n')
 
 # Derive texel block geometry from the same registry as the driver headers.

@@ -6,12 +6,20 @@
 #include <endian.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <string_view>
 
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/task/single_thread_task_runner.h"
+#include "gpu/ipc/service/command_buffer_stub.h"
+#include "gpu/ipc/service/gpu_channel.h"
+#include "gpu/ipc/service/gpu_channel_shared_image_interface.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/sequence_bound.h"
 #include "media/base/decoder_buffer.h"
@@ -23,13 +31,39 @@ namespace media {
 
 class UmlVideoDecoder final : public VideoDecoder {
   using Frames = std::vector<scoped_refptr<VideoFrame>>;
+  using GetStub = base::RepeatingCallback<gpu::CommandBufferStub*()>;
+  using Ticket = std::array<unsigned char, 16>;
   // Only this sequence can touch the codec stream. Reset fences all older
   // decode callbacks, then releases the bridge until the next keyframe.
   class Stream {
    public:
-    void Close() { fd_.reset(); }
+    Stream(scoped_refptr<base::SingleThreadTaskRunner> gpu_runner, GetStub get_stub)
+        : gpu_runner_(std::move(gpu_runner)), get_stub_(std::move(get_stub)) {}
+    ~Stream() { Close(); }
+    void Close() {
+      if (fd_.is_valid() && diagnostics_ && outputs_)
+        std::fprintf(stderr, "UML-MediaCodec mode=%u frames=%u shared=%u pixel_bytes=%llu\n",
+                     ahb_ ? 6u : 4u, outputs_, ahb_ ? outputs_ : 0u,
+                     static_cast<unsigned long long>(pixel_bytes_));
+      fd_.reset();
+      outputs_ = 0;
+      pixel_bytes_ = 0;
+    }
     bool Open(VideoDecoderConfig config) {
+      Close();
       config_ = std::move(config);
+      diagnostics_ = Flag("UML_MEDIACODEC_STATS");
+      if (Flag("UML_MEDIACODEC_AHB") && !disable_ahb_) {
+        if (Import(std::nullopt, nullptr) && Connect(true)) return true;
+        // No input queued yet. A missing ANGLE hook or an older host can
+        // safely retry the same stream with the established I420 protocol.
+        disable_ahb_ = true;
+        if (diagnostics_) std::fprintf(stderr, "UML-MediaCodec AHB unavailable\n");
+      }
+      return Connect(false);
+    }
+    bool Connect(bool ahb) {
+      ahb_ = ahb;
       fd_.reset(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
       if (!fd_.is_valid()) return false;
       sockaddr_in addr{};
@@ -46,7 +80,7 @@ class UmlVideoDecoder final : public VideoDecoder {
         return false;
       }
       const auto size = config_.visible_rect().size();
-      uint32_t header[] = {htonl(0x554d5631), htonl(4), htonl(size.width()),
+      uint32_t header[] = {htonl(0x554d5631), htonl(ahb ? 6 : 4), htonl(size.width()),
                            htonl(size.height()), htonl(30), htonl(1000000)};
       uint32_t len = 0;
       uint8_t name[256];
@@ -82,10 +116,37 @@ class UmlVideoDecoder final : public VideoDecoder {
           return frames;
         }
         uint64_t pts = 0;
-        if (frames.size() >= 32 || len != static_cast<uint32_t>(size.GetArea() * 3 / 2) ||
+        if (frames.size() >= 32 || len != (ahb_ ? sizeof(Ticket) :
+            static_cast<size_t>(size.GetArea() * 3 / 2)) ||
             !Read(base::byte_span_from_ref(pts))) return std::nullopt;
+        const auto timestamp = base::Microseconds(static_cast<int64_t>(be64toh(pts)));
+        if (ahb_) {
+          Ticket ticket{};
+          scoped_refptr<gpu::ClientSharedImage> image;
+          // Consume before asking for the next ticket. An EOS flush can
+          // return more frames than the host ImageReader has spare slots.
+          if (!Read(ticket) || !Import(ticket, &image)) {
+            disable_ahb_ = true;
+            if (diagnostics_) std::fprintf(stderr, "UML-MediaCodec AHB import failed\n");
+            return std::nullopt;
+          }
+          auto release = base::BindOnce(
+              [](scoped_refptr<gpu::ClientSharedImage> owner, const gpu::SyncToken& token) {
+                owner->UpdateDestructionSyncToken(token);
+              }, image);
+          auto frame = VideoFrame::WrapSharedImage(PIXEL_FORMAT_ABGR, image,
+              image->creation_sync_token(), std::move(release), gfx::Rect(size),
+              config_.natural_size(), timestamp);
+          if (!frame) return std::nullopt;
+          // The Android shader has already sampled the YUV image into RGB.
+          frame->metadata().power_efficient = true;
+          frame->metadata().read_lock_fences_enabled = true;
+          frames.push_back(std::move(frame));
+          ++outputs_;
+          continue;
+        }
         auto frame = VideoFrame::CreateFrame(PIXEL_FORMAT_I420, size, gfx::Rect(size),
-            config_.natural_size(), base::Microseconds(static_cast<int64_t>(be64toh(pts))));
+            config_.natural_size(), timestamp);
         if (!frame) return std::nullopt;
         // MojoVideoDecoderService requires this for platform frames. UMV1
         // accepts only hardware MediaCodec implementations on the host.
@@ -103,11 +164,43 @@ class UmlVideoDecoder final : public VideoDecoder {
           }
         }
         frames.push_back(std::move(frame));
+        ++outputs_;
+        pixel_bytes_ += len;
       }
       return std::nullopt;
     }
 
    private:
+    static bool Flag(const char* key) {
+      const char* value = std::getenv(key);
+      return value && std::string_view(value) == "1";
+    }
+    struct ImportResult {
+      base::WaitableEvent ready;
+      scoped_refptr<gpu::ClientSharedImage> image;
+      bool ok = false;
+    };
+    // Only the dedicated MayBlock sequence waits. A queued task owns its
+    // result and callback independently, even if the timeout or reset wins.
+    bool Import(std::optional<Ticket> ticket, scoped_refptr<gpu::ClientSharedImage>* out) {
+      if (!gpu_runner_ || !get_stub_ || gpu_runner_->BelongsToCurrentThread()) return false;
+      using Pending = base::RefCountedData<ImportResult>;
+      auto pending = base::MakeRefCounted<Pending>();
+      if (!gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
+              [](GetStub get_stub, gfx::Size size, std::optional<Ticket> key,
+                 scoped_refptr<Pending> result) {
+                auto* stub = get_stub.Run();
+                auto* shared = stub ? stub->channel()->shared_image_stub() : nullptr;
+                if (shared && shared->shared_image_interface()) {
+                  result->data.ok = shared->shared_image_interface()->ImportUmlVideo(
+                      size, key ? key->data() : nullptr, key ? &result->data.image : nullptr);
+                }
+                result->data.ready.Signal();
+              }, get_stub_, config_.visible_rect().size(), ticket, pending))) return false;
+      if (!pending->data.ready.TimedWait(base::Seconds(4)) || !pending->data.ok) return false;
+      if (out) *out = std::move(pending->data.image);
+      return !out || !!*out;
+    }
     bool Write(base::span<const uint8_t> data) {
       while (!data.empty()) {
         ssize_t n = send(fd_.get(), data.data(), data.size(), MSG_NOSIGNAL);
@@ -131,11 +224,22 @@ class UmlVideoDecoder final : public VideoDecoder {
       n = ntohl(n);
       return true;
     }
+    scoped_refptr<base::SingleThreadTaskRunner> gpu_runner_;
+    GetStub get_stub_;
+    bool ahb_ = false;
+    bool disable_ahb_ = false;
+    bool diagnostics_ = false;
+    unsigned outputs_ = 0;
+    uint64_t pixel_bytes_ = 0;
     base::ScopedFD fd_;
     VideoDecoderConfig config_;
   };
 
  public:
+  UmlVideoDecoder(scoped_refptr<base::SingleThreadTaskRunner> gpu_runner, GetStub get_stub)
+      : stream_(base::ThreadPool::CreateSequencedTaskRunner(
+            {base::MayBlock(), base::WithBaseSyncPrimitives(), base::TaskPriority::USER_VISIBLE}),
+            std::move(gpu_runner), std::move(get_stub)) {}
   static bool Enabled() {
     const char* mode = std::getenv("UML_MEDIACODEC");
     return mode && std::string_view(mode) == "1";
@@ -185,8 +289,7 @@ class UmlVideoDecoder final : public VideoDecoder {
 
  private:
   OutputCB output_;
-  base::SequenceBound<Stream> stream_{base::ThreadPool::CreateSequencedTaskRunner(
-      {base::MayBlock(), base::TaskPriority::USER_VISIBLE})};
+  base::SequenceBound<Stream> stream_;
   base::WeakPtrFactory<UmlVideoDecoder> weak_{this};
 };
 }  // namespace media

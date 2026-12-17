@@ -3,12 +3,18 @@ static uint32_t guest_api(void) {
     const char *profile = getenv("UML_VK_API");
     return profile && !strcmp(profile, "1.4") ? VK_API_VERSION_1_4 : VK_API_VERSION_1_1;
 }
+static bool external_api, timeline_api, shader_api;
 static bool negotiate_api(void) {
     uint32_t version;
     call_host(NEGOTIATE_API);
     output(&version, sizeof(version));
     /* Do not dispatch new opcodes into a pre-resource renderer. */
-    if (!(version & UML_COPY_BIT) || (version & ~(UML_RESOURCE_BIT | UML_COPY_BIT)) < VK_API_VERSION_1_4) return false;
+    if (!(version & UML_COPY_BIT) || (version & ~(UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API)) < VK_API_VERSION_1_4) return false;
+    timeline_api = (version & UML_TIMELINE_API) != 0;
+    external_api = (version & UML_EXT_API) != 0;
+    shader_api = (version & UML_SHADER_API) != 0;
+    resolve_api = (version & UML_RESOLVE_API) != 0;
+    if (shader_api) input(&(uint32_t){UML_SHADER_API | (version & UML_RESOLVE_API)},4);
     call_host(COPY_CAPS);
     check_end();
     return true;
@@ -53,6 +59,8 @@ static void send_semaphore(const VkSemaphoreCreateInfo *info, uint32_t count) {
     (void)count;
     const VkSemaphoreTypeCreateInfo *s = find_next(info->pNext, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
     if (s) { input(&s->semaphoreType, 4); input(&s->initialValue, 8); }
+    const VkExportSemaphoreCreateInfo *ex = find_next(info->pNext,VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO);
+    if (timeline_api && ex && ex->handleTypes) input(&ex->handleTypes,4);
 }
 static void send_timeline(const VkSubmitInfo *infos, uint32_t count) {
     for (uint32_t i=0; i<count; ++i) {

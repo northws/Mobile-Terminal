@@ -32,7 +32,18 @@ static void output_image(VkImage image, VkFormat format) {
 }
 static void image_transfer(uint32_t op) {
     if (active_api != VK_API_VERSION_1_4) fail();
-    if (op == COPY_CAPS) { check_end(); copy_aware = true; return; }
+    if (op == COPY_CAPS) {
+        if (incoming.len) {
+            uint32_t caps;
+            input(&caps,4);
+            if ((caps & ~UML_RESOLVE_API) != UML_SHADER_API) fail();
+            resolve_aware = (caps & UML_RESOLVE_API) != 0;
+            shader_aware = true;
+        }
+        check_end();
+        copy_aware = true;
+        return;
+    }
     if (!copy_aware) fail();
     if (op == COPY_FORMAT) {
         uint64_t id;

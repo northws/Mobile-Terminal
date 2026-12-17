@@ -9,6 +9,23 @@
 #define MAX_MAPPING (MAX_PACKET - 4096)
 /* Negotiated separately from the Vulkan API. Legacy MAP and WSI sizes stay fixed. */
 #define UML_FRESH_HANDLE (UINT64_C(1) << 63)
+/* A guest OPAQUE_FD is an independent connection. Its peer owns only the
+ * native object and a random name, never a driver instance or device. */
+#define UML_EXT_MEMORY (1u << 15)
+#define UML_EXT_SEMAPHORE (1u << 16)
+#define UML_REPLICATED_EXT (1u << 17)
+#define UML_REPLICATED_FEATURE (1u << 18)
+#define UML_RESOLVE_API (1u << 24)
+#define UML_SHADER_API (1u << 25)
+#define UML_TIMELINE_API (1u << 26)
+#define UML_EXT_API (1u << 27)
+enum { EXT_LEASE = 840, EXT_BUFFER_CAPS, EXT_ALLOC, EXT_PUBLISH, EXT_SEM_EXPORT, EXT_SEM_IMPORT };
+struct ext_ticket { uint32_t magic, driver; uint8_t key[32]; };
+struct ext_alloc {
+    uint64_t device, size, buffer;
+    uint32_t index, importing;
+    struct ext_ticket ticket;
+};
 #define UML_COPY_BIT (1u << 28)
 #define UML_RESOURCE_BIT (1u << 29)
 #define UML_MAP_DELTA_BIT (1u << 30)

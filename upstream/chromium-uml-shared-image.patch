@@ -1,0 +1,181 @@
+--- a/gpu/ipc/service/gpu_channel_shared_image_interface.cc
++++ b/gpu/ipc/service/gpu_channel_shared_image_interface.cc
+@@ -12,6 +12,11 @@
+ #include "gpu/command_buffer/common/shared_image_capabilities.h"
+ #include "gpu/command_buffer/common/shared_image_usage.h"
+ #include "gpu/command_buffer/common/sync_token.h"
++#include "gpu/command_buffer/service/memory_tracking.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
++#include "gpu/command_buffer/service/texture_base.h"
++#include "ui/gl/gl_bindings.h"
++#include "ui/gl/gl_implementation.h"
+ #include "gpu/command_buffer/service/scheduler.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
+ #include "gpu/command_buffer/service/shared_image_interface_in_process_base.h"
+@@ -54,6 +59,58 @@
+   scheduler_->DestroySequence(sequence_);
+ }
+
++bool GpuChannelSharedImageInterface::ImportUmlVideo(
++    const gfx::Size& size, const unsigned char* ticket,
++    scoped_refptr<ClientSharedImage>* output) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
++  if (!MakeContextCurrentOnGpuThread(/*needs_gl=*/true)) return false;
++  using Import = int (*)(unsigned, unsigned, unsigned, const unsigned char*);
++  auto import_video = reinterpret_cast<Import>(
++      gl::GetGLProcAddress("glImportUmlVideoCHROMIUM"));
++  if (!import_video) return false;
++  if (!ticket) return !output && !import_video(0, 0, 0, nullptr);
++  if (!output || size.IsEmpty()) return false;
++
++  // One immutable publication per frame. The media service holds the owning
++  // ClientSharedImage until Mojo supplies the consumer's release sync token.
++  auto mailbox = Mailbox::Generate();
++  SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_GLES2_READ,
++                               SHARED_IMAGE_USAGE_GLES2_WRITE,
++                               SHARED_IMAGE_USAGE_RASTER_READ,
++                               SHARED_IMAGE_USAGE_DISPLAY_READ};
++  SharedImageInfo info(viz::SinglePlaneFormat::kRGBA_8888, size,
++                       gfx::ColorSpace::CreateSRGB(), kTopLeft_GrSurfaceOrigin,
++                       kOpaque_SkAlphaType, usage, "UmlMediaCodec");
++  if (!shared_image_stub_->factory()->CreateSharedImage(mailbox, info,
++                                                        kNullSurfaceHandle))
++    return false;
++  auto image = base::WrapRefCounted<ClientSharedImage>(new ClientSharedImage(
++      mailbox, info, GenVerifiedSyncToken(), holder_, GL_TEXTURE_2D));
++  auto* manager = shared_image_stub_->channel()->gpu_channel_manager();
++  SharedImageRepresentationFactory reps(manager->shared_image_manager(),
++                                         shared_image_stub_->memory_tracker());
++  std::unique_ptr<GLTextureImageRepresentationBase> gl_texture;
++  if (manager->use_passthrough_cmd_decoder())
++    gl_texture = reps.ProduceGLTexturePassthrough(mailbox);
++  else
++    gl_texture = reps.ProduceGLTexture(mailbox);
++  if (!gl_texture) return false;
++  {
++    auto access = gl_texture->BeginScopedAccess(
++        GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM,
++        SharedImageRepresentation::AllowUnclearedAccess::kYes);
++    if (!access) return false;
++    auto* texture = gl_texture->GetTextureBase();
++    if (!texture || texture->target() != GL_TEXTURE_2D ||
++        import_video(texture->service_id(), size.width(), size.height(), ticket))
++      return false;
++    glFlush();
++  }
++  gl_texture->SetCleared();
++  *output = std::move(image);
++  return true;
++}
++
+ // Public functions specific to GpuChannelSharedImageInterface:
+ #if BUILDFLAG(IS_ANDROID)
+ scoped_refptr<ClientSharedImage>
+--- a/gpu/ipc/service/gpu_channel_shared_image_interface.h
++++ b/gpu/ipc/service/gpu_channel_shared_image_interface.h
+@@ -45,6 +45,10 @@
+   GpuChannelSharedImageInterface& operator=(
+       const GpuChannelSharedImageInterface&) = delete;
+
++  // GPU-sequence only. Null ticket and output request a capability probe.
++  bool ImportUmlVideo(const gfx::Size& size, const unsigned char* ticket,
++                      scoped_refptr<ClientSharedImage>* output);
++
+   // Public functions specific to GpuChannelSharedImageInterface:
+ #if BUILDFLAG(IS_ANDROID)
+   scoped_refptr<ClientSharedImage> CreateSharedImageForAndroidVideo(
+--- a/media/mojo/services/gpu_mojo_media_client_linux.cc
++++ b/media/mojo/services/gpu_mojo_media_client_linux.cc
+@@ -169,7 +169,8 @@
+   std::unique_ptr<VideoDecoder> CreatePlatformVideoDecoder(
+       VideoDecoderTraits& traits) final {
+     if (UmlVideoDecoder::Enabled() && !traits.oop_video_decoder) {
+-      return std::make_unique<UmlVideoDecoder>();
++      return std::make_unique<UmlVideoDecoder>(gpu_task_runner_,
++                                               traits.get_command_buffer_stub_cb);
+     }
+     const auto decoder_type =
+         GetActualPlatformDecoderImplementation(gpu_preferences_, gpu_info_);
+--- a/third_party/angle/src/libGLESv2/egl_stubs_getprocaddress_autogen.cpp
++++ b/third_party/angle/src/libGLESv2/egl_stubs_getprocaddress_autogen.cpp
+@@ -10,6 +10,15 @@
+ //   Mapping from a string entry point name to function address.
+ //
+
++#include "libANGLE/Context.h"
++#include "libANGLE/Context.inl.h"
++#include "libANGLE/Display.h"
++#include "libANGLE/Texture.h"
++#include "libANGLE/renderer/gl/TextureGL.h"
++#include "libGLESv2/global_state.h"
++#include <dlfcn.h>
++#include <cstdlib>
++#include <string>
+ #include "libANGLE/Thread.h"
+ #include "libGLESv2/entry_points_egl_autogen.h"
+ #include "libGLESv2/entry_points_egl_ext_autogen.h"
+@@ -33,6 +42,50 @@
+
+ namespace
+ {
++// Private Linux-only entry point, never registered as a WebGL extension.
++// A null ticket probes the currently selected GL backend without importing.
++int GL_APIENTRY ImportUmlVideo(GLuint name, GLuint width, GLuint height,
++                               const unsigned char *ticket)
++{
++    gl::Context *context = gl::GetValidGlobalContext();
++    if (!context || context->isWebGL())
++        return -1;
++    SCOPED_SHARE_CONTEXT_LOCK(context);
++    EGLAttrib backend = context->getDisplay()->getAttributeMap().get(
++        EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_DEFAULT_ANGLE);
++    if (backend != EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE &&
++        backend != EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE)
++        return -1;
++
++    const char *dir = std::getenv("LIBGL_DRIVERS_PATH");
++    std::string path = std::string(dir ? dir : "/usr/local/lib/uml-gpu") + "/swrast_dri.so";
++    void *dri = dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
++    if (!dri)
++        return -1;
++    using Import = int (*)(GLuint, GLuint, GLuint, const unsigned char *);
++    Import importVideo = reinterpret_cast<Import>(dlsym(dri, "uml_virgl_import_video"));
++    int status = -1;
++    if (importVideo && !ticket && !name)
++        status = 0;
++    else if (importVideo && ticket && name)
++    {
++        // ANGLE names are not Mesa names. Only unwrap a live, full-size 2D
++        // level on a GL display. Mesa independently checks the VirGL resource.
++        gl::Texture *texture = context->getTexture(gl::TextureID{name});
++        if (texture && texture->getType() == gl::TextureType::_2D &&
++            texture->getWidth(gl::TextureTarget::_2D, 0) == width &&
++            texture->getHeight(gl::TextureTarget::_2D, 0) == height)
++        {
++            auto *native = static_cast<rx::TextureGL *>(texture->getImplementation());
++            status = importVideo(native->getTextureID(), width, height, ticket);
++            if (!status)
++                texture->setInitState(gl::InitState::Initialized);
++        }
++    }
++    dlclose(dri);
++    return status;
++}
++
+ struct ProcEntry
+ {
+     const char *name;
+@@ -3482,7 +3535,13 @@
+         return nullptr;
+     }
+
++    if (strcmp(procname, "glImportUmlVideoCHROMIUM") == 0)
++    {
++        thread->setSuccess();
++        return P(ImportUmlVideo);
++    }
++
+     const ProcEntry *entry =
+         std::lower_bound(std::begin(g_procTable), std::end(g_procTable), procname, CompareProc);
+
+     thread->setSuccess();

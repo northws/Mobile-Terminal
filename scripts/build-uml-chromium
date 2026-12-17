@@ -58,7 +58,7 @@ if [[ ! -e .uml-source ]]; then
         [[ -n $name && ${name:0:1} != '#' ]] || continue
         patch --batch -p1 <"debian/patches/$name"
     done <debian/patches/series
-    for name in cross angle-wayland dawn mediacodec v8-va; do
+    for name in cross angle-wayland dawn mediacodec shared-image v8-va; do
         patch --batch --fuzz=0 -p1 <"$root/upstream/chromium-uml-$name.patch"
     done
     install -m644 "$root/scripts/uml_video_decoder.h" media/mojo/services/
@@ -105,6 +105,8 @@ angle=phony/third_party/angle/src/libANGLE/renderer/vulkan/angle_vulkan_backend
 build "$angle" libEGL.so libGLESv2.so
 build obj/media/base/base/media_switches.o obj/ui/ozone/platform/wayland/wayland/wayland_gl_egl_utility.o \
     obj/gpu/command_buffer/service/gles2_sources/webgpu_decoder_impl.o \
+    obj/third_party/angle/libGLESv2_thin_static/egl_stubs_getprocaddress_autogen.o \
+    obj/gpu/ipc/service/service/gpu_channel_shared_image_interface.o \
     obj/media/mojo/services/services/gpu_mojo_media_client_linux.o
 [[ ${1:-} != --objects ]] || exit 0
 build chrome chrome_sandbox chrome_crashpad_handler

@@ -16,8 +16,10 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 #include "private.h"
 static jmp_buf failed;
 static bool lost;
+static int publishing = -1;
 static VK_LOADER_DATA handles[MAX_OBJECTS];
 static _Noreturn void fail(void) {
+    if (publishing >= 0) { close(publishing); publishing = -1; }
     if (stream >= 0) close(stream);
     stream = -1;
     lost = true;
@@ -322,6 +324,7 @@ static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, u
     return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
 }
 static uint32_t guest_api(void);
+static bool resolve_api;
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
@@ -331,7 +334,7 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
     uint32_t bits;
     output(&bits, sizeof(bits));
     end_call();
-    VkExtensionProperties props[13] = {
+    VkExtensionProperties props[21] = {
         {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
         {VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION},
         {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION},
@@ -343,7 +346,21 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         {VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION},
         {VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_SPEC_VERSION},
     };
-    unsigned count = sizeof(props)/sizeof(*p) - 3;
+    unsigned count = sizeof(props)/sizeof(*p) - 11;
+    if (bits & UML_REPLICATED_EXT) props[count++] = (VkExtensionProperties){
+        VK_EXT_SHADER_REPLICATED_COMPOSITES_EXTENSION_NAME, VK_EXT_SHADER_REPLICATED_COMPOSITES_SPEC_VERSION};
+    if (guest_api() >= VK_API_VERSION_1_4) props[count++] = (VkExtensionProperties){
+        VK_EXT_PRIVATE_DATA_EXTENSION_NAME, VK_EXT_PRIVATE_DATA_SPEC_VERSION};
+    if (resolve_api) {
+        props[count++] = (VkExtensionProperties){VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_SPEC_VERSION};
+        props[count++] = (VkExtensionProperties){VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_SPEC_VERSION};
+        props[count++] = (VkExtensionProperties){VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_DYNAMIC_RENDERING_SPEC_VERSION};
+        props[count++] = (VkExtensionProperties){VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_KHR_MAINTENANCE_5_SPEC_VERSION};
+    }
+    if (bits & UML_EXT_SEMAPHORE) props[count++] = (VkExtensionProperties){
+        VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_SPEC_VERSION};
+    if (bits & UML_EXT_MEMORY) props[count++] = (VkExtensionProperties){
+        VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_SPEC_VERSION};
     if (guest_api() >= VK_API_VERSION_1_4) props[count++] = (VkExtensionProperties){
         VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME, VK_KHR_FORMAT_FEATURE_FLAGS_2_SPEC_VERSION};
     if (bits & FORMAT_LIST) props[count++] = (VkExtensionProperties){VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION};
@@ -379,9 +396,35 @@ static VkResult wrap_vkEnumerateDeviceLayerProperties(VkPhysicalDevice gpu, uint
     return wrap_vkEnumerateInstanceLayerProperties(n, p);
 }
 static PFN_vkVoidFunction lookup(const char *name);
+struct proc_scope { const char *name; uint32_t version, extension; };
+#include "scopes.inc"
+static uint32_t app_api[MAX_OBJECTS];
+static bool secondary_command[MAX_OBJECTS];
+static struct device_dispatch { uint32_t limit, enabled; } dispatch_info[MAX_OBJECTS];
+static void register_dispatch(VkDevice device, VkPhysicalDevice gpu, const VkDeviceCreateInfo *ci, bool maintenance5) {
+    struct device_dispatch d = {.limit=maintenance5 ? app_api[(VK_LOADER_DATA *)gpu-handles] : UINT32_MAX};
+    for (uint32_t i=0; i<ci->enabledExtensionCount; ++i)
+        for (size_t j=0; j<sizeof(device_extensions)/sizeof(*device_extensions); ++j)
+            if (!strcmp(ci->ppEnabledExtensionNames[i],device_extensions[j])) d.enabled |= 1u<<j;
+    dispatch_info[(VK_LOADER_DATA *)device-handles] = d;
+}
+static const struct proc_scope *proc_scope(const char *name) {
+    size_t lo=0, hi=sizeof(proc_scopes)/sizeof(*proc_scopes);
+    while (lo<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        int order = strcmp(name,proc_scopes[mid].name);
+        if (!order) return proc_scopes+mid;
+        if (order<0) hi=mid;
+        else lo=mid+1;
+    }
+    return NULL;
+}
 static PFN_vkVoidFunction wrap_vkGetDeviceProcAddr(VkDevice device, const char *name) {
-    (void)device;
-    return lookup(name);
+    const struct proc_scope *s = proc_scope(name);
+    if (!device || !s) return NULL;
+    struct device_dispatch d = dispatch_info[(VK_LOADER_DATA *)device-handles];
+    if ((s->version && s->version<=d.limit) || (s->extension & d.enabled)) return lookup(name);
+    return NULL;
 }
 static PFN_vkVoidFunction wrap_vkGetInstanceProcAddr(VkInstance instance, const char *name) {
     (void)instance;
@@ -413,6 +456,24 @@ static void send_formats(const void *chain) {
     input(&list->viewFormatCount, 4);
     input(list->pViewFormats, checked_size(list->viewFormatCount, sizeof(VkFormat)));
 }
+/* Preserve optional depth/stencil resolves without sending any pointers.
+ * Only subpasses with a resolve chain append records to the existing call. */
+static void send_resolves(const VkRenderPassCreateInfo2 *ci) {
+    for (uint32_t i=0; i<ci->subpassCount; ++i) {
+        const VkSubpassDescriptionDepthStencilResolve *resolve = find_next(ci->pSubpasses[i].pNext,
+            VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
+        if (!resolve) continue;
+        input(&i,4);
+        input(&resolve->depthResolveMode,4);
+        input(&resolve->stencilResolveMode,4);
+        const VkAttachmentReference2 *ref = resolve->pDepthStencilResolveAttachment;
+        if (present(ref != NULL)) {
+            input(&ref->attachment,4);
+            input(&ref->layout,4);
+            input(&ref->aspectMask,4);
+        }
+    }
+}
 static void send_multiview(const void *chain) {
     const VkRenderPassMultiviewCreateInfo *v = find_next(chain, VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO);
     if (!v) return;
@@ -431,14 +492,20 @@ static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) 
     }
 }
 #include "client14.h"
+#include "external-client.h"
 #include "host-copy.h"
 #include "client.inc"
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name) {
     return wrap_vkGetInstanceProcAddr(instance, name);
 }
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetPhysicalDeviceProcAddr(VkInstance instance, const char *name) {
+    (void)instance;
+    const struct proc_scope *s = proc_scope(name);
+    return s && !s->version && !s->extension ? lookup(name) : NULL;
+}
 VKAPI_ATTR VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t *version) {
     if (*version < 2) return VK_ERROR_INCOMPATIBLE_DRIVER;
-    if (*version > 3) *version = 3;
+    if (*version > 5) *version = 5;
     return VK_SUCCESS;
 }
 __attribute__((destructor)) static void disconnect_renderer(void) {

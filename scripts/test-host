@@ -24,8 +24,9 @@ if [[ "${1:-}" != --backend-only ]]; then
     python3 "$root/scripts/test-uml-resize.py"
     if command -v node >/dev/null; then
         node "$root/scripts/test-uml-electron-drain.cjs"
+        node "$root/scripts/test-uml-chromium-shared-image.cjs"
     else
-        echo 'Skipping Electron quit test. Requires Node.js.'
+        echo 'Skipping Electron and Chromium counter tests. Requires Node.js.'
     fi
     if command -v Xvfb >/dev/null && pkg-config --exists xcb &&
             [[ ! -d /tmp/.X11-unix || -w /tmp/.X11-unix ]]; then

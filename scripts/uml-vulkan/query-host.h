@@ -23,6 +23,27 @@ static void image_format_2(void) {
     output(&r, sizeof(r));
     if (!r) { output(&props.imageFormatProperties, sizeof(props.imageFormatProperties)); output(&y, sizeof(y)); }
 }
+static void receive_resolves(VkRenderPassCreateInfo2 *ci) {
+    while (incoming.pos != incoming.len) {
+        uint32_t i;
+        input(&i,4);
+        if (!resolve_aware || i>=ci->subpassCount || !ci->pSubpasses || ci->pSubpasses[i].pNext) fail();
+        VkSubpassDescriptionDepthStencilResolve *resolve = alloc_zero(sizeof(*resolve));
+        resolve->sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE;
+        input(&resolve->depthResolveMode,4);
+        input(&resolve->stencilResolveMode,4);
+        if (present(false)) {
+            VkAttachmentReference2 *ref = alloc_zero(sizeof(*ref));
+            ref->sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2;
+            input(&ref->attachment,4);
+            input(&ref->layout,4);
+            input(&ref->aspectMask,4);
+            if (ref->attachment != VK_ATTACHMENT_UNUSED && ref->attachment>=ci->attachmentCount) fail();
+            resolve->pDepthStencilResolveAttachment = ref;
+        }
+        ((VkSubpassDescription2 *)ci->pSubpasses)[i].pNext = resolve;
+    }
+}
 static void receive_multiview(VkRenderPassCreateInfo *ci, VkRenderPassMultiviewCreateInfo *views) {
     if (incoming.pos == incoming.len) return;
     uint32_t counts[3];
@@ -49,12 +70,14 @@ static void receive_raster(VkGraphicsPipelineCreateInfo *ci, uint32_t count) {
         ((VkPipelineRasterizationStateCreateInfo *)ci[i].pRasterizationState)->pNext = pv;
     }
 }
-struct driver_extensions { VkPhysicalDeviceProvokingVertexFeaturesEXT pv; const char *names[2]; };
+struct driver_extensions { bool external, external_sem; VkPhysicalDeviceProvokingVertexFeaturesEXT pv; VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT replicated; const char *names[3]; };
 static void enable_shader_features(struct driver_extensions *ext, VkDeviceCreateInfo *ci, struct shader_features *chain, struct features_11 *extra) {
     if (incoming.pos == incoming.len) return; /* Existing guest. */
     uint32_t bits;
     input(&bits, sizeof(bits));
-    if (bits & ~32767u) fail();
+    if (bits & ~(32767u | UML_EXT_MEMORY | UML_EXT_SEMAPHORE | UML_REPLICATED_EXT | UML_REPLICATED_FEATURE)) fail();
+    ext->external_sem = !!(bits & UML_EXT_SEMAPHORE);
+    ext->external = !!(bits & UML_EXT_MEMORY);
     if (bits & FORMAT_LIST) ext->names[ci->enabledExtensionCount++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME;
     if (bits & PROVOKING) {
         ext->names[ci->enabledExtensionCount++] = VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME;
@@ -62,6 +85,15 @@ static void enable_shader_features(struct driver_extensions *ext, VkDeviceCreate
         ext->pv.provokingVertexLast = !!(bits & LAST_VERTEX);
         ext->pv.transformFeedbackPreservesProvokingVertex = !!(bits & XFB_PRESERVE);
         extra->views.pNext = &ext->pv;
+    }
+    if ((bits & UML_REPLICATED_FEATURE) && !(bits & UML_REPLICATED_EXT)) fail();
+    if (bits & UML_REPLICATED_EXT) {
+        if (!shader_aware) fail();
+        ext->names[ci->enabledExtensionCount++] = VK_EXT_SHADER_REPLICATED_COMPOSITES_EXTENSION_NAME;
+        ext->replicated.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_REPLICATED_COMPOSITES_FEATURES_EXT;
+        ext->replicated.shaderReplicatedComposites = !!(bits & UML_REPLICATED_FEATURE);
+        ext->replicated.pNext = extra->views.pNext;
+        extra->views.pNext = &ext->replicated;
     }
     if (ci->enabledExtensionCount) ci->ppEnabledExtensionNames = ext->names;
     extra->ycbcr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
@@ -95,10 +127,26 @@ static void query_11(void) {
         uint32_t count = 512, bits = UML_MAP_DELTA_BIT | UML_RESOURCE_BIT;
         VkResult r = DRIVER(vkEnumerateDeviceExtensionProperties)(gpu, NULL, &count, props);
         if (!r || r == VK_INCOMPLETE) for (uint32_t i=0; i<count; ++i) {
+            if (shader_aware && !strcmp(props[i].extensionName,VK_EXT_SHADER_REPLICATED_COMPOSITES_EXTENSION_NAME)) {
+                VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT repl = {
+                    .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_REPLICATED_COMPOSITES_FEATURES_EXT};
+                VkPhysicalDeviceFeatures2 info = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&repl};
+                DRIVER(vkGetPhysicalDeviceFeatures2)(gpu,&info);
+                if (repl.shaderReplicatedComposites) bits |= UML_REPLICATED_EXT;
+            }
             if (!strcmp(props[i].extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) bits |= FORMAT_LIST;
             if (!strcmp(props[i].extensionName, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) bits |= PROVOKING;
         }
-        if (!q.object) { output(&bits, sizeof(bits)); return; }
+        if (!q.object) {
+            if (copy_aware && !r) {
+                if (external_type(gpu,count,props)) bits |= UML_EXT_MEMORY;
+                VkPhysicalDeviceTimelineSemaphoreFeatures timeline={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+                VkPhysicalDeviceFeatures2 f={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&timeline};
+                DRIVER(vkGetPhysicalDeviceFeatures2)(gpu,&f);
+                if (timeline.timelineSemaphore) bits |= UML_EXT_SEMAPHORE;
+            }
+            output(&bits, sizeof(bits)); return;
+        }
         struct provoking_info pv = {.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
                                     .props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT};
         if (bits & PROVOKING) {

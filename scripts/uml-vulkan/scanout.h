@@ -28,9 +28,10 @@ static bool available(VkExtensionProperties *props, uint32_t count, const char *
 }
 static VkResult create_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
                               const VkAllocationCallbacks *allocator, VkDevice *out) {
-    const char *names[7];
+    const char *names[10];
+    const char *const *original = info->ppEnabledExtensionNames;
     uint32_t required = info->enabledExtensionCount;
-    if (required > 2) fail();
+    if (required > 5) fail();
     uint32_t n = 0;
     bool sync = false;
     if (getenv("UML_DISPLAY_SOCKET") && getenv("UML_WAYLAND")) {
@@ -51,8 +52,12 @@ static VkResult create_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
                 names[n++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
                 sync = available(props, count, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
                 if (sync) names[n++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
-                for (uint32_t i=0; i<required; ++i) names[n+i] = info->ppEnabledExtensionNames[i];
-                info->enabledExtensionCount = n + required;
+                for (uint32_t i=0; i<required; ++i) {
+                    uint32_t j = 0;
+                    while (j<n && strcmp(names[j],original[i])) ++j;
+                    if (j==n) names[n++] = original[i];
+                }
+                info->enabledExtensionCount = n;
                 info->ppEnabledExtensionNames = names;
             }
         }
@@ -60,7 +65,7 @@ static VkResult create_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
     VkResult r = DRIVER(vkCreateDevice)(gpu, info, allocator, out);
     if (r != VK_SUCCESS && n) {
         info->enabledExtensionCount = required;
-        info->ppEnabledExtensionNames = names + n;
+        info->ppEnabledExtensionNames = original;
         n = 0;
         r = DRIVER(vkCreateDevice)(gpu, info, allocator, out);
     }

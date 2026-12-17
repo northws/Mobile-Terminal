@@ -31,7 +31,7 @@ with ZipFile(apk) as package:
         path = f'arm64-v8a/lib{name}.so'
         if sha256(package.open('lib/' + path)) != sha256((libs / path).open('rb')):
             raise SystemExit(f'Packaged program differs from the checked ELF: {path}')
-    for name in ('tawcroot', 'compositor', 'xwayland', 'xcb', 'Xau'):
+    for name in ('tawcroot', 'umlvideo', 'compositor', 'xwayland', 'xcb', 'Xau'):
         package.getinfo(f'lib/arm64-v8a/lib{name}.so')
     package.getinfo(assets + 'waypipe-COPYING')
     with package.open(assets + 'wayland-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:

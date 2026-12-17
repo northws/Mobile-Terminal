@@ -1,0 +1,439 @@
+/* A vtest worker owns an exported handle until the last guest reference
+ * disappears. All native descriptor transfers stay between local renderer
+ * processes. The guest never provides a native fd or a gralloc handle. */
+#include <sys/un.h>
+#include <sys/time.h>
+#include <sys/random.h>
+#include <poll.h>
+#include <fcntl.h>
+#define EXT_COUNTER 0x80000000u
+#define EXT_FD VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
+#ifdef __ANDROID__
+#define EXT_AHB VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID
+#endif
+struct lease_metadata {
+    uint8_t device[VK_UUID_SIZE], driver[VK_UUID_SIZE];
+    uint64_t size;
+    uint32_t type, index, dedicated, reserved;
+};
+struct native_lease {
+    struct lease_metadata meta;
+    int fd;
+#ifdef __ANDROID__
+    AHardwareBuffer *ahb;
+#endif
+};
+struct lease_request { struct ext_ticket ticket; uint32_t publish; };
+static void lease_close(struct native_lease *l) {
+    if (l->fd>=0) close(l->fd);
+#ifdef __ANDROID__
+    if (l->ahb) AHardwareBuffer_release(l->ahb);
+#endif
+    *l = (struct native_lease){.fd=-1};
+}
+static bool lease_io(int s, struct native_lease *l, bool sending) {
+    if (sending) {
+        if (send(s,&l->meta,sizeof(l->meta),MSG_NOSIGNAL) != sizeof(l->meta)) return false;
+    } else if (recv(s,&l->meta,sizeof(l->meta),MSG_WAITALL) != sizeof(l->meta)) return false;
+#ifdef __ANDROID__
+    if (l->meta.type==EXT_AHB)
+        return sending ? !AHardwareBuffer_sendHandleToUnixSocket(l->ahb,s) :
+                         !AHardwareBuffer_recvHandleFromUnixSocket(s,&l->ahb);
+#endif
+    if (l->meta.type!=EXT_FD && l->meta.type!=EXT_COUNTER) return false;
+    union { struct cmsghdr align; uint8_t bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
+    uint8_t tag=1;
+    struct iovec io={&tag,1};
+    struct msghdr msg={.msg_iov=&io, .msg_iovlen=1, .msg_control=control.bytes, .msg_controllen=sizeof(control.bytes)};
+    if (sending) {
+        struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
+        c->cmsg_level=SOL_SOCKET;
+        c->cmsg_type=SCM_RIGHTS;
+        c->cmsg_len=CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(c),&l->fd,sizeof(l->fd));
+        return sendmsg(s,&msg,MSG_NOSIGNAL)==1;
+    }
+    if (recvmsg(s,&msg,MSG_CMSG_CLOEXEC)!=1) return false;
+    struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
+    if (!c || c->cmsg_level!=SOL_SOCKET || c->cmsg_type!=SCM_RIGHTS || c->cmsg_len<CMSG_LEN(sizeof(int))) return false;
+    memcpy(&l->fd,CMSG_DATA(c),sizeof(l->fd));
+    for (size_t i=sizeof(int); i+sizeof(int)<=c->cmsg_len-CMSG_LEN(0); i+=sizeof(int)) {
+        int extra;
+        memcpy(&extra,(const uint8_t *)CMSG_DATA(c)+i,sizeof(extra));
+        close(extra);
+    }
+    return c->cmsg_len==CMSG_LEN(sizeof(int)) && !(msg.msg_flags&MSG_CTRUNC);
+}
+static bool local_peer(int s) {
+    struct { pid_t pid; uid_t uid; gid_t gid; } cred;
+    socklen_t length=sizeof(cred);
+    struct timeval timeout={.tv_sec=2};
+    return !getsockopt(s,SOL_SOCKET,SO_PEERCRED,&cred,&length) && length==sizeof(cred) && cred.uid==geteuid() &&
+           !setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout)) &&
+           !setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+}
+static int lease_socket(const struct ext_ticket *ticket, bool serving) {
+    struct sockaddr_un addr={.sun_family=AF_UNIX};
+    /* Only the first half of the random key is part of the address. */
+    memcpy(addr.sun_path+1,"uml-vk-",7);
+    memcpy(addr.sun_path+8,ticket->key,16);
+    socklen_t n=offsetof(struct sockaddr_un,sun_path)+24;
+    int s=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+    if (s<0) return -1;
+    if (serving ? bind(s,(struct sockaddr *)&addr,n) || listen(s,4) :
+                  connect(s,(struct sockaddr *)&addr,n) || !local_peer(s)) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+static void external_lease(uint32_t driver) {
+    struct ext_ticket ticket={.magic=EXT_LEASE,.driver=driver};
+    if (getrandom(ticket.key,sizeof(ticket.key),0)!=sizeof(ticket.key)) return;
+    int listener=lease_socket(&ticket,true);
+    if (listener<0) return;
+    transfer(&ticket,sizeof(ticket),true);
+    struct native_lease l={.fd=-1};
+    bool ready=false;
+    for (;;) {
+        struct pollfd fds[]={{stream,POLLIN,0},{listener,POLLIN,0}};
+        int n=poll(fds,2,ready ? -1 : 10000);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0 || fds[0].revents || !(fds[1].revents&POLLIN)) break;
+        int s=accept(listener,NULL,NULL);
+        if (s<0) continue;
+        struct lease_request request;
+        if (local_peer(s) && recv(s,&request,sizeof(request),MSG_WAITALL)==sizeof(request) &&
+            !memcmp(&ticket,&request.ticket,sizeof(ticket))) {
+            if (request.publish==1 && !ready) {
+                ready=lease_io(s,&l,false);
+                if (!ready) lease_close(&l);
+                uint8_t ok=ready;
+                (void)send(s,&ok,1,MSG_NOSIGNAL);
+            } else if (!request.publish && ready) (void)lease_io(s,&l,true);
+        }
+        close(s);
+    }
+    lease_close(&l);
+    close(listener);
+}
+static bool lease_exchange(const struct ext_ticket *t, struct native_lease *l, bool publish) {
+    if (t->magic!=EXT_LEASE || t->driver!=(turnip ? UML_TURNIP_MAGIC : UML_ICD_MAGIC)) return false;
+    int s=lease_socket(t,false);
+    if (s<0) return false;
+    struct lease_request request={*t,publish};
+    uint8_t ok=0;
+    bool valid=send(s,&request,sizeof(request),MSG_NOSIGNAL)==sizeof(request) && lease_io(s,l,publish) &&
+        (!publish || (recv(s,&ok,1,0)==1 && ok==1));
+    close(s);
+    return valid;
+}
+static bool external_usage(VkPhysicalDevice gpu, VkExternalMemoryHandleTypeFlagBits type, VkBufferUsageFlags usage) {
+    if (!type || !usage) return false;
+    VkPhysicalDeviceExternalBufferInfo info={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+        .handleType=type,.usage=usage};
+    VkExternalBufferProperties props={.sType=VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+    DRIVER(vkGetPhysicalDeviceExternalBufferProperties)(gpu,&info,&props);
+    return props.externalMemoryProperties.externalMemoryFeatures ==
+        (VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT|VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
+}
+static VkExternalMemoryHandleTypeFlagBits external_type(VkPhysicalDevice gpu, uint32_t n, const VkExtensionProperties *props) {
+    bool fd=false;
+#ifdef __ANDROID__
+    bool ahb=false, foreign=false;
+#endif
+    for (uint32_t i=0; i<n; ++i) {
+        const char *name=props[i].extensionName;
+        fd |= !strcmp(name,VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+#ifdef __ANDROID__
+        ahb |= !strcmp(name,VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+        foreign |= !strcmp(name,VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
+#endif
+    }
+    const VkBufferUsageFlags use=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+#ifdef __ANDROID__
+    if (ahb && foreign && external_usage(gpu,EXT_AHB,use)) return EXT_AHB;
+#endif
+    return fd && external_usage(gpu,EXT_FD,use) ? EXT_FD : 0;
+}
+static VkExternalMemoryHandleTypeFlagBits external_driver(VkPhysicalDevice gpu) {
+    VkExtensionProperties props[512];
+    uint32_t n=512;
+    if (DRIVER(vkEnumerateDeviceExtensionProperties)(gpu,NULL,&n,props)) return 0;
+    return external_type(gpu,n,props);
+}
+static VkResult create_external_device(VkPhysicalDevice gpu, VkDeviceCreateInfo *info,
+                                     const VkAllocationCallbacks *allocator, VkDevice *out,
+                                     bool external, VkExternalMemoryHandleTypeFlagBits *type) {
+    if (!external) return create_device(gpu,info,allocator,out);
+    if (!copy_aware || !(*type=external_driver(gpu))) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    const char *names[5];
+    uint32_t n=info->enabledExtensionCount;
+    if (n>3) fail();
+    for (uint32_t i=0; i<n; ++i) names[i]=info->ppEnabledExtensionNames[i];
+#ifdef __ANDROID__
+    if (*type==EXT_AHB) {
+        names[n++]=VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
+        names[n++]=VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+    } else
+#endif
+        names[n++]=VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+    VkDeviceCreateInfo copy=*info;
+    copy.ppEnabledExtensionNames=names;
+    copy.enabledExtensionCount=n;
+    return create_device(gpu,&copy,allocator,out);
+}
+static void receive_external_buffer(VkDevice d,VkBufferCreateInfo *ci) {
+    if (incoming.pos==incoming.len) return;
+    uint64_t id;
+    input(&id,sizeof(id));
+    struct object *dev=lookup(id,T_VkDevice);
+    if (!copy_aware || !dev->external || dev->handle!=(uintptr_t)d || ci->flags) fail();
+    VkExternalMemoryBufferCreateInfo *ext=alloc_zero(sizeof(*ext));
+    *ext=(VkExternalMemoryBufferCreateInfo){.sType=VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .handleTypes=dev->external,.pNext=ci->pNext};
+    ci->pNext=ext;
+}
+static struct lease_metadata lease_meta(struct object *dev, uint64_t size, uint32_t index, bool dedicated) {
+    VkPhysicalDeviceIDProperties id={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&id};
+    DRIVER(vkGetPhysicalDeviceProperties2)(dev->gpu,&props);
+    struct lease_metadata m={.size=size,.index=index,.type=dev->external,.dedicated=dedicated};
+    memcpy(m.device,id.deviceUUID,VK_UUID_SIZE);
+    memcpy(m.driver,id.driverUUID,VK_UUID_SIZE);
+    return m;
+}
+#define EXT_PROC(d,name) ((PFN_##name)DRIVER(vkGetDeviceProcAddr)(d,#name))
+static VkResult lease_allocate(struct object *dev,const struct ext_alloc *q,VkDeviceMemory *memory) {
+    if (!dev->external || !q->size || q->index>=VK_MAX_MEMORY_TYPES || q->importing>1) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkDevice d=(VkDevice)dev->handle;
+    VkMemoryDedicatedAllocateInfo ded={.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    if (q->buffer) ded.buffer=(VkBuffer)lookup(q->buffer,T_VkBuffer)->handle;
+    VkExportMemoryAllocateInfo ex={.sType=VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+        .handleTypes=dev->external,.pNext=q->buffer ? &ded : NULL};
+    VkMemoryAllocateInfo info={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.pNext=&ex,
+        .allocationSize=q->size,.memoryTypeIndex=q->index};
+    if (!q->importing) return DRIVER(vkAllocateMemory)(d,&info,NULL,memory);
+    struct native_lease l={.fd=-1};
+    struct lease_metadata expected=lease_meta(dev,q->size,q->index,!!q->buffer);
+    VkResult r=VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (lease_exchange(&q->ticket,&l,false) && !memcmp(&l.meta,&expected,sizeof(expected))) {
+        VkImportMemoryFdInfoKHR fd={.sType=VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+            .pNext=ex.pNext,.handleType=EXT_FD,.fd=l.fd};
+        info.pNext=&fd;
+#ifdef __ANDROID__
+        VkImportAndroidHardwareBufferInfoANDROID ahb={.sType=VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+            .pNext=ex.pNext,.buffer=l.ahb};
+        if (dev->external==EXT_AHB) info.pNext=&ahb;
+#endif
+        r=DRIVER(vkAllocateMemory)(d,&info,NULL,memory);
+        if (!r) l.fd=-1; /* Native fd ownership was transferred to Vulkan. */
+    }
+    lease_close(&l);
+    return r;
+}
+static VkResult lease_publish(struct object *dev, uint64_t owner, struct object *mem,const struct ext_ticket *t) {
+    if (!dev->external || !mem->external || mem->owner!=owner) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkDevice d=(VkDevice)dev->handle;
+    VkDeviceMemory memory=(VkDeviceMemory)mem->handle;
+    struct native_lease l={.fd=-1,.meta=lease_meta(dev,mem->allocation,mem->external_index,mem->external_dedicated)};
+    VkResult r=VK_ERROR_INVALID_EXTERNAL_HANDLE;
+#ifdef __ANDROID__
+    if (dev->external==EXT_AHB) {
+        VkMemoryGetAndroidHardwareBufferInfoANDROID info={.sType=VK_STRUCTURE_TYPE_MEMORY_GET_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,.memory=memory};
+        PFN_vkGetMemoryAndroidHardwareBufferANDROID get=EXT_PROC(d,vkGetMemoryAndroidHardwareBufferANDROID);
+        if (get) r=get(d,&info,&l.ahb);
+    } else
+#endif
+    {
+        VkMemoryGetFdInfoKHR info={.sType=VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,.memory=memory,.handleType=EXT_FD};
+        PFN_vkGetMemoryFdKHR get=EXT_PROC(d,vkGetMemoryFdKHR);
+        if (get) r=get(d,&info,&l.fd);
+    }
+    if (!r && !lease_exchange(t,&l,true)) r=VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    lease_close(&l);
+    return r;
+}
+/* A timeline payload is a monotonically increasing counter. Mirror native
+ * Vulkan completion into an Android-only shared page. The other renderer
+ * signals its native timeline from a helper thread, including while the RPC
+ * thread is waiting inside the driver. No polling is sent over the network. */
+#include <sys/mman.h>
+#include <pthread.h>
+#include <time.h>
+#ifdef __ANDROID__
+#include <android/sharedmem.h>
+#endif
+struct counter {
+    uintptr_t id;
+    VkDevice device;
+    VkSemaphore semaphore;
+    PFN_vkGetSemaphoreCounterValue get;
+    PFN_vkSignalSemaphore signal;
+    pthread_t worker;
+    pthread_mutex_t mutex;
+    uint64_t *value;
+    int fd;
+    bool stop;
+};
+static struct counter counters[16];
+static struct counter *find_counter(uintptr_t id) {
+    for (size_t i=0;i<sizeof(counters)/sizeof(counters[0]);++i) if (counters[i].id==id) return &counters[i];
+    return NULL;
+}
+static VkResult pump_counter(struct counter *c) {
+    uint64_t local;
+    pthread_mutex_lock(&c->mutex);
+    VkResult r=c->get(c->device,c->semaphore,&local);
+    if (!r) {
+        uint64_t remote=__atomic_load_n(c->value,__ATOMIC_ACQUIRE);
+        while (remote<local && !__atomic_compare_exchange_n(c->value,&remote,local,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {}
+        if (remote>local) {
+            VkSemaphoreSignalInfo signal={.sType=VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+                .semaphore=c->semaphore,.value=remote};
+            r=c->signal(c->device,&signal);
+        }
+    }
+    pthread_mutex_unlock(&c->mutex);
+    return r;
+}
+static void pump_device(VkDevice d) {
+    for (size_t i=0;i<sizeof(counters)/sizeof(counters[0]);++i)
+        if (counters[i].id && counters[i].device==d) (void)pump_counter(&counters[i]);
+}
+static void *mirror_counter(void *ptr) {
+    struct counter *c=ptr;
+    while (!__atomic_load_n(&c->stop,__ATOMIC_ACQUIRE)) {
+        if (pump_counter(c)!=VK_SUCCESS) break;
+        nanosleep(&(struct timespec){.tv_nsec=1000000},NULL);
+    }
+    return NULL;
+}
+static void release_counter(uintptr_t id) {
+    struct counter *c=find_counter(id);
+    if (!c) return;
+    __atomic_store_n(&c->stop,true,__ATOMIC_RELEASE);
+    pthread_join(c->worker,NULL);
+    (void)pump_counter(c);
+    pthread_mutex_destroy(&c->mutex);
+    munmap(c->value,sizeof(uint64_t));
+    close(c->fd);
+    *c=(struct counter){0};
+}
+static int counter_page(void) {
+#ifdef __ANDROID__
+    return ASharedMemory_create("uml-vk-counter",sizeof(uint64_t));
+#else
+    int fd=memfd_create("uml-vk-counter",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+    if (fd>=0 && (ftruncate(fd,sizeof(uint64_t)) ||
+        fcntl(fd,F_ADD_SEALS,F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL))) { close(fd); return -1; }
+    return fd;
+#endif
+}
+static VkResult attach_counter(struct counter *c,VkDevice d,struct object *obj,int fd,bool importing) {
+    VkSemaphore sem=(VkSemaphore)obj->handle;
+    VkResult r=VK_ERROR_OUT_OF_HOST_MEMORY;
+    uint64_t *page=mmap(NULL,sizeof(uint64_t),PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    if (page==MAP_FAILED) return r;
+    if (importing) {
+        VkSemaphoreTypeCreateInfo type={.sType=VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            .semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE,.initialValue=__atomic_load_n(page,__ATOMIC_ACQUIRE)};
+        VkSemaphoreCreateInfo info={.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,.pNext=&type};
+        r=DRIVER(vkCreateSemaphore)(d,&info,NULL,&sem);
+        if (r) { munmap(page,sizeof(*page)); return r; }
+    }
+    *c=(struct counter){.device=d,.semaphore=sem,.id=obj-table,.fd=fd,.value=page,
+        .get=MODERN(vkGetSemaphoreCounterValue),.signal=MODERN(vkSignalSemaphore)};
+    r=VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (!pthread_mutex_init(&c->mutex,NULL)) {
+        if (!pump_counter(c) && !pthread_create(&c->worker,NULL,mirror_counter,c)) {
+            if (importing) {
+                DRIVER(vkDestroySemaphore)(d,(VkSemaphore)obj->handle,NULL);
+                obj->handle=(uintptr_t)sem;
+            }
+            return VK_SUCCESS;
+        }
+        pthread_mutex_destroy(&c->mutex);
+    }
+    if (importing) DRIVER(vkDestroySemaphore)(d,sem,NULL);
+    munmap(page,sizeof(*page));
+    *c=(struct counter){0};
+    return r;
+}
+static void output_semaphore(VkSemaphore sem,const VkSemaphoreCreateInfo *ci,bool exportable,VkDevice device) {
+    uintptr_t id=store((uintptr_t)sem,T_VkSemaphore);
+    const VkSemaphoreTypeCreateInfo *type=ci->pNext;
+    if (id) {
+        table[id].timeline=type && type->semaphoreType==VK_SEMAPHORE_TYPE_TIMELINE;
+        table[id].external_sem=exportable;
+        table[id].owner=(uintptr_t)device;
+    }
+    output(&id,8);
+}
+static VkResult exchange_counter(struct object *dev,struct object *obj,const struct ext_ticket *t,bool exporting) {
+    if (!dev->external_sem || !obj->timeline || obj->owner!=dev->handle || (exporting && !obj->external_sem))
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkDevice d=(VkDevice)dev->handle;
+    struct lease_metadata expected=lease_meta(dev,sizeof(uint64_t),0,false);
+    expected.type=EXT_COUNTER;
+    struct native_lease l={.fd=-1,.meta=expected};
+    struct counter *c=find_counter(obj-table);
+    if (exporting && c) return lease_exchange(t,&(struct native_lease){.fd=c->fd,.meta=expected},true) ?
+        VK_SUCCESS : VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (c) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (!(c=find_counter(0))) return VK_ERROR_TOO_MANY_OBJECTS;
+    VkResult r=VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (exporting) {
+        l.fd=counter_page();
+        if (l.fd<0) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    } else if (!lease_exchange(t,&l,false) || memcmp(&l.meta,&expected,sizeof(expected))) {
+        lease_close(&l);
+        return r;
+    }
+    r=attach_counter(c,d,obj,l.fd,!exporting);
+    if (r) { lease_close(&l); return r; }
+    if (exporting && !lease_exchange(t,&l,true)) {
+        release_counter(obj-table);
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+    if (!exporting) obj->external_sem=false;
+    return VK_SUCCESS;
+}
+static void external_dispatch(uint32_t op) {
+    if (!copy_aware) fail();
+    if (op==EXT_BUFFER_CAPS) {
+        uint64_t id;
+        VkBufferUsageFlags usage;
+        input(&id,8); input(&usage,4); check_end();
+        VkPhysicalDevice gpu=(VkPhysicalDevice)lookup(id,T_VkPhysicalDevice)->handle;
+        VkExternalMemoryProperties p={0};
+        if (external_usage(gpu,external_driver(gpu),usage)) {
+            p.compatibleHandleTypes=EXT_FD;
+            p.externalMemoryFeatures=VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT|VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+        }
+        output(&p,sizeof(p));
+    } else if (op==EXT_ALLOC) {
+        struct ext_alloc q;
+        input(&q,sizeof(q)); check_end();
+        struct object *dev=lookup(q.device,T_VkDevice);
+        VkDeviceMemory memory=VK_NULL_HANDLE;
+        VkResult r=lease_allocate(dev,&q,&memory);
+        output(&r,sizeof(r));
+        if (!r) {
+            uint64_t id=store((uintptr_t)memory,T_VkDeviceMemory);
+            table[id].allocation=q.size;
+            table[id].owner=q.device;
+            table[id].external=q.importing ? 0 : dev->external;
+            table[id].external_index=q.index;
+            table[id].external_dedicated=!!q.buffer;
+            output(&id,8);
+        }
+    } else {
+        uint64_t device, memory;
+        struct ext_ticket ticket;
+        input(&device,8); input(&memory,8); input(&ticket,sizeof(ticket)); check_end();
+        VkResult r=op==EXT_PUBLISH ? lease_publish(lookup(device,T_VkDevice),device,lookup(memory,T_VkDeviceMemory),&ticket) :
+            exchange_counter(lookup(device,T_VkDevice),lookup(memory,T_VkSemaphore),&ticket,op==EXT_SEM_EXPORT);
+        output(&r,sizeof(r));
+    }
+}

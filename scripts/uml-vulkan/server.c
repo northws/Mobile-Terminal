@@ -1,5 +1,8 @@
 /* Trusted guest only. One forked renderer child owns one connection and all
  * of its driver objects. No native pointer is accepted as an object ID. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #ifdef __ANDROID__
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
@@ -61,9 +64,13 @@ static bool scan_enabled, sync_enabled;
 static VkPhysicalDevice scan_gpu;
 struct object {
     uintptr_t handle;
+    VkInstance instance;
     unsigned type, family;
     unsigned parent, child, prev, sibling;
-    bool scan, sync_fd, fresh, addresses, replay;
+    bool scan, sync_fd, fresh, addresses, replay, external_dedicated;
+    VkExternalMemoryHandleTypeFlagBits external;
+    uint32_t external_index;
+    bool timeline, external_sem;
     VkFormat format;
     VkPhysicalDevice gpu;
     uint64_t allocation, mapped, owner;
@@ -74,6 +81,9 @@ static unsigned next = 1, free_head;
 static bool recycle;
 static struct object *lookup(uint64_t id, unsigned type) {
     if (!id || id >= next || !table[id].handle || table[id].type != type) fail();
+    /* A loader may have more than one live instance on the connection.
+     * Resolve driver functions against the owner of the dispatchable ID. */
+    if (table[id].instance) active_instance = table[id].instance;
     return &table[id];
 }
 static uint64_t shadow_bytes;
@@ -106,6 +116,14 @@ static void forget(uintptr_t id) {
     *obj = (struct object){.sibling = free_head};
     if (recycle) free_head = id;
 }
+static void forget_instance(uintptr_t id) {
+    forget(id);
+    active_instance = VK_NULL_HANDLE;
+    for (unsigned i=1; i<next; ++i) if (table[i].type == T_VkInstance && table[i].handle) {
+        active_instance = (VkInstance)table[i].handle;
+        break;
+    }
+}
 static void forget_children(uintptr_t id) {
     while (table[id].child) forget(table[id].child);
 }
@@ -130,7 +148,7 @@ static uintptr_t store(uintptr_t handle, unsigned type) {
     /* Repeated enumeration and queue queries must keep loader identity. */
     if (type == T_VkPhysicalDevice || type == T_VkQueue)
         for (unsigned i=1; i<next; ++i)
-            if (table[i].handle == handle && table[i].type == type) return i;
+            if (table[i].handle == handle && table[i].type == type && table[i].instance == active_instance) return i;
     unsigned id = free_head;
     if (id) free_head = table[id].sibling;
     else {
@@ -138,6 +156,7 @@ static uintptr_t store(uintptr_t handle, unsigned type) {
         id = next++;
     }
     table[id] = (struct object){ .handle=handle, .type=type, .fresh=true,
+        .instance=type == T_VkInstance ? (VkInstance)handle : active_instance,
         .gpu=type == T_VkDevice ? scan_gpu : NULL,
         .scan=type == T_VkDevice && scan_enabled, .sync_fd=type == T_VkDevice && sync_enabled };
     return id;
@@ -229,6 +248,7 @@ static void mapping(uint32_t op) {
     check_end();
 }
 #include "host14.h"
+static VkExternalMemoryHandleTypeFlagBits external_type(VkPhysicalDevice gpu, uint32_t n, const VkExtensionProperties *props);
 #include "query-host.h"
 #define UML_COPY_SERVER
 #include "host-copy.h"
@@ -245,6 +265,7 @@ static void scanout(uint32_t op) {
     output(&reply, sizeof(reply));
 }
 #endif
+#include "external-host.h"
 #include "server.inc"
 void uml_icd_serve(int fd, uint32_t driver) {
     if (driver == UML_TURNIP_MAGIC) {
@@ -259,7 +280,12 @@ void uml_icd_serve(int fd, uint32_t driver) {
         transfer(&op, 4, false);
         receive_packet();
         used = outgoing.len = 0;
-        if (op >= SCAN_ALLOC) scanout(op);
+        if (op == EXT_LEASE) {
+            if (next != 1 || active_instance || incoming.len) fail();
+            external_lease(driver);
+            fail();
+        } else if (op >= EXT_BUFFER_CAPS && op <= EXT_SEM_IMPORT) external_dispatch(op);
+        else if (op >= SCAN_ALLOC) scanout(op);
         else if (op >= MAP || (op >= MAP_DELTA && op <= DOWNLOAD_DELTA)) mapping(op);
         else if (op >= COPY_CAPS && op <= COPY_TO_HOST) image_transfer(op);
         else if (op == ENABLE_REUSE) { check_end(); recycle = true; }

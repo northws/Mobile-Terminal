@@ -12,6 +12,11 @@ if [[ ${WARP_TEST_VK_VALIDATION:-0} == 1 ]]; then
     grep -q 'Insert instance layer "VK_LAYER_KHRONOS_validation"' "$log" || { echo 'Khronos validation layer unavailable'; exit 1; }
     if grep -E 'Validation Error:|VUID-|ERROR / SPEC' "$log"; then exit 1; fi
     grep -q 'aggregate properties match:' "$log" || { echo 'Missing Vulkan 1.4 coverage'; exit 1; }
+    if [[ ${WARP_TEST_VK_EXTERNAL:-0} == 1 ]]; then
+        grep -q 'GPU timeline external wait-before-signal' "$log" && grep -q 'retained after exporter teardown' "$log" || {
+            echo 'Missing external memory or timeline coverage'; exit 1;
+        }
+    fi
     echo 'Vulkan guest and renderer validation passed.'
     exit 0
 fi
@@ -21,11 +26,15 @@ compiler="${WARP_UML_NDK:-$sdk/ndk/$UML_NDK_VERSION}/shader-tools/linux-x86_64/g
 if [[ ! -x $compiler ]]; then compiler=$(command -v glslc || true); fi
 lavapipe=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit 2>/dev/null || true)
 if [[ ! -f $mesa || ! -f $modern || ! -x $compiler || ! -f $lavapipe ]] || ! pkg-config --exists vulkan wayland-client; then
+    if [[ -n ${WARP_TEST_VK_CTS:-} || ${WARP_TEST_VK_EXTERNAL:-0} == 1 ]]; then echo 'Missing Vulkan test dependencies' >&2; exit 1; fi
     echo 'Skipping guest Vulkan test. Requires cached Mesa source, glslc, libvulkan-dev and Lavapipe.'
     exit 0
 fi
 echo "$UML_MESA_SHA256  $mesa" | sha256sum -c -
 echo "$UML_TURNIP_SHA256  $modern" | sha256sum -c -
+if [[ -n ${WARP_TEST_VK_CTS:-} ]]; then
+    WARP_TEST_VK_CTS=$(realpath -e -- "$WARP_TEST_VK_CTS")
+fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -52,6 +61,10 @@ cc=(cc -I. -I"$headers/include" -O2 -g -Wall -Wextra -Werror -Wno-clobbered)
 python3 "$source_dir/test-entrypoints.py" "$headers/src/vulkan/registry/vk.xml" ./libvulkan_uml.so
 cp "$source_dir/"{uml.json,uml14.json} .
 export UML_TEST_SOCKET=$work/test.sock
+if [[ -n ${WARP_TEST_VK_CTS:-} ]]; then
+    python3 "$source_dir/cts.py" "$WARP_TEST_VK_CTS" "$lavapipe" "${WARP_VK_CTS_SET:-quick}"
+    exit 0
+fi
 start() {
     unlink "$UML_TEST_SOCKET" 2>/dev/null || true
     VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe timeout 20 ./server &
@@ -90,17 +103,33 @@ int main(void) {
 C
 "${cc[@]}" version.c -lvulkan -o version
 if VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe ./version; then
-    for test in dispatch mapping; do
+    "${cc[@]}" "$source_dir/test-descriptor.c" -lvulkan -o test-descriptor
+    for test in dispatch mapping test-descriptor; do
         start
         UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 "./$test"
         wait "$worker"
     done
+    if [[ ${WARP_TEST_VK_EXTERNAL:-0} == 1 ]]; then
+        "${cc[@]}" "$source_dir/external-test.c" -lvulkan -o external
+        for mode in fence timeline retained; do
+            (
+                export UML_TEST_EXTERNAL=1
+                unset UML_VK_EXTERNAL_SEMAPHORE UML_VK_EXTERNAL_RETAIN
+                if [[ $mode != fence ]]; then export UML_VK_EXTERNAL_SEMAPHORE=1; fi
+                if [[ $mode == retained ]]; then export UML_VK_EXTERNAL_RETAIN=1; fi
+                start
+                UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 ./external
+                wait "$worker"
+            )
+        done
+    fi
     for mode in 1 2; do
         start
         UML_VK_PUSH=$mode UML_VK_API=1.4 VK_DRIVER_FILES=$work/uml14.json VK_ICD_FILENAMES=$work/uml14.json timeout 15 ./dispatch
         wait "$worker"
     done
 else
+    if [[ ${WARP_TEST_VK_EXTERNAL:-0} == 1 ]]; then echo 'External tests require a Vulkan 1.4 loader and driver' >&2; exit 1; fi
     echo 'Skipping modern dispatch on pre-1.4 loader or Lavapipe.'
 fi
 # Opt in only when a native display is available. Never open a desktop window during headless builds.

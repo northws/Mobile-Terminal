@@ -104,6 +104,33 @@ uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" video /tmp/clip.mp4
 uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-video /tmp/clip.mp4
 ```
 
+### 独立 MediaCodec 纹理测试
+
+在具备 ARM64 交叉编译器、EGL、GLES、ffprobe 和带 libx264 的 ffmpeg 的构建机运行 `bash scripts/build-uml-video-test`。将 `build/uml-video-test`、`build/uml-video-test.annexb` 和 `build/uml-video-test.annexb.bframes` 通过系统文件选择器导入。流中每个 Annex B 访问单元前都有 4 字节大端长度。`.bframes` 在长度后另加 4 字节大端显示序号，按解码顺序发送。先在程序坞启动一次 VirGL，再在使用 `v17r6` 工具的 UML 控制台执行下列命令。
+
+```sh
+install -m755 /host/Downloads/uml-video-test /tmp/uml-video-test
+uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless /tmp/uml-video-test </host/Downloads/uml-video-test.annexb
+uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless UML_VIDEO_NO_READBACK=1 /tmp/uml-video-test </host/Downloads/uml-video-test.annexb
+uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless /tmp/uml-video-test --bframes </host/Downloads/uml-video-test.annexb.bframes
+uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless UML_VIDEO_NO_READBACK=1 /tmp/uml-video-test --bframes </host/Downloads/uml-video-test.annexb.bframes
+```
+
+每种样本先逐帧抽查一个像素，确认 96 帧红蓝交替，再关闭像素取样。带 B 帧的样本还要核对显示时间戳和 EOS 排空结果。四轮都要求拒绝重复令牌，`UmlMedia` 日志应为 `published=96 retired=96 failed=0 expired=0 pixel_bytes=0`。这里的 `pixel_bytes` 只统计解码协议的像素负载。此测试不经过浏览器。
+
+### 网页 SharedImage 实验入口
+
+此入口需要同时更新 Android 宿主、客体 Mesa 和包含 `chromium-uml-shared-image.patch` 的 Chromium ARM64。之前的 Chromium 156 归档不含该补丁。使用带色条的 `testsrc2` 720p MP4 和最新 `scripts/benchmark-uml-chromium.cjs`，从已关闭所有重编版窗口的测试环境运行。
+
+```sh
+uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-ahb-video /tmp/clip.mp4
+```
+
+- 脚本给独立浏览器进程设置 `UML_MEDIACODEC_AHB=1` 和 `UML_MEDIACODEC_STATS=1`。它检查 GPU 合成、光栅化、MediaCodec 平台解码器和 UMV1 模式 6 的 SharedImage 计数。暂停在中点时对画布做一次 32×18 诊断取样以排除黑帧，取样在播放计时之外。回退、无模式 6 记录、共享图像数量不足或解码器报告回传像素都会失败。另核对宿主的 `UmlMedia` 统计及 `playbackDropped`。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 检查计数与回退判断。解码完成数和提交数不能证明每帧都已显示。
+- Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。探测或握手失败时可在送入首个访问单元之前重开模式 4。默认不设 AHB 开关时也使用模式 4。流中导入失败时报告解码错误，当前实例下一次初始化禁用模式 6，避免在帧间切换后丢失参考图像。
+- UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。解码线程每读到一枚令牌就向 GPU 序列提交一次导入，不等待 EOS 批次全部到达。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，收到 Mojo 消费者释放的 `SyncToken` 后销毁对应资源。
+- 该路径的目标是让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，每帧单独创建 SharedImage。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。
+
 ## 交叉编译 Chromium ARM64 和 ANGLE
 
 使用隔离的 Debian Bookworm amd64 构建根，启用 `bookworm main` 与 `bookworm-security main`，挂载 `/dev`、`/proc`，安装基础的 Bash、APT 和 CA 证书。仓库可只读挂载到 `/repo`。为 `/src` 提供空的、可执行的 Linux 文件系统，保留它和 `/var/cache/uml-chromium` 用于增量编译。`--deps` 会在构建根中添加 arm64 架构并安装大量软件包，只在专用容器或 chroot 内以 root 执行。浏览器不参与常规 APK 构建。
@@ -122,6 +149,8 @@ bash scripts/build-uml-chromium
 - `chromium-uml-v8-va.patch` 为该 Linux ARM64 构建选择 V8 已有的 39 位用户地址空间配置，沙箱 128 GiB，保留两侧保护区与 TypedArray 访问掩码。UML 客体的 `TASK_SIZE` 小于普通 Linux ARM64 的 1 TiB 沙箱。WebGPU 共享传输缓冲区使用 `gin::GetSharedMemoryMapperForArrayBuffers()`，部分预留时可能找不到可映射的地址。本版在新的浏览器配置目录实测通过 WebGPU 计算与画布测试，尚未覆盖所有进程布局。
 - `chromium-uml-dawn.patch` 在 `UML_DAWN_STAGING=1` 下允许 GL 合成器尝试 Vulkan 适配器，在 Linux 的 ANGLE GL 路径允许不含 storage 用途的 WebGPU 交换链使用 GL 纹理，通过 Skia 拷贝交换图像。保留 Dawn 适配器检查，未声明跨内核 dma-buf 或同步 FD 共享。这条路径会复制像素。
 - `chromium-uml-mediacodec.patch` 和 `uml_video_decoder.h` 在专用 ARM64 V4L2 构建中默认开启 `AcceleratedVideoDecoder`，使渲染进程可以请求硬件解码。在 `UML_MEDIACODEC=1` 下给 Linux GPU 媒体服务增加 H.264 解码器，使用独立序列连接 UMV1 模式 4。范围为未加密、非低延迟的 Baseline、Main、High，偶数可见尺寸，最高 1920×1080。720p MP4 已在真机验证解码器选择、跳转、暂停继续和 EOS。错误回退仍需单独验证。`--chromium-video` 单独播放成功不能说明网页已使用硬件解码。
+
+`--objects` 包含 ANGLE 私有导入函数、GPU 共享图像服务和 GPU 媒体服务三个目标。ARM64 对象编译只验证这些源文件与目标头文件、编译选项相容。完整浏览器还需链接、打包并运行上面的 `uml-ahb-video`。升级前请核对实际归档摘要。
 
 ### 离线装入新磁盘
 
