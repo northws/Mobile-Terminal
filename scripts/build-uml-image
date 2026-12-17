@@ -48,7 +48,7 @@ if ! packages_ok 2>/dev/null; then
         -o Dir::State::status="$pkg/status" -o Dir::State::lists="$pkg/lists" -o Dir::Cache::archives="$pkg/archives"
         -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::Languages=none -o Acquire::Retries=3)
     apt-get "${opts[@]}" update
-    apt-get "${opts[@]}" --download-only --no-install-recommends -y install mousepad x11-apps curl \
+    apt-get "${opts[@]}" --download-only --no-install-recommends -y install mousepad x11-apps curl dbus-user-session libpam-systemd flatpak fuse3 xdg-desktop-portal-gtk \
         sudo python3-gi gir1.2-gdkpixbuf-2.0 librsvg2-common \
         fonts-wqy-zenhei dbus-x11 xauth x11-utils libnss3 libasound2 libgbm1 libxss1 libxtst6 libdrm2 \
         libxkbcommon0 libatk-bridge2.0-0 libgtk-3-0 chromium chromium-sandbox libgl1-mesa-dri libegl1
@@ -106,7 +106,7 @@ install -m 755 "$root/scripts/uml-guest-init.sh" "$guest/umarm-init"
 install -m 755 "$root/scripts/uml-docker-start.sh" "$guest/usr/local/sbin/mobile-terminal-docker"
 ln -sfn ../sbin/mobile-terminal-docker "$guest/usr/local/bin/mobile-terminal-docker"
 install -m 755 "$root/scripts/uml-verify.sh" "$guest/usr/local/bin/mobile-terminal-verify"
-for bin in /usr/bin/{bash,sudo,setpriv,docker,xeyes,mousepad,chromium,setsid,dbus-run-session} /usr/sbin/{dockerd,ip,runuser} \
+for bin in /lib/systemd/systemd /usr/bin/{flatpak,bwrap,dbus-daemon,bash,sudo,setpriv,docker,xeyes,mousepad,chromium,setsid,dbus-run-session} /usr/sbin/{dockerd,ip,runuser} \
            /opt/electron/electron /usr/local/bin/uml-webgpu /usr/local/bin/uml-wayland /usr/local/bin/uml-docker-hello /usr/local/bin/mobile-terminal-docker /usr/local/bin/uml-desktop /umarm-init /usr/local/sbin/mobile-terminal-docker; do
     chroot "$guest" test -x "$bin" || { echo "Missing $bin"; exit 1; }
 done
@@ -123,6 +123,10 @@ if [[ -n ${WARP_UML_CHROMIUM_TAR:-} || -n ${WARP_UML_CHROMIUM_SHA256:-} ]]; then
     done
     chroot "$guest" /opt/chromium-uml/chrome --version
 fi
+# Generate a distinct machine ID and random seed on first boot of each copy.
+: >"$guest/etc/machine-id"
+rm -f "$guest/var/lib/dbus/machine-id" "$guest/var/lib/systemd/random-seed"
+ln -s /etc/machine-id "$guest/var/lib/dbus/machine-id"
 chroot "$guest" dpkg-query -W >"$out/installed-packages.txt"
 cp "$pkg/sources.list" "$guest/etc/apt/sources.list"
 cleanup

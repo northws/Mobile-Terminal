@@ -30,8 +30,7 @@ pub fn write(writer: &mut impl Write, kind: u8, body: &[u8]) -> io::Result<()> {
     }
     writer.write_all(&((body.len() + 1) as u32).to_be_bytes())?;
     writer.write_all(&[kind])?;
-    writer.write_all(body)?;
-    writer.flush()
+    writer.write_all(body)
 }
 
 pub fn event(writer: &mut impl Write, payload: Value) -> io::Result<()> {

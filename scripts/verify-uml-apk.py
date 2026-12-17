@@ -34,6 +34,10 @@ with ZipFile(apk) as package:
             raise SystemExit(f'Packaged program differs from the checked ELF: {path}')
     for name in ('tawcroot', 'umlvideo', 'compositor', 'xwayland', 'xcb', 'Xau'):
         package.getinfo(f'lib/arm64-v8a/lib{name}.so')
+    # Stale cross-build caches can include a working launcher without the
+    # Debian sudo path check. Fail before shipping an unbootable Bash backend.
+    if b'/usr/bin/sudo' not in package.read('lib/arm64-v8a/libtawcroot.so'):
+        raise SystemExit('Rebuild tawcroot with upstream/tawc-debian-sudo.patch')
     package.getinfo(assets + 'waypipe-COPYING')
     with package.open(assets + 'wayland-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size and item.mode & 0o111}

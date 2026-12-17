@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as out:
     child = '''import os, tty
 tty.setraw(0)
 os.write(1, b'ready')
-remaining = 32 * 8192
+remaining = 160 * 8192
 while remaining:
     buf = os.read(0, min(8192, remaining))
     assert buf and buf == b'x' * len(buf)
@@ -29,6 +29,20 @@ os.write(1, b'end')
         for byte in struct.pack('!IHH', 0, 121, 37):
             p.stdin.write(bytes([byte]))
             p.stdin.flush()
-        output, _ = p.communicate((struct.pack('!I', 8192) + b'x' * 8192) * 32, timeout=20)
-        assert p.returncode == 0 and output == b'x' * 262144 + b'end'
+        output, _ = p.communicate((struct.pack('!I', 8192) + b'x' * 8192) * 160, timeout=20)
+        assert p.returncode == 0 and output == b'x' * (160 * 8192) + b'end'
+    # A grandchild keeps both PTY descriptors open without producing data.
+    # Waiting for POLLHUP alone would strand the relay.
+    held = """import os, signal, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+if not os.fork():
+    time.sleep(4)
+    os._exit(0)
+os.write(1, b'last')
+os._exit(23)
+"""
+    with subprocess.Popen([binary, sys.executable, '-c', held], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+        assert p.wait(timeout=2) == 23
+        assert p.stdout.read() == b'last'
 print('UML console PTY input, resize, backpressure and final output passed')

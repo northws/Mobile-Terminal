@@ -499,6 +499,7 @@ private fun TerminalAppPanel(
         if (showToolbar) AppTabToolbar(title, view != null, keyboard = { view?.showKeyboard() }, close = {
             if (closesSession && tab.running && !tab.rawConsole) confirmClose = true else close()
         }, windowMenu = windowMenu, closeLabel = if (tab.rawConsole && !tab.exited) "隐藏控制台" else "关闭标签")
+        tab.inputWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (tab.rawConsole) tab.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         TerminalSurface(tab, Modifier.weight(1f)) { view = it }
     }
@@ -663,6 +664,7 @@ private fun SessionPanel(
         }
         if (tab.directoryFallback) Text("快捷方式的工作目录不可用，已打开 $DEBIAN_HOME。",
             Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+        tab.inputWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         tab.error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
         if (raw) {
             TerminalSurface(tab, Modifier.weight(1f))
@@ -778,7 +780,7 @@ private fun Shortcut(label: String, key: Int, tab: TerminalTab) {
 @Composable
 private fun BlockCard(block: CommandBlock) {
     val clipboard = LocalClipboardManager.current
-    val output = block.lines
+    val output = remember(block, block.outputRevision) { block.lines }
     Card(shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -792,14 +794,15 @@ private fun BlockCard(block: CommandBlock) {
             }
             if (output.isNotEmpty()) {
                 SelectionContainer(Modifier.padding(top = 8.dp)) {
-                    Text(buildAnnotatedString {
+                    val annotated = remember(output) { buildAnnotatedString {
                         output.forEach { line ->
                             val color = line.foreground?.let { Color(it or 0xff000000.toInt()) } ?: Color.Unspecified
                             withStyle(SpanStyle(color = color, fontWeight = if (line.bold) FontWeight.Bold else null)) {
                                 append(line.text)
                             }
                         }
-                    }, fontFamily = FontFamily.Monospace, fontSize = LocalTerminalSize.current.blockSp.sp, softWrap = true)
+                    } }
+                    Text(annotated, fontFamily = FontFamily.Monospace, fontSize = LocalTerminalSize.current.blockSp.sp, softWrap = true)
                 }
             }
             if (block.truncated) Text("命令块输出已截断。", color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -18,7 +18,7 @@ replacements = (
     ),
     (
         '    size_t chunk_limit = (size_t)MAX_FRAME - ETH_HLEN - IP_HLEN_MIN - TCP_HLEN_MIN;',
-        '    const bool bridge = c.h_ip == g_gw_ip && c.h_port >= 4050 && c.h_port <= 4052;\n'
+        '    const bool bridge = c.h_ip == g_gw_ip && c.h_port >= 4050 && c.h_port <= 4053;\n'
         '    size_t chunk_limit = (bridge ? BRIDGE_MTU : MTU) - IP_HLEN_MIN - TCP_HLEN_MIN;',
     ),
     (
@@ -37,7 +37,7 @@ replacements = (
         '    t[12] = (uint8_t)((header / 4) << 4);\n'
         '    if (flags & TCP_SYN) {\n'
         '        t[20] = 2; t[21] = 4;\n'
-        '        const bool bridge = src_ip == g_gw_ip && sport >= 4050 && sport <= 4052;\n'
+        '        const bool bridge = src_ip == g_gw_ip && sport >= 4050 && sport <= 4053;\n'
         '        wr16(t + 22, (bridge ? BRIDGE_MTU : MTU) - IP_HLEN_MIN - TCP_HLEN_MIN);\n'
         '    }',
     ),
@@ -68,10 +68,12 @@ replacements = (
         const bool virgl = dst_ip == g_gw_ip && dport == 4050;
         const bool wayland = dst_ip == g_gw_ip && dport == 4051;
         const bool media = dst_ip == g_gw_ip && dport == 4052;
-        const bool local = x11 || virgl || wayland || media;
+        const bool wake = dst_ip == g_gw_ip && dport == 4053;
+        const bool local = x11 || virgl || wayland || media || wake;
         struct sockaddr_un display = {};
         if (local) {
-            const char *path = getenv(media ? "UMNETX_MEDIA_PATH" :
+            const char *path = getenv(wake ? "UMNETX_WAKE_PATH" :
+                                      media ? "UMNETX_MEDIA_PATH" :
                                       wayland ? "UMNETX_WAYLAND_PATH" :
                                       virgl ? "UMNETX_VIRGL_PATH" : "UMNETX_X11_PATH");
             if (!path || !*path || strlen(path) >= sizeof(display.sun_path)) {

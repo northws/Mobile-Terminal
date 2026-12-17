@@ -5,7 +5,7 @@ mod terminal;
 use std::env;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -48,6 +48,7 @@ fn run() -> io::Result<()> {
     let mut input = pty::duplicate(libc::STDIN_FILENO)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
     protocol::hello(&mut output, requested.is_some() && directory.is_none())?;
+    output.flush()?;
     let mut pty = Pty::spawn(&home, directory.unwrap_or(&home), session, 80, INITIAL_ROWS)?;
     let status = relay(&mut input, &mut output, &mut pty, &mut parser, &mut terminal);
     if status.is_err() {
@@ -55,7 +56,25 @@ fn run() -> io::Result<()> {
         let _ = pty.child.kill();
         let _ = pty.child.wait();
     }
-    protocol::event(&mut output, json!({"type":"exit", "code":status?}))
+    protocol::event(&mut output, json!({"type":"exit", "code":status?}))?;
+    output.flush()
+}
+
+// Install only after spawn so Bash and its jobs inherit their normal mask.
+// try_wait before poll covers exits before the mask was installed.
+fn child_notifications() -> Option<File> {
+    unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGCHLD);
+        let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK);
+        if fd < 0 { return None; }
+        let file = File::from_raw_fd(fd);
+        if libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
+            return None;
+        }
+        Some(file)
+    }
 }
 
 fn relay(
@@ -65,19 +84,49 @@ fn relay(
     parser: &mut Processor,
     terminal: &mut Terminal,
 ) -> io::Result<i32> {
-    let mut deadline = None;
+    let mut deadline: Option<Instant> = None;
+    let mut notifications = child_notifications();
+    let mut pending = Vec::new();
+    let mut written = 0;
+    let master = pty.master.as_raw_fd();
+    unsafe {
+        let flags = libc::fcntl(master, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
     let mut bytes = [0; 8192];
     let mut fds = [
         libc::pollfd { fd: input.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         libc::pollfd { fd: pty.master.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: notifications.as_ref().map_or(-1, AsRawFd::as_raw_fd), events: libc::POLLIN, revents: 0 },
     ];
+    let mut exited = false;
     loop {
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, 45) } < 0 {
+        if !exited && pty.child.try_wait()?.is_some() {
+            exited = true;
+            // Drain queued output, but don't wait for descendants holding the slave.
+            deadline = Some(Instant::now() + Duration::from_millis(200));
+        }
+        let timeout = [
+            parser.sync_output_remaining_timeout(),
+            deadline.map(|end| end.saturating_duration_since(Instant::now())),
+            notifications.is_none().then_some(Duration::from_millis(250)),
+            exited.then_some(Duration::ZERO),
+        ].into_iter().flatten().min().map_or(-1, |d|
+            d.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32);
+        fds[0].fd = if deadline.is_none() && pending.is_empty() { input.as_raw_fd() } else { -1 };
+        fds[1].events = libc::POLLIN | if pending.is_empty() || exited { 0 } else { libc::POLLOUT };
+        if unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted { continue; }
             return Err(error);
         }
-        if fds[1].revents != 0 {
+        if fds[2].revents != 0 && let Some(source) = &mut notifications {
+            let _ = source.read(&mut [0; 128]);
+        }
+        if exited && fds[1].revents == 0 { break; }
+        if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             match pty.master.read(&mut bytes) {
                 Ok(0) => break,
                 Ok(length) => {
@@ -87,6 +136,7 @@ fn relay(
                     parser.parse_bytes(terminal, chunk, &mut io::sink());
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -94,10 +144,21 @@ fn relay(
             parser.finish_sync_output(terminal, &mut io::sink());
         }
         terminal.send_events(output)?;
+        output.flush()?;
+        if fds[1].revents & libc::POLLOUT != 0 && !pending.is_empty() {
+            match pty.master.write(&pending[written..]) {
+                Ok(n) => written += n,
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) => return Err(e),
+            }
+            if written == pending.len() { pending.clear(); }
+        }
         if fds[0].revents != 0 {
             let close = match protocol::read(input)? {
                 Some((protocol::TERMINAL, bytes)) => {
-                    pty.master.write_all(&bytes)?;
+                    pending = bytes;
+                    written = 0;
                     false
                 }
                 Some((protocol::JSON, bytes)) => match serde_json::from_slice(&bytes)? {
@@ -119,9 +180,6 @@ fn relay(
                 deadline = Some(Instant::now() + Duration::from_millis(800));
             }
         }
-        if fds[1].revents == 0 && let Some(status) = pty.child.try_wait()? {
-            return Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
-        }
         if deadline.is_some_and(|end| Instant::now() >= end) {
             let _ = pty.child.kill();
             break;
@@ -129,7 +187,8 @@ fn relay(
     }
     parser.finish_sync_output(terminal, &mut io::sink());
     terminal.send_events(output)?;
-    pty.hangup();
+    output.flush()?;
+    if !exited { pty.hangup(); }
     let status = pty.child.wait()?;
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }

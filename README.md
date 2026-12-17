@@ -25,6 +25,8 @@ Jetpack Compose Material 3 界面默认白底、天蓝色强调色。在手机�
 
 ### UML 与图形应用
 
+beta 新装的 UML Debian 默认使用 systemd，预装 Flatpak 和桌面门户。关机后可在「资源与磁盘」切换启动方式。已有虚拟盘保持原样，详见[启动方式和旧盘升级](docs/uml-runtime.md#systemd-与-flatpak)。
+
 新盘以 `desktop` 登录，可免密运行 `sudo` 并属于 `docker` 组，只运行可信应用。`~/Downloads` 对应 `/host/Downloads`。点程序坞的 Docker 启动服务后可执行 `docker run --rm hello-world`，首次拉取需要联网。关闭窗口后仍可回到客体。可从前台通知、设置或控制台 `exit` 正常关机。
 
 程序坞收录带可见 `.desktop` 入口的应用及图标。新盘默认使用原生 Wayland。「Chromium」启动 Debian 版，「Chromium GPU」优先使用重编的 ARM64 Chromium 156.0.8078.149 和 ANGLE GLES。正式包不自动打开示例窗口或测试网页。手动启动 GPU 应用时先点「VirGL 加速」，再执行相应命令。

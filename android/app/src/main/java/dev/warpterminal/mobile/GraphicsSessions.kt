@@ -135,6 +135,7 @@ internal class GraphicsSessions(
             directory(File(runtime, ".X11-unix"))
             Os.chmod(share.path, OsConstants.S_IRWXU)
             val environments = mapOf(
+                "UML_PRESENT_STATS" to if (BuildConfig.DEBUG) "1" else "0",
                 "TAWC_APP_DATA_DIR" to context.applicationInfo.dataDir,
                 "TAWC_APP_FILES_DIR" to context.filesDir.path,
                 "TAWC_APP_SHARE_DIR" to share.path,
@@ -444,6 +445,7 @@ internal class GraphicsSessions(
         primary > 165 && maxOf(second, third) * 5 < primary * 2
 
     fun firstFrame(id: String) {
+        if (BuildConfig.DEBUG) Log.d("UmlLaunch", "first-frame")
         probe?.takeIf { it.id == id }?.firstFrame = true
     }
 

@@ -6,7 +6,9 @@
 #include <endian.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <algorithm>
 #include <array>
+#include "base/time/time.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
@@ -45,6 +47,7 @@ class UmlVideoDecoder final : public VideoDecoder {
         std::fprintf(stderr, "UML-MediaCodec mode=%u frames=%u shared=%u pixel_bytes=%llu\n",
                      ahb_ ? 6u : 4u, outputs_, ahb_ ? outputs_ : 0u,
                      static_cast<unsigned long long>(pixel_bytes_));
+      ReportTimings();
       fd_.reset();
       outputs_ = 0;
       pixel_bytes_ = 0;
@@ -175,7 +178,27 @@ class UmlVideoDecoder final : public VideoDecoder {
       const char* value = std::getenv(key);
       return value && std::string_view(value) == "1";
     }
+    // Non-overlapping windows on the decoder sequence. Only successful
+    // ticket imports count, never capability probes or timed-out tasks.
+    struct Timings {
+      std::array<int64_t, 600> queue, shared, total;
+      size_t count = 0;
+    };
+    std::unique_ptr<Timings> timings_;
+    void ReportTimings() {
+      if (!timings_ || !timings_->count) return;
+      const size_t n = timings_->count;
+      auto p95 = [n](auto& values) {
+        auto pos = values.begin() + (95 * n - 1) / 100;
+        std::nth_element(values.begin(), pos, values.begin() + n);
+        return static_cast<long long>(*pos);
+      };
+      std::fprintf(stderr, "UML-Import p95_us n=%zu queue=%lld shared=%lld total=%lld\n",
+                   n, p95(timings_->queue), p95(timings_->shared), p95(timings_->total));
+      timings_->count = 0;
+    }
     struct ImportResult {
+      base::TimeTicks posted, started, imported;
       base::WaitableEvent ready;
       scoped_refptr<gpu::ClientSharedImage> image;
       bool ok = false;
@@ -186,18 +209,32 @@ class UmlVideoDecoder final : public VideoDecoder {
       if (!gpu_runner_ || !get_stub_ || gpu_runner_->BelongsToCurrentThread()) return false;
       using Pending = base::RefCountedData<ImportResult>;
       auto pending = base::MakeRefCounted<Pending>();
+      if (ticket && diagnostics_) pending->data.posted = base::TimeTicks::Now();
       if (!gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
               [](GetStub get_stub, gfx::Size size, std::optional<Ticket> key,
                  scoped_refptr<Pending> result) {
+                const bool measure = !result->data.posted.is_null();
+                if (measure) result->data.started = base::TimeTicks::Now();
                 auto* stub = get_stub.Run();
                 auto* shared = stub ? stub->channel()->shared_image_stub() : nullptr;
                 if (shared && shared->shared_image_interface()) {
                   result->data.ok = shared->shared_image_interface()->ImportUmlVideo(
                       size, key ? key->data() : nullptr, key ? &result->data.image : nullptr);
                 }
+                if (measure) result->data.imported = base::TimeTicks::Now();
                 result->data.ready.Signal();
               }, get_stub_, config_.visible_rect().size(), ticket, pending))) return false;
       if (!pending->data.ready.TimedWait(base::Seconds(4)) || !pending->data.ok) return false;
+      const auto& sample = pending->data;
+      if (!sample.posted.is_null() && sample.image) {
+        auto finished = base::TimeTicks::Now();
+        if (!timings_) timings_ = std::make_unique<Timings>();
+        size_t i = timings_->count++;
+        timings_->queue[i] = (sample.started - sample.posted).InMicroseconds();
+        timings_->shared[i] = (sample.imported - sample.started).InMicroseconds();
+        timings_->total[i] = (finished - sample.posted).InMicroseconds();
+        if (timings_->count == timings_->queue.size()) ReportTimings();
+      }
       if (out) *out = std::move(pending->data.image);
       return !out || !!*out;
     }

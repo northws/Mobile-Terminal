@@ -50,6 +50,9 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     private val waySocket = File(runtimeDir, "way.sock")
     private val wayMutex = Mutex()
     private var waypipe: Process? = null
+    private val wakeSocket = File(runtimeDir, "wake.sock")
+    private var wake: UmlWake? = null
+    private var requestObserver: android.os.FileObserver? = null
     private val mediaSocket = File(runtimeDir, "media.sock")
     internal val videoPlayer = UmlVideoPlayer()
     private var mediaBridge: UmlMediaBridge? = null
@@ -68,6 +71,15 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         if (running()) return
         nativeWayland = enabled
         preferences.edit().putBoolean("nativeWayland", enabled).apply()
+    }
+
+    var systemd by mutableStateOf(preferences.getBoolean("systemd", true))
+        private set
+
+    fun setSystemdWhileStopped(enabled: Boolean) {
+        if (running()) return
+        systemd = enabled
+        preferences.edit().putBoolean("systemd", enabled).apply()
     }
 
     var keepScreenOn by mutableStateOf(preferences.getBoolean("keepScreenOn", false))
@@ -205,6 +217,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             .redirectOutput(netLog)
             .apply {
                 environment()["UMNETX_LOG_PATH"] = netLog.path
+                environment()["UMNETX_WAKE_PATH"] = wakeSocket.path
                 environment()["UMNETX_MEDIA_PATH"] = mediaSocket.path
                 environment()["UMNETX_VIRGL_PATH"] = gpuSocket.path
                 if (nativeWayland) {
@@ -230,6 +243,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             "root=/dev/ubda",
             "rw",
             "init=/umarm-init",
+            if (systemd) "uml_init=systemd" else "uml_init=legacy",
             "hostfs=${shared.path}",
             "vec0:transport=bess,mtu=7600,src=${umlSocket.path},dst=${netSocket.path},mac=02:00:00:00:00:01",
             "panic=-1",
@@ -237,6 +251,14 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             "con0=fd:0,fd:1",
         )
         return try {
+            wake = runCatching { UmlWake(wakeSocket) }.getOrNull()
+            if (BuildConfig.DEBUG) {
+                requestObserver = object : android.os.FileObserver(control, android.os.FileObserver.DELETE) {
+                    override fun onEvent(event: Int, path: String?) {
+                        if (path?.startsWith("req-") == true) android.util.Log.d("UmlLaunch", "accepted")
+                    }
+                }.apply { startWatching() }
+            }
             ProcessBuilder(listOf(console.path) + kernelArguments)
                 .directory(base)
                 .apply {
@@ -266,7 +288,10 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             require(desktopKey != null && umlDesktopKey.matches(desktopKey))
             "req-app-$desktopKey"
         } else "req-${action.request}"
-        File(control, marker).createNewFile()
+        if (File(control, marker).createNewFile()) {
+            if (BuildConfig.DEBUG) android.util.Log.d("UmlLaunch", "requested")
+            wake?.signal()
+        }
     }
 
     // Only an explicit Wayland launch exposes the compositor to this guest.
@@ -348,6 +373,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         val process = ProcessBuilder(binary.path, "--use-egl-surfaceless", "--use-gles",
             "--socket-path", gpuSocket.path).directory(runtimeDir)
             .apply {
+                if (BuildConfig.DEBUG) environment()["UML_VIDEO_STATS"] = "1"
                 if (enableIcd) environment()["UML_ICD"] = "1"
                 if (directDisplay) environment()["UML_DISPLAY_SOCKET"] =
                     File(context.cacheDir, "uml-display.sock").path
@@ -367,7 +393,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                 process.errorStream.bufferedReader().useLines { lines ->
                     for (line in lines) if (line.startsWith("UML-DISPLAY ")) {
                         val status = line.removePrefix("UML-DISPLAY ").take(80)
-                        synchronized(this@UmlEnvironment) {
+                        if (!status.startsWith("p95_us")) synchronized(this@UmlEnvironment) {
                             if (renderer === process) presentation = status
                         }
                         if (BuildConfig.DEBUG) android.util.Log.i("UmlDisplay", status)
@@ -437,6 +463,11 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         ?: throw IOException("APK 缺少 UML 磁盘校验值")
 
     private fun cleanupSockets() {
+        requestObserver?.stopWatching()
+        requestObserver = null
+        wake?.close()
+        wake = null
+        wakeSocket.delete()
         mediaBridge?.close()
         mediaBridge = null
         mediaSocket.delete()

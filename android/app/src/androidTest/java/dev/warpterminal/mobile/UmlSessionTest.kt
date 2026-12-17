@@ -70,6 +70,9 @@ class UmlSessionTest {
             assertTrue(runtime.installed())
             val downloads = File(runtime.home, "Downloads").apply { mkdirs() }
             File(downloads, "host").writeText("exchange")
+            instrumentation.context.assets.open("flatpak-smoke.sh").use { input ->
+                File(downloads, "flatpak-smoke.sh").outputStream().use { input.copyTo(it) }
+            }
             // Force multiple 4 KiB host batches and multiple guest readdir calls.
             val entries = File(downloads, "entries").apply { mkdir() }
             repeat(512) { File(entries, "鏂囦欢 $it-" + "x".repeat(96)).createNewFile() }
@@ -96,7 +99,6 @@ class UmlSessionTest {
                     var turnipChecked = !turnip
                     var cpuChecked = false
                     var passed = false
-                    var remounted = false
                     process.inputStream.bufferedReader().useLines { lines ->
                         for (line in lines) {
                             if (!sent && line.contains("Mobile Terminal UML Debian.")) {
@@ -122,6 +124,8 @@ class UmlSessionTest {
                                     "assert all(\"Downloads\" in os.listdir(\"/host\") for _ in range(25000))'"
                                 val command = ("printf '\\nUML-RESOURCES %s %s\\n' \"\$(getconf _NPROCESSORS_ONLN)\" " +
                                     "\"\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)\"; " +
+                                    "test \$(cat /proc/1/comm) = systemd && systemctl is-active --quiet dbus && " +
+                                    "systemctl --user is-active --quiet dbus.socket && bash ~/Downloads/flatpak-smoke.sh && " +
                                     "test \$(id -u) = 1000 && test \$(sudo -n id -u) = 0 && " +
                                     "test ! -r /mnt/mobile-terminal-control && test \$HOME = /home/desktop && " +
                                     // Read the mounted ext4 superblock, not just the backing device size.
@@ -192,7 +196,6 @@ class UmlSessionTest {
                                 outputChecked = true
                                 record("container-output")
                             }
-                            if (passed && line.contains("Root remounted read-only.")) remounted = true
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
                                 passed = line == "UML-TEST-OK" && cpuChecked && outputChecked && computeChecked &&
                                     icdDevice && dispatchChecked && turnipChecked && mediaChecked &&
@@ -202,12 +205,22 @@ class UmlSessionTest {
                             }
                         }
                     }
-                    passed && remounted
+                    passed
                 }
                 val success = verified.get(20, TimeUnit.MINUTES)
                 assertTrue("UML verification failed during $stage", success)
                 assertTrue(process.waitFor(30, TimeUnit.SECONDS))
                 assertEquals(0, process.exitValue())
+                // systemd and standalone init have different shutdown logs.
+                // Read the ext4 valid-state and journal recovery flags after exit.
+                java.io.RandomAccessFile(File(temp, "uml/debian.ext4"), "r").use { disk ->
+                    disk.seek(1024L + 56)
+                    assertEquals(0x53, disk.readUnsignedByte())
+                    assertEquals(0xef, disk.readUnsignedByte())
+                    assertEquals(1, disk.readUnsignedByte() and 3)
+                    disk.seek(1024L + 96)
+                    assertEquals(0, disk.readUnsignedByte() and 4)
+                }
                 assertEquals("exchange", File(runtime.home, "guest").readText())
                 if (gpu) {
                     val driver = runtime.gpuDriver.orEmpty()

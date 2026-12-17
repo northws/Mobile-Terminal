@@ -1,27 +1,58 @@
 #!/bin/bash
-# PID 1 on the UML disk. Never interpret exchange files as commands.
+# UML boot shim and interactive console service. Never interpret exchange files as commands.
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root TERM=xterm-256color LANG=C.UTF-8 DISPLAY=10.0.2.2:0
 export GDK_BACKEND=x11 QT_X11_NO_MITSHM=1 LIBGL_ALWAYS_SOFTWARE=1
 exec </dev/console >/dev/console 2>&1
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
-# No udev in this image. Bash process substitution and tools such as tee
-# expect the usual descriptor aliases in the freshly mounted devtmpfs.
-ln -sfn /proc/self/fd /dev/fd
-ln -sfn /proc/self/fd/0 /dev/stdin
-ln -sfn /proc/self/fd/1 /dev/stdout
-ln -sfn /proc/self/fd/2 /dev/stderr
-mkdir -p /dev/pts /dev/shm /run /host /mnt/mobile-terminal-control
-mount -t devpts -o gid=5,mode=620 devpts /dev/pts
-mount -t tmpfs -o mode=1777 tmpfs /dev/shm
-mount -t tmpfs -o mode=1777 tmpfs /tmp
-mount -t tmpfs tmpfs /run
-mount -t cgroup2 cgroup2 /sys/fs/cgroup
-mount -o remount,rw /
+if [[ $$ == 1 ]]; then
+    mount -t proc proc /proc
+    mount -t sysfs sysfs /sys
+    mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+    # No udev in this image. Bash process substitution and tools such as tee
+    # expect the usual descriptor aliases in the freshly mounted devtmpfs.
+    ln -sfn /proc/self/fd /dev/fd
+    ln -sfn /proc/self/fd/0 /dev/stdin
+    ln -sfn /proc/self/fd/1 /dev/stdout
+    ln -sfn /proc/self/fd/2 /dev/stderr
+    mkdir -p /dev/pts /dev/shm /run /host /mnt/mobile-terminal-control
+    mount -t devpts -o gid=5,mode=620 devpts /dev/pts
+    mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+    mount -t tmpfs -o mode=1777 tmpfs /tmp
+    mount -t tmpfs tmpfs /run
+    mount -t cgroup2 cgroup2 /sys/fs/cgroup
+    mount -o remount,rw /
+    # Boot a dedicated unit so Docker remains on demand and no getty
+    # competes for con0. Keep standalone init for disks without both buses.
+    if [[ ${uml_init:-systemd} == systemd && -x /lib/systemd/systemd && -f /lib/systemd/system/dbus.service &&
+          -f /usr/lib/systemd/user/dbus.socket && ! -e /etc/mobile-terminal-legacy-init ]]; then
+        mkdir -p /run/systemd/system
+        cat >/run/systemd/system/mobile-terminal.service <<'UNIT'
+[Unit]
+Description=Mobile Terminal UML console
+Wants=dbus.service systemd-logind.service user@1000.service
+After=dbus.service systemd-logind.service user@1000.service
+[Service]
+ExecStart=/umarm-init console
+Restart=on-failure
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStopSec=70
+UNIT
+        exec /lib/systemd/systemd --system --unit=mobile-terminal.service --show-status=no
+    fi
+fi
+# systemd may have restored the template hostname before starting us.
 hostname mobile-terminal-uml
+# No udev rules run in the minimal guest. FUSE is required by the user portal.
+if [[ -c /dev/fuse ]]; then chmod 0666 /dev/fuse; fi
+runtime=/run/desktop
+session=(dbus-run-session --)
+if [[ $$ != 1 && -S /run/user/1000/bus ]]; then
+    runtime=/run/user/1000
+    session=(env DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus)
+fi
+desktop_dirs=/home/desktop/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share
 ip link set lo up
 if ip link show vec0 >/dev/null 2>&1; then
     ip link set vec0 up
@@ -56,6 +87,11 @@ shutdown_guest() {
             for _ in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
         fi
     done
+    if [[ $$ != 1 ]]; then
+        systemctl --no-block poweroff && exit 0
+        echo 'Poweroff request failed.' >&2
+        return 1
+    fi
     # PID 1 belongs to the guest. Give remaining guest sessions time to exit.
     if [[ $$ == 1 ]]; then
         kill -TERM -1 2>/dev/null || true
@@ -84,27 +120,32 @@ shutdown_guest() {
 
 desktop_app() {
     cd /home/desktop || return 1
-    runuser -u desktop -- env HOME=/home/desktop XDG_RUNTIME_DIR=/run/desktop \
-        dbus-run-session -- "$@" >/dev/null 2>&1 || echo "$1 exited with status $?. If no window opened, check the selected display mode."
+    runuser -u desktop -- env XDG_DATA_DIRS="$desktop_dirs" HOME=/home/desktop XDG_RUNTIME_DIR="$runtime" \
+        "${session[@]}" "$@" >/dev/null 2>&1 || echo "$1 exited with status $?. If no window opened, check the selected display mode."
 }
 
 publish_apps() {
     # Only the init process sees the control mount. Parse desktop files and
     # render icons without privileges, and publish only complete snapshots.
     cd /home/desktop || return 1
-    runuser -u desktop -- /usr/local/bin/uml-desktop watch | while read -r change; do
-        if timeout 45 runuser -u desktop -- /usr/local/bin/uml-desktop scan >"$control/apps.next"; then
+    runuser -u desktop -- env XDG_DATA_DIRS="$desktop_dirs" /usr/local/bin/uml-desktop watch | while read -r change; do
+        if timeout 45 runuser -u desktop -- env XDG_DATA_DIRS="$desktop_dirs" /usr/local/bin/uml-desktop scan >"$control/apps.next"; then
             mv -f "$control/apps.next" "$control/apps.json"
         fi
     done
 }
 
 watch_requests() {
+    local wake_fd="" status
     while :; do
+        if [[ -z $wake_fd ]]; then
+            # Connect off the marker scan path, even when vec0 is down.
+            exec {wake_fd}< <(socat -u TCP4:10.0.2.2:4053,connect-timeout=1 STDOUT 2>/dev/null)
+        fi
         for action in shutdown start-docker mousepad chromium chromium-gpu; do
             [[ -f $control/req-$action ]] && rm "$control/req-$action" || continue
             case "$action" in
-                shutdown) kill -USR1 1; return ;;
+                shutdown) kill -USR1 "$$"; return ;;
                 start-docker) mobile-terminal-docker & ;;
                 mousepad) desktop_app "${bridge[@]}" mousepad & ;;
                 chromium) desktop_app "${bridge[@]}" chromium "${flags[@]}" --no-first-run about:blank & ;;
@@ -121,7 +162,14 @@ watch_requests() {
             [[ $key =~ ^[0-9a-f]{64}$ && -f $marker ]] && rm "$marker" || continue
             desktop_app "${bridge[@]}" /usr/local/bin/uml-desktop launch "$key" &
         done
-        sleep 1
+        IFS= read -r -N1 -t 5 -u "$wake_fd" wake
+        status=$?
+        # Timeout (>128) rescans. EOF reconnects at the legacy interval.
+        if (( status > 0 && status <= 128 )); then
+            exec {wake_fd}<&-
+            wake_fd=""
+            sleep 1
+        fi
     done
 }
 cd /root || exit 1
@@ -166,11 +214,12 @@ if [[ $ozone == x11 ]]; then flags+=(--in-process-gpu); fi
 touch "$control/virgl-icd-v5" "$control/virgl-dock-v4" "$control/virgl-installed"
 # Older disks using just the Wayland tool update keep their original login.
 login=(/bin/bash --login -i)
+if [[ $runtime == /run/user/1000 ]]; then login=("${session[@]}" "${login[@]}"); fi
 login_home=/root
 if [[ -x /usr/bin/sudo && -f /etc/sudoers.d/mobile-terminal ]]; then
     login_home=/home/desktop
     login=(setpriv --reuid=desktop --regid=desktop --init-groups env HOME="$login_home"
-        USER=desktop LOGNAME=desktop XDG_RUNTIME_DIR=/run/desktop "${login[@]}")
+        USER=desktop LOGNAME=desktop XDG_DATA_DIRS="$desktop_dirs" XDG_RUNTIME_DIR="$runtime" "${login[@]}")
 fi
 if [[ -x /usr/local/bin/uml-desktop ]] && mountpoint -q "$control"; then
     publish_apps </dev/null &

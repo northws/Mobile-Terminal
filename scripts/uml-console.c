@@ -17,8 +17,18 @@
 static volatile sig_atomic_t child_pid;
 static volatile sig_atomic_t received_signal;
 
+static int wake_pipe[2] = {-1, -1};
+
+static void notify_poll(int signo) {
+    (void)signo;
+    int saved = errno;
+    if (wake_pipe[1] >= 0) (void)write(wake_pipe[1], "!", 1);
+    errno = saved;
+}
+
 static void forward_signal(int signal_number) {
     received_signal = signal_number;
+    notify_poll(signal_number);
     if (child_pid > 0) kill(-child_pid, signal_number);
 }
 
@@ -48,6 +58,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    int notified = pipe2(wake_pipe, O_NONBLOCK | O_CLOEXEC) == 0;
     struct sigaction action;
     memset(&action, 0, sizeof(action));
     action.sa_handler = forward_signal;
@@ -55,6 +66,9 @@ int main(int argc, char **argv) {
     sigaction(SIGHUP, &action, NULL);
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
+    action.sa_handler = notify_poll;
+    action.sa_flags = SA_NOCLDSTOP;
+    if (sigaction(SIGCHLD, &action, NULL) < 0) notified = 0;
 
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
@@ -134,11 +148,16 @@ int main(int argc, char **argv) {
         struct pollfd fds[] = {
             { .fd = master, .events = POLLIN | (pending ? POLLOUT : 0) },
             { .fd = (input_closed || pending) ? -1 : STDIN_FILENO, .events = POLLIN },
+            { .fd = wake_pipe[0], .events = POLLIN },
         };
-        if (poll(fds, 2, 100) < 0) {
+        int timeout = deadline ? (int)(deadline - now) : -1;
+        if (!notified && (timeout < 0 || timeout > 250)) timeout = 250;
+        if (poll(fds, 3, timeout) < 0) {
             if (errno != EINTR) forward_signal(SIGTERM);
             continue;
         }
+        if (fds[2].revents & POLLIN) (void)read(wake_pipe[0], buffer, sizeof(buffer));
+        now = monotonic_milliseconds();
         if (fds[0].revents & POLLIN) {
             ssize_t n = read(master, buffer, sizeof(buffer));
             if (n > 0 && !output_closed && write_fully(STDOUT_FILENO, buffer, (size_t)n) < 0) {

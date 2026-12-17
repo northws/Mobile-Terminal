@@ -36,7 +36,24 @@ extern "C" {
     fn ASurfaceTransaction_setBufferTransparency(tx: Ptr, layer: Ptr, mode: i8);
     fn ASurfaceTransaction_reparent(tx: Ptr, layer: Ptr, parent: Ptr);
     fn ASurfaceTransaction_apply(tx: Ptr);
+    fn ASurfaceTransaction_setOnComplete(tx: Ptr, context: Ptr, callback: unsafe extern "C" fn(Ptr, Ptr));
 }
+// Completion latency includes callback dispatch. Never use the timing
+// callback for buffer retirement, which remains release-fence driven.
+unsafe extern "C" fn on_present(context: Ptr, _stats: Ptr) {
+    let start = Box::from_raw(context.cast::<Instant>());
+    let us = start.elapsed().as_micros();
+    static WINDOW: std::sync::Mutex<Vec<u128>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut samples) = WINDOW.lock() {
+        samples.push(us);
+        if samples.len() == 120 {
+            samples.sort_unstable();
+            log::info!("UML-WL p95_us n=120 complete={}", samples[113]);
+            samples.clear();
+        }
+    }
+}
+
 unsafe extern "C" fn on_release(context: Ptr, fd: i32) {
     let lease = Arc::from_raw(context.cast::<Retirement>());
     if fd >= 0 {
@@ -141,6 +158,10 @@ impl Layer {
                 Arc::into_raw(lease.clone()).cast_mut().cast(),
                 on_release,
             );
+            static MEASURE: OnceLock<bool> = OnceLock::new();
+            if *MEASURE.get_or_init(|| std::env::var("UML_PRESENT_STATS").as_deref() == Ok("1")) {
+                ASurfaceTransaction_setOnComplete(tx, Box::into_raw(Box::new(Instant::now())).cast(), on_present);
+            }
             ASurfaceTransaction_apply(tx);
             ASurfaceTransaction_delete(tx);
         }

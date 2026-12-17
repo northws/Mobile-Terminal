@@ -30,7 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -303,7 +303,8 @@ class TerminalService : Service() {
                 if (tabs.none { it.id == id && !it.exited }) return@launch
                 val gpuBrowser = action == UmlAction.CHROMIUMGPU
                 if (native || action == UmlAction.VIRGL || gpuBrowser) {
-                    for (attempt in 1..200) {
+                    // A cold systemd boot also brings up the desktop user manager.
+                    for (attempt in 1..900) {
                         if (uml.booted()) break
                         if (!uml.running()) return@launch
                         delay(50)
@@ -649,7 +650,10 @@ internal class TerminalTab(
     val title = if (rawConsole) "UML Debian" else "${app?.name ?: "Bash"} $id"
     var showingStartupApp by mutableStateOf(app != null)
         private set
-    private val requests = Channel<Frame>(128)
+    private val requests = TerminalWriter()
+    private var pasteBuffer: ByteArrayOutputStream? = null
+    var inputWarning by mutableStateOf<String?>(null)
+        private set
     @Volatile private var process: Process? = null
     private var handshake = false
     private var nextBlock = 1
@@ -683,7 +687,9 @@ internal class TerminalTab(
     var revision by mutableIntStateOf(0)
         private set
     private val output = object : TerminalOutput() {
-        override fun write(data: ByteArray, offset: Int, count: Int) = input(data.copyOfRange(offset, offset + count))
+        override fun write(data: ByteArray, offset: Int, count: Int) {
+            pasteBuffer?.write(data, offset, count) ?: input(data.copyOfRange(offset, offset + count))
+        }
         override fun titleChanged(oldTitle: String?, newTitle: String?) = Unit
         override fun onCopyTextToClipboard(text: String?) = Unit
         override fun onPasteTextFromClipboard() = Unit
@@ -722,26 +728,8 @@ internal class TerminalTab(
                 }
                 writer = launch(Dispatchers.IO) {
                     try {
-                        if (rawConsole) {
-                            DataOutputStream(running.outputStream.buffered()).use { sink ->
-                                for (frame in requests) {
-                                    if (frame.kind == TERMINAL_FRAME) {
-                                        sink.writeInt(frame.data.size)
-                                        sink.write(frame.data)
-                                    } else {
-                                        val resize = frame.json()
-                                        if (resize.optString("type") != "resize") continue
-                                        sink.writeInt(0)
-                                        sink.writeShort(resize.getInt("columns"))
-                                        sink.writeShort(resize.getInt("rows"))
-                                    }
-                                    sink.flush()
-                                }
-                            }
-                        } else {
-                            DataOutputStream(running.outputStream.buffered()).use { sink ->
-                                for (frame in requests) sink.writeFrame(frame.kind, frame.data)
-                            }
+                        DataOutputStream(running.outputStream.buffered()).use { sink ->
+                            requests.writeTo(sink, rawConsole)
                         }
                     } catch (_: IOException) {
                         running.destroy()
@@ -763,7 +751,7 @@ internal class TerminalTab(
                             }
                         }
                     } else {
-                        DataInputStream(running.inputStream.buffered()).use { source ->
+                        DataInputStream(running.inputStream.buffered(32768)).use { source ->
                             val hello = source.readFrame()
                             if (hello?.kind != JSON_FRAME || hello.json().optString("type") != "hello" ||
                                 hello.json().optInt("version") != PROTOCOL_VERSION
@@ -771,9 +759,8 @@ internal class TerminalTab(
                             withContext(Dispatchers.Main.immediate) {
                                 directoryFallback = hello.json().optBoolean("directory_fallback")
                             }
-                            while (true) {
-                                val frame = source.readFrame() ?: break
-                                withContext(Dispatchers.Main.immediate) { receive(frame) }
+                            source.readBatches { frames ->
+                                withContext(Dispatchers.Main.immediate) { frames.forEach(::receive) }
                             }
                         }
                     }
@@ -785,6 +772,7 @@ internal class TerminalTab(
             } catch (failure: Exception) {
                 if (!closing && error == null) error = failure.localizedMessage ?: "会话已结束"
             } finally {
+                blocks.lastOrNull()?.takeIf { it.code == null }?.seal()
                 writer?.cancel()
                 timeout?.cancel()
                 terminate()
@@ -858,9 +846,8 @@ internal class TerminalTab(
 
     private fun submit(label: String) {
         if (!ready || draft.isBlank() || pendingCommand != null) return
+        if (!enqueuePaste(draft, submit = true)) return
         pendingCommand = label
-        emulator.paste(draft)
-        input(byteArrayOf(13))
         draft = ""
         ready = false
     }
@@ -868,18 +855,28 @@ internal class TerminalTab(
     fun sendReply() {
         if (!running) return
         val line = replyDraft.replace('\r', ' ').replace('\n', ' ')
-        input((line + '\r').toByteArray())
-        replyDraft = ""
+        if (send(Frame(TERMINAL_FRAME, (line + '\r').toByteArray()))) replyDraft = ""
     }
 
     fun input(bytes: ByteArray) {
-        if (closing || exited || bytes.isEmpty()) return
-        var start = 0
-        while (start < bytes.size) {
-            val end = minOf(start + 8192, bytes.size)
-            send(Frame(TERMINAL_FRAME, bytes.copyOfRange(start, end)))
-            start = end
+        if (!closing && !exited && bytes.isNotEmpty()) send(Frame(TERMINAL_FRAME, bytes))
+    }
+
+    private fun enqueuePaste(text: String, submit: Boolean): Boolean {
+        if (closing || exited) return false
+        if (text.length > TerminalWriter.MAX_INPUT) {
+            inputWarning = "粘贴内容超过 4 MiB，请分段发送"
+            return false
         }
+        val buffer = ByteArrayOutputStream(text.length)
+        pasteBuffer = buffer
+        try {
+            emulator.paste(text)
+        } finally {
+            pasteBuffer = null
+        }
+        if (submit) buffer.write(13)
+        return send(Frame(TERMINAL_FRAME, buffer.toByteArray()))
     }
 
     fun text(value: String) {
@@ -889,7 +886,7 @@ internal class TerminalTab(
         control = false
     }
 
-    fun paste(text: String) = emulator.paste(text)
+    fun paste(text: String) { enqueuePaste(text, submit = false) }
 
     fun control() { control = !control }
 
@@ -922,15 +919,20 @@ internal class TerminalTab(
     }
 
     fun terminate() {
-        requests.close()
+        requests.cancel()
         process?.destroy()
     }
 
-    private fun send(frame: Frame) {
-        if (requests.trySend(frame).isFailure && !closing && !exited) {
-            error = "终端输入队列已满"
-            if (!rawConsole) terminate()
+    private fun send(frame: Frame): Boolean {
+        val accepted = requests.offer(frame)
+        if (frame.kind == TERMINAL_FRAME && !closing && !exited) {
+            inputWarning = when {
+                accepted -> null
+                frame.data.size > TerminalWriter.MAX_INPUT -> "输入超过 4 MiB，请分段发送"
+                else -> "输入队列已满，本次输入未发送，请稍后重试"
+            }
         }
+        return accepted
     }
 
     private fun json(type: String, contents: JSONObject.() -> Unit = {}) =

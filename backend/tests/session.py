@@ -83,6 +83,7 @@ def main(executable):
                 assert terminal.until("prompt")[-1]["directory"] == directory
             assert second.command("printf '%s\\n' \"$HOME\"; cd ~; pwd").splitlines() == [home, home]
             assert first.command("printf '你好\\n' | cat") == "你好\n"
+            assert first.command("seq 1 10000") == "".join(f"{i}\n" for i in range(1, 10001))
             first.command("false", 1)
             first.command("mkdir -p nested && cd nested && export WARP_TEST=one")
             assert first.command("printf '%s' \"$WARP_TEST\"") == "one"
@@ -141,6 +142,17 @@ def main(executable):
             first.close()
             second.close()
             missing.close()
+        # A detached descendant can keep the slave open after Bash has exited.
+        held = Terminal(executable, home)
+        try:
+            held.until("prompt")
+            held.send(b"trap '' HUP; sleep 5 & disown; printf LAST; exit 23\r")
+            assert held.process.wait(timeout=2) == 0
+            events = held.until("exit")
+            assert events[-1]["code"] == 23
+            assert "LAST" in "".join(e["text"] for e in events if e["type"] == "output")
+        finally:
+            held.close()
     print("Bash PTY, exit codes, Ctrl+C, resize, progress, OpenCode startup probes and independent tabs passed.")
 
 

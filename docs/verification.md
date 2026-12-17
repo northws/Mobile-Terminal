@@ -1,5 +1,59 @@
 # Mobile Terminal 验证记录
 
+## beta · 终端性能、UML systemd 和视频分段计时，2026-12-18
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，API 37，Adreno 840，4 KiB 页）安装独立预览包 `dev.warpterminal.mobile.beta.preview`。测试使用独立的 Debian 目录、UML 磁盘和配置。正式应用与其正在运行的客体保持原样。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `app-debug.apk`，1,385,176,452 字节 | `17d79b61ea6394fe30223fde947b3fddea40d9d49749e407240bc492218d5fe7` |
+| `debian-docker.imgz` | `4bd23a478bec6523ce362ae29637d6afbb1a5ef66c4d03de503e79cab2f19ba2` |
+
+本次在构建模板副本上离线增量安装依赖和驱动，增量重编 Chromium ARM64，编译了 4 KiB 和 16 KiB 两套内核。APK 验签、9 个 UML 可执行文件及镜像校验通过。首轮预览发现打包缓存里的 tawcroot 缺少 Debian sudo 支持，已重编并增加打包检查。尚未从空缓存重建全部组件，16 KiB 设备未实测。
+
+### 终端与启动请求
+
+Linux 主机运行 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`。2 项 Rust、31 项 JVM 测试以及真实 Bash、PTY、UML 控制台、umnetx、Wayland、Vulkan 和 AHB 回归通过。主机驱动缺少二进制信号量和栅栏的 SYNC_FD、OPAQUE_FD，跳过这四项。Chromium 计数和 Electron 退出脚本在 Windows Node.js 上通过。
+
+桌面 JVM 对比 `3fabcfa` 与本轮命令块。在相同进程内对每种分片预热 7 次，记录 9 次中位数。只计追加 65,536 个 ASCII 字符的耗时，排除协议、排版和绘制。保留堆使用请求 GC 前后读数差估算，不能换算成整机内存降幅。
+
+| 样本 | `3fabcfa` | 本轮 |
+| --- | ---: | ---: |
+| 每次追加 64 字符 | 120.79 ms | 0.249 ms |
+| 每次追加 1,024 字符 | 7.85 ms | 0.025 ms |
+| 每次追加 8,192 字符 | 1.24 ms | 0.082 ms |
+| JVM 保留 100 个已结束的长行，无换行 | 183.66 MiB | 6.73 MiB |
+| JVM 保留 100 个已结束的长行，写满后再发换行 | 33.44 MiB | 6.89 MiB |
+| 真机 ART 保留 24 个已结束的长行，无换行 | 37.63 MiB | 1.64、1.60 MiB |
+
+- `seq 1 10000` 的 CRLF 输出按 64、512、4,096、8,192 字节分片，均保留 10,000 行、48,894 字符、48 段。真机 Bash 逐字核对相同输出。测试覆盖回车、退格、ANSI 清行、中文、emoji、样式上限和写满后换行再清行。
+- 真机 10 项常规设备测试通过。Bash 暂停读取 400 ms 后，1,440,001 字节粘贴通过 SHA-256 校验，含中文、emoji 和末尾回车。超过 4 MiB 的输入保留草稿，原会话可继续执行。临时测量程序通过协议执行 `printf ok` 到下一提示符，预热 5 次后测 20 次，P50 为 22.73 ms，P95 为 47.22 ms，不含输入法或显示延迟。
+- 主机 `backend/tests/idle.py` 分别采样 1、4、8 个 Bash 后端及 UML 控制台，每组 3 秒，CPU 计时与自愿上下文切换增量均为 0。采样对象仅为转发进程，未测整机唤醒或耗电。
+- 真机首轮 Docker 与 Chromium 启动标记从创建到客体删除均约 15 ms。Chromium 冷启动到第一条 `UML-WL direct` 共 11.054 s。标记消费仅代表请求已接收。
+
+### systemd 与 Flatpak
+
+在 4 核、2,048 MiB、16 GiB 独立稀疏盘验证 PID 1、系统和用户总线、UID 1000、免密 sudo、目录读写及磁盘容量。Flatpak 1.14.10 从本地仓库安装生成的 ARM64 运行时与应用，沙箱内检查 `/.flatpak-info` 后卸载。按需 Docker 拉取并运行 `hello-world`，输出 `Hello from Docker!`。首轮 Docker Hub 直连超时，测试允许通过 DaoCloud 回退并校验固定摘要。关机后 ext4 有效标记为 1，日志恢复标志为 0。
+
+另在保留的预览盘更新启动脚本，在设置中关闭再开启 systemd。两次分别得到 `umarm-init` 和 `systemd`，文件保留。恢复后 `systemctl is-system-running` 返回 `running`，失败单元为 0，`systemctl --user is-active dbus.socket` 返回 `active`。没有测试 Flathub 大型图形应用、全套桌面门户或自定义旧盘升级。
+
+### Chromium 视频与原生 Wayland
+
+Android 窗口预先最大化，软键盘关闭，使用 2 GiB 客体、相同的离线 720p30 H.264 视频和无控件页面。每轮重新启动 Chromium，网页通过 `getVideoPlaybackQuality()` 读取结束时的累计丢帧，时长从首次 `playing` 到 `ended`。四轮都通过 WebGL 1、2 双帧像素校验，ANGLE 报告 VirGL 和 Adreno 840。
+
+| 客体配置与轮次 | 累计丢帧 | 时长 | Chromium GPU 任务排队 P95 | SharedImage 导入 P95 | 任务往返 P95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 单核 1 | 266 / 600 | 29.939 s | 未记录 | 未记录 | 未记录 |
+| 单核 2 | 229 / 600 | 23.893 s | 29.570 ms | 19.009 ms | 48.343 ms |
+| 四核 1 | 20 / 600 | 20.194 s | 12.727 ms | 5.768 ms | 17.642 ms |
+| 四核 2 | 8 / 600 | 20.086 s | 13.381 ms | 4.966 ms | 17.758 ms |
+
+单核使用首轮预览，四核使用最终预览，两组沿用同一测试盘和浏览器。更换了宿主 APK，未控制温度和并行负载，不能将差异全部归因于核心数。两轮四核均为模式 6，600 次 SharedImage 导入，发布和回收各 600，失败和过期均为 0，解码桥像素回传 0 B。零回传只描述解码桥。
+
+设置 `UML_MEDIACODEC_STATS=1` 后，浏览器每 600 个成功任务输出一组统计。宿主每 120 次采样独立计算 P95。四核第二轮采集到的窗口中，Vulkan 等待槽位 0.141–0.170 ms、导入 AHB 0.244–0.291 ms、录制 0.142–0.174 ms、提交 0.087–0.096 ms、GPU 转色 0.252–0.438 ms，SurfaceControl 完成回调 19.391–20.545 ms。回调时间不等于面板扫描时间，各阶段的 P95 也不能相加。当前优先排查 Chromium 任务调度和合成节奏，暂未新增跨帧 Vulkan 图像缓存。仍有视频丢帧。
+
+本机未配置 Android 模拟器。尚未完整回归上滑回看、恢复跟随、跨段触摸选择、中文输入法、备用屏切换和 Activity 重建。
+
 ## v0.3.0 正式版 · Material 3 与 UML 磁盘扩容，2026-12-17
 
 | 产物 | SHA-256 |

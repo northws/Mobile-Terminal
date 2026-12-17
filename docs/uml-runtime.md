@@ -2,11 +2,26 @@
 
 > v0.3.0 正式包保留图形驱动、浏览器和 Electron 运行时，Chromium 默认打开空白页。「VirGL 加速」只启动渲染服务。下文的 beta 示例窗口、测试页、探针及 `mobile-terminal-verify`、`uml-docker-hello`、`uml-webgpu` 等验收工具仅适用于相应调试镜像。正式版启动方法见 [README](../README.md)。
 
+## systemd 与 Flatpak
+
+beta 的新镜像由 `/umarm-init` 准备基础挂载，在 `/run/systemd/system` 写入临时的 `mobile-terminal.service`，再由 systemd 接管 PID 1。该服务启动系统 D-Bus、logind 和 UID 1000 的用户管理器。控制台仍以 desktop 登录，使用 `/run/user/1000/bus`。Docker 保持按需启动。输入 `exit` 或点「正常关闭 UML」会先停止 Docker，随后由 systemd 处理关机。
+
+在「资源与磁盘」关闭 systemd 后，下次启动使用原有精简模式。旧磁盘缺少总线组件时也会回退。更新 APK 不会覆盖已有磁盘。升级前请备份，先按[旧盘启用原生 Wayland](#旧盘启用原生-wayland)更新启动脚本，并在 Debian 12 的客体中安装以下依赖。已自行配置启动流程的磁盘应先核对本地改动。
+
+```sh
+sudo apt-get update
+sudo apt-get install --no-install-recommends systemd systemd-sysv dbus-user-session libpam-systemd flatpak fuse3 xdg-desktop-portal-gtk
+```
+
+正常关机再启动，检查 `cat /proc/1/comm`、`systemctl --failed`、`systemctl --user is-active dbus.socket` 和 `flatpak --version`。镜像未预设公共 Flatpak 远程仓库。应用目录包含用户和系统级 Flatpak 的导出路径。每个 Wayland 应用使用独立显示套接字，依赖特定桌面门户的应用仍需分别验证。
+
+Android 继续以固定名称的空文件合并重复请求。umnetx 将客体网关的 TCP 4053 映射到应用私有的 `wake.sock`。仅同 UID 的连接能接收唤醒字节。客体只扫描原有白名单标记，每 5 秒补扫一次，连接失败时恢复 1 秒间隔。旧磁盘仍可独立读标记。调试包的 `UmlLaunch` 记录创建和删除事件，按时间关联首帧时应单独启动一个窗口，避免混淆并行请求。
+
 ## 虚拟磁盘扩容
 
 在首次安装或正常关机后的「设置 → 资源与磁盘」填写整数 GiB，范围为已有容量至 256 GiB。初始模板为 16 GiB。稀疏文件随实际写入分配空间，不能代替设备上的可用空间。扩容前请备份，不能缩小。
 
-启动前 Android 校验文件长度和 ext4 超级块，在文件末尾写入一个字节并同步。若文件系统仍小于磁盘，Android 会写入 `grow-root` 请求。PID 1 在根分区读写挂载后执行 `resize2fs /dev/ubda`。失败时保留请求并记录 `grow-failed`，下次启动重新核对块数。可用 `df -h /` 核实容量，文件系统元数据会占用部分空间。旧盘缺少支持标记时先[更新启动脚本](#旧盘启用原生-wayland)，启动一次再关机。
+启动前 Android 校验文件长度和 ext4 超级块，在文件末尾写入一个字节并同步。若文件系统仍小于磁盘，Android 会写入 `grow-root` 请求。启动脚本在根分区读写挂载后执行 `resize2fs /dev/ubda`。失败时保留请求并记录 `grow-failed`，下次启动重新核对块数。可用 `df -h /` 核实容量，文件系统元数据会占用部分空间。旧盘缺少支持标记时先[更新启动脚本](#旧盘启用原生-wayland)，启动一次再关机。
 
 ## 内核如何运行
 
@@ -14,7 +29,7 @@
 
 Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16k].so`、`libstub[16k].so`、`libumnetx.so`、`libumlconsole.so`、`libwaypipe.so` 和 `libvirgl.so`，安装时由系统解压到 `nativeLibraryDir`。这些文件均为独立可执行程序。内核、stub、umnetx 和控制台静态链接，Waypipe 和 VirGL 程序使用 Android 系统动态链接器。内核启动时接收 `stub_exe=` 的绝对路径。`Os.sysconf(_SC_PAGESIZE)` 决定使用 4 KiB 或 16 KiB 内核及对应 stub。两者均启用 SMP，并从启动参数读取 CPU 数量。r29 的 Bionic `statx` 声明要求 API 30，Android 10 仍可选 tawcroot。
 
-`ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 运行本项目的 Bash PID 1，挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，启动独立会话的交互式 Bash。镜像不运行 udev，PID 1 在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。从 beta14 起，PID 1 保留客体 root 权限，用 `setpriv` 和 `--init-groups` 以 `desktop`（UID/GID 1000）启动控制台。主目录为 `/home/desktop`，运行目录为 `/run/desktop`。离线镜像预装 `sudo`，授予 `desktop` 免密管理权限和 `docker` 组成员资格。同一账号下的进程也能获得客体 root 权限，请只安装可信软件。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
+`ubd0=` 指向应用私有 `files/uml/debian.ext4`。UBD 驱动将其映射成 `/dev/ubda`。`init=/umarm-init` 先挂载 proc、sysfs、devpts、tmpfs 和 cgroup v2，随后按设置执行 systemd 或保留 Bash 作为 PID 1。启动脚本在挂载 devtmpfs 后创建 `/dev/fd`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 到 `/proc/self/fd` 对应位置的链接，使 Bash 进程替换可用。控制台服务保留客体 root 权限，用 `setpriv` 和 `--init-groups` 以 `desktop`（UID/GID 1000）启动控制台。主目录为 `/home/desktop`，运行目录在 systemd 模式下为 `/run/user/1000`，精简启动时为 `/run/desktop`。离线镜像预装 `sudo`，授予 `desktop` 免密管理权限和 `docker` 组成员资格。同一账号下的进程也能获得客体 root 权限，请只安装可信软件。客体和 Android 共享应用的资源限额，UML 和 hostfs 不应视为运行不可信工作负载的安全边界。
 
 ## 多核和客体内存
 
@@ -42,7 +57,7 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 - APK 含 Debian 12 ARM64、Docker、containerd、Chromium、Mousepad、中文字体和 Electron 运行时。安装器边读 gzip 边验 SHA-256，跳过全零块，确认解压长度为 16 GiB 后同步并原子重命名。被取消、校验失败和重试只处理 `.next`。已有正常磁盘优先使用，长度异常时拒绝覆盖。新 APK 内的软件模板只影响新安装，现有磁盘由用户在 Debian 内升级。
 - 一块可写磁盘对应一个 UML 进程和一个可重连的原始控制台。`con0=fd:0,fd:1` 连接宿主 PTY。控制台输入由 Kotlin 和 `uml-console.c` 使用 4 字节大端长度封包，1 到 8192 表示原始字节，0 后接两个 16 位大端整数表示列数和行数。输出直达 Termux VT。tawcroot 继续独占每标签的 Bash、PTY 和 Warp 命令块协议。
 - `hostfs=` 指向 `files/uml/shared`。`exchange` 只挂载到 `/host`，新盘的 `~/Downloads` 链接到 `/host/Downloads`，不会覆盖已有目录。内核只将 `exchange` 挂载的属主映射到客体 UID/GID 1000，保留 Android 私有目录权限和 `control` 原有属主。Android 使用系统选择器和既有的目录描述符校验。客体根磁盘、运行缓存和 tawcroot 主目录都不在这个挂载目录中。
-- `control` 单独挂载到 `/mnt/mobile-terminal-control`。Android 创建固定名称的空请求文件，PID 1 的后台循环按白名单启动服务或应用。主目录和交换目录的文件不会被当成指令，同名重复请求可合并。没有开放控制端口。关机请求先向 dockerd、containerd 和剩余客体进程发送 TERM，再执行 `sync`。根盘只读重挂载成功才会关机。若仍有文件被占用，客体每秒重试一次，最多重试 30 次，然后恢复控制台和控制目录。释放占用后可再次请求关机。关闭控制台仅隐藏，服务持续显示前台通知，Android 13 以上需允许通知。
+- `control` 单独挂载到 `/mnt/mobile-terminal-control`。Android 创建固定名称的空请求文件，控制台服务按白名单启动服务或应用。主目录和交换目录的文件不会被当成指令，同名重复请求可合并。umnetx 的内部网关 `10.0.2.2:4053` 仅传递唤醒字节，客体随后扫描请求文件。连接有效时每 5 秒补扫，断线后每秒重试。关机会先停止 dockerd 和 containerd，再交给 systemd 处理。精简模式会向剩余客体进程发送 TERM，再执行 `sync`。根盘只读重挂载成功才会关机。若仍有文件被占用，客体每秒重试一次，最多重试 30 次，然后恢复控制台和控制目录。释放占用后可再次请求关机。关闭控制台仅隐藏，服务持续显示前台通知，Android 13 以上需允许通知。
 - 选择其他环境时，先保存并关闭图形窗口、结束活动终端程序。确认后应用关闭空闲的 tawcroot 会话或请求 UML 关机，等原环境退出后才写入新默认值。切换时两份 Debian 和主目录均保留。
 
 已有盘升级时请先正常关机并备份。APK 更新会更新宿主的 umnetx，客体内的 `/umarm-init` 和 `mobile-terminal-verify` 随初始磁盘安装。不要在客体运行中直接替换 PID 1 正在读取的脚本。旧 inode 可能会保持打开，导致 ext4 无法只读重挂载。
@@ -118,7 +133,7 @@ Beta10 在客体提供 `uml-docker-hello`，按需启动 Docker 并直接从 Doc
 
 从 Beta6 起新装磁盘默认使用此模式。已有磁盘保留原选择，未声明支持 Wayland 的旧盘默认使用 X11。正常关机后在「设置 → 图形与显示」切换，重新启动 UML 后生效。TAWC 的 Smithay 合成器运行在 Android 进程内，负责输入、应用标签、窗口关闭和 Android Surface 绑定。原生模式下，应用关闭 TAWC 的 X11 激活监听及 Xwayland，umnetx 不接收 X11 路径。单独启动控制台或 Docker 不会启动 Waypipe。
 
-1. Android 在开机前清理过期标志并按显示设置创建 `native-wayland`。客体 PID 1 检查两个可执行文件，发布 `wayland-v6`，清除 `DISPLAY`。点击 Mousepad、Chromium 或 Electron 后，Android 检查能力标志，启动 `libwaypipe.so client`。它在私有目录监听 `cache/um/way.sock`，连接 `share/wayland-0`。Waypipe 是协议代理，实际窗口由 TAWC 合成。
+1. Android 在开机前清理过期标志并按显示设置创建 `native-wayland`。客体启动脚本检查两个可执行文件，发布 `wayland-v6`，清除 `DISPLAY`。点击 Mousepad、Chromium 或 Electron 后，Android 检查能力标志，启动 `libwaypipe.so client`。它在私有目录监听 `cache/um/way.sock`，连接 `share/wayland-0`。Waypipe 是协议代理，实际窗口由 TAWC 合成。
 2. UML 以 `desktop` 用户启动独立的 D-Bus 会话和 `uml-wayland`。每次启动通过 `socat` 在 `/run/desktop` 下建立私有套接字，经客体 `10.0.2.2:4051` 转发到宿主。Android 不对外监听 TCP 4051。Waypipe server 为该应用分配 `WAYLAND_DISPLAY`，每个应用可建立多个连接。GTK 使用 `GDK_BACKEND=wayland`，普通 Chromium 与 Electron 入口使用 `--ozone-platform=wayland --disable-gpu`，保留沙箱。这些普通入口采用独立 GPU 进程，避免 Chromium 与 Electron 并用时 Electron 遇到的关闭卡顿。
 3. 两个内核不能互传 Unix 文件描述符。Waypipe 在接收端重建独立文件，传递本地 `SCM_RIGHTS`，同步 `wl_shm` 的修改区域，转发释放、输入与窗口协议事件。Waypipe 关闭跨内核 DMA-BUF、视频和压缩。普通软件窗口及 Vulkan SHM 回退仍需传输像素。VirGL 完整帧和 Vulkan RGBA8 交换链可通过下述 `uml_scanout_v1` 协议单独呈现。
 4. 每次开机先从程序坞打开一个原生图形程序，然后可在控制台执行 `uml-wayland mousepad` 等命令。它会切到 `desktop` 用户，程序须支持 Wayland。关闭窗口后对应中继退出，当前 UML 会话保留 Waypipe 监听器，正常关机后 Android 清理进程与套接字。代理与合成器处理客体传入的协议和数据，请只运行可信程序。
@@ -409,7 +424,7 @@ uml-gpu --check
 
 ### 如何判定加速生效
 
-`bash scripts/test-device --uml --gpu` 在独立临时盘运行离屏 EGL 检测。需要宿主报告 Qualcomm Adreno、客体报告 `virgl` 和 Adreno、两帧着色器实际绘制的三角形从红色变为绿色且背景保持蓝色。三个条件同时满足，并且文件回读、只读重挂载和正常退出通过，才会报告 `verified`。此测试无需 ADB 端口转发或外部网络。GLX 与 GLES 窗口还需在程序坞验证。检测失败时，可直接运行原始程序以使用软件渲染。
+`bash scripts/test-device --uml --gpu` 在独立临时盘运行离屏 EGL 检测。需要宿主报告 Qualcomm Adreno、客体报告 `virgl` 和 Adreno、两帧着色器实际绘制的三角形从红色变为绿色且背景保持蓝色。三个条件同时满足，并且文件回读、关机后 ext4 状态和正常退出通过，才会报告 `verified`。此测试无需 ADB 端口转发或外部网络。GLX 与 GLES 窗口还需在程序坞验证。检测失败时，可直接运行原始程序以使用软件渲染。
 
 ## 图形回归步骤
 

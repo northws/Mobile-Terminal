@@ -186,6 +186,8 @@ private fun ResourceSettings(service: TerminalService, shutdown: () -> Unit) {
     val uml = service.uml
     val editable = service.installation !is Installation.Working && service.pendingBackend == null
     SectionTitle("UML 资源")
+    SwitchSetting("使用 systemd 启动", uml.systemd, editable && !uml.running(),
+        "需要新版 UML 镜像，关闭后使用精简启动。", uml::setSystemdWhileStopped)
     Column(Modifier.padding(horizontal = 16.dp)) {
         UmlResourceFields(uml, editable) { value ->
             if (!uml.running()) {

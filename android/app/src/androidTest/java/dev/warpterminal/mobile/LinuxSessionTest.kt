@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -105,6 +106,46 @@ class LinuxSessionTest {
             await { tab.ready && tab.blocks.size == 2 }
             withContext(Dispatchers.Main) {
                 assertEquals("keep\nAPT 100%\n", output())
+                tab.draft = "seq 1 10000"
+                tab.submit()
+            }
+            await { tab.ready && tab.blocks.size == 3 }
+            val expected = (1..10000).joinToString("") { "$it\n" }
+            withContext(Dispatchers.Main) {
+                assertEquals(expected, output())
+                assertEquals(48, tab.blocks.last().lines.size)
+                assertTrue(!tab.blocks.last().truncated)
+                tab.draft = "x".repeat(TerminalWriter.MAX_INPUT + 1)
+                tab.submit()
+                assertTrue(tab.ready && tab.inputWarning != null && !tab.exited)
+                assertEquals(TerminalWriter.MAX_INPUT + 1, tab.draft.length)
+                tab.draft = "echo alive"
+                tab.submit()
+            }
+            await { tab.ready && tab.blocks.size == 4 }
+            // Hold the slave idle long enough to saturate the old 128-frame
+            // queue. Verify every UTF-8 byte, including the final Enter.
+            val paste = "汉😀a".repeat(180_000)
+            val bytes = (paste + "\r").toByteArray()
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            withContext(Dispatchers.Main) {
+                assertEquals("alive\n", output())
+                assertEquals(null, tab.inputWarning)
+                tab.draft = "saved=\$(stty -g); stty raw -echo; echo READING; sleep 0.4; " +
+                    "head -c ${bytes.size} | sha256sum; stty \"\$saved\""
+                tab.submit()
+            }
+            await { tab.running && output().contains("READING") }
+            withContext(Dispatchers.Main) {
+                tab.paste(paste)
+                tab.input(byteArrayOf(13))
+                assertEquals(null, tab.inputWarning)
+            }
+            await { tab.ready && tab.blocks.size == 5 }
+            withContext(Dispatchers.Main) {
+                assertTrue(output().contains(digest))
+                assertEquals(0, tab.blocks.last().code)
+                assertTrue(!tab.exited)
             }
         } finally {
             withContext(Dispatchers.Main) { tab.close() }

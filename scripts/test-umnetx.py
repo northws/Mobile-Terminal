@@ -104,7 +104,7 @@ def exercise(process, listener, path, port, resolver):
         with peer:
             synack = guest.recv(2048)
             assert synack[47] & 0x12 == 0x12
-            mss = 7560 if port in (4050, 4051, 4052) else 1460
+            mss = 7560 if port in (4050, 4051, 4052, 4053) else 1460
             assert synack[46] >> 4 == 6 and synack[54:58] == struct.pack('!BBH', 2, 4, mss)
             ack = (struct.unpack_from('!I', synack, 38)[0] + 1) & 0xffffffff
             guest.sendall(guest_packet(port, 16, ack))
@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.
             to.sin_port = htons({resolver.getsockname()[1]});
         }}"""))
     subprocess.run(['g++', '-std=c++17', '-O2', source, '-o', binary], check=True)
-    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH'), (4051, 'UMNETX_WAYLAND_PATH'), (4052, 'UMNETX_MEDIA_PATH')]:
+    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH'), (4051, 'UMNETX_WAYLAND_PATH'), (4052, 'UMNETX_MEDIA_PATH'), (4053, 'UMNETX_WAKE_PATH')]:
         path = str(Path(tmp) / f'bess{port}')
         display = str(Path(tmp) / f'socket{port}')
         with socket.socket(socket.AF_UNIX) as listener:
