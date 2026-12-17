@@ -103,7 +103,10 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
         try {
             if (texture && android.os.Build.VERSION.SDK_INT >= 33) {
                 textures = try {
-                    UmlVideoTextures(File(path.parentFile, "textures.sock"), width, height)
+                    UmlVideoTextures(File(path.parentFile, "textures.sock"), width, height) {
+                        // A lost release acknowledgment makes this decoder unsafe to continue.
+                        runCatching { peer.shutdownInput() }
+                    }
                 } catch (e: LinkageError) {
                     // Let the client reconnect in mode 4 before it queues any input.
                     throw IOException("Texture bridge unavailable", e)

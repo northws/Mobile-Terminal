@@ -169,7 +169,7 @@ function rpc(method, params = {}, sessionId) {
         child.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
     });
 }
-async function scroll() {
+async function scroll(driveScroll = true) {
     const start = performance.now();
     let previous = start;
     let minY = window.scrollY, maxY = minY;
@@ -195,8 +195,10 @@ async function scroll() {
         minY = Math.min(minY, window.scrollY);
         maxY = Math.max(maxY, window.scrollY);
         minViewportHeight = Math.min(minViewportHeight, innerHeight);
-        const radius = Math.min(460, (document.documentElement.scrollHeight - innerHeight) / 2);
-        window.scrollTo(0, Math.round((1 - Math.cos(elapsed / 970)) * radius));
+        if (driveScroll) {
+            const radius = Math.min(460, (document.documentElement.scrollHeight - innerHeight) / 2);
+            window.scrollTo(0, Math.round((1 - Math.cos(elapsed / 970)) * radius));
+        }
     } while (previous - start < 6200);
     if (observer) {
         tasks.push(...observer.takeRecords());
@@ -426,9 +428,22 @@ async function run() {
     console.log('load', Date.now() - start, JSON.stringify(status));
     await sleep(site === 'results' ? 6000 : 2200);
     await waitForViewport();
+    const useGesture = process.env.UML_BENCH_SCROLL_GESTURE === '1';
     for (let i = 0; i < 3; ++i) {
         const before = await durations();
-        const sample = await evaluate(`(${scroll})()`);
+        let sample;
+        if (useGesture) {
+            const view = await evaluate(`(${viewport})()`);
+            const measure = evaluate(`(${scroll})(false)`);
+            const move = distance => rpc('Input.synthesizeScrollGesture', {
+                x:Math.floor(view.width * 0.9), y:Math.floor(view.height / 2),
+                yDistance:distance, speed:460, gestureSourceType:'mouse', preventFling:true,
+            }, session);
+            const gestures = (async () => {
+                for (const distance of [-920, 920, -920]) await move(distance);
+            })();
+            [sample] = await Promise.all([measure, gestures]);
+        } else sample = await evaluate(`(${scroll})()`);
         const after = await durations();
         for (const [name, value] of Object.entries(after)) {
             if (name in before) sample[name + 'Ms'] = Math.round((value - before[name]) * 1000);
@@ -436,6 +451,7 @@ async function run() {
         console.log('scroll', i + 1, JSON.stringify(sample));
         checkViewport({height:sample.minViewportHeight}, minViewportHeight);
         if (!sample.travel || !sample.frames) throw Error('No measurable scroll on this Bing page');
+        if (useGesture) await evaluate('window.scrollTo({top:0,behavior:"instant"})');
     }
 }
 run().catch(e => { console.error(e.message); process.exitCode = 1; }).finally(async () => {

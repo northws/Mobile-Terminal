@@ -21,6 +21,7 @@ if [[ "${1:-}" != --backend-only ]]; then
     python3 "$root/scripts/test-uml-chromium-install.py"
     bash "$root/scripts/test-uml-vulkan"
     bash "$root/scripts/test-uml-sync"
+    bash "$root/scripts/test-uml-video-sync"
     python3 "$root/scripts/test-uml-resize.py"
     if command -v node >/dev/null; then
         node "$root/scripts/test-uml-electron-drain.cjs"

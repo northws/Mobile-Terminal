@@ -89,6 +89,7 @@ static void verify(AHardwareBuffer *output,uint32_t fmt,const uint32_t crop[4],s
 
 static void wait_release(int fd)
 {
+    if (fd == -1) return; /* signaled SYNC_FD payload */
     struct pollfd p={.fd=fd,.events=POLLIN};
     REQUIRE(fd>=0 && poll(&p,1,4000)==1 && (p.revents&POLLIN));
     close(fd);
@@ -122,11 +123,12 @@ int main(int argc,char **argv)
     const uint32_t invalid[]={UINT32_MAX,1,OUT_WIDTH,OUT_HEIGHT};
     int fd=-1;
     for (int i=0;i<FRAMES;i++) {
-        fd=video_vk_blit(input,output,i%2 ? crop : other,fd);
-        REQUIRE(fd>=0);
+        int next;
+        REQUIRE(video_vk_blit(input,output,i%2 ? crop : other,fd,&next));
+        fd=next;
     }
-    int copy=dup(fd);
-    REQUIRE(copy>=0 && video_vk_blit(input,output,invalid,copy)==-1);
+    int rejected, copy=fd >= 0 ? dup(fd) : open("/dev/null",O_RDONLY|O_CLOEXEC);
+    REQUIRE(copy>=0 && !video_vk_blit(input,output,invalid,copy,&rejected));
     REQUIRE(fcntl(copy,F_GETFD)==-1 && errno==EBADF);
     wait_release(fd);
     struct video_vk_key key=video_vk.key;
@@ -135,9 +137,10 @@ int main(int argc,char **argv)
     /* A failed export after vkQueueSubmit must drain before returning -1.
      * Check the new crop immediately, then exercise cold restart. */
     video_vk.export_fd=fail_export;
-    REQUIRE(video_vk_blit(input,output,other,-1)==-1);
+    REQUIRE(!video_vk_blit(input,output,other,-1,&rejected));
     verify(output,fmt,other,key);
-    wait_release(video_vk_blit(input,output,crop,-1));
+    REQUIRE(video_vk_blit(input,output,crop,-1,&fd));
+    wait_release(fd);
     verify(output,fmt,crop,key);
     video_vk_shutdown();
     AHardwareBuffer_release(output);

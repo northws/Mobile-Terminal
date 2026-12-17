@@ -21,6 +21,8 @@ done
 
 脚本还记录每轮网页长任务数量、最长耗时，以及 CDP 渲染进程的 Task、Script、Layout、RecalcStyle 累计时间差，单位为毫秒。各项可能重叠，不能相加。
 
+在电脑模式用 `UML_BENCH_SCROLL_GESTURE=1` 可改用 CDP 鼠标滚轮手势。脚本继续通过 `requestAnimationFrame` 计时。报告分别比较鼠标手势与页面脚本滚动，因为两种方法触发的网页工作不同。两者都应等待软键盘收起，配合 `UML_BENCH_MIN_VIEWPORT_HEIGHT` 拒绝缩小的视口。
+
 `travel` 记录每轮实际观察到的最大与最小 `scrollY` 之差，单位为 CSS 像素。首页内容只有一屏时，脚本保留加载数据，并以非零状态结束。可另用 `results` 访问 `https://cn.bing.com/search?q=Chromium`，等 6 秒后滚动。搜索结果和首页分开比较。`uml-www`、`uml-cn` 和 `uml-results` 运行相同测试，使用 `/opt/chromium-uml` 中的重编版。
 
 ## 最大化冷启动
@@ -133,6 +135,10 @@ uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless UML_VIDEO_NO_READBA
 `v17r8` 的渲染器在收到有效帧令牌后，只为尚无视图引用的目标 RGBA8 纹理绑定 AHB。Vulkan 用 `VkSamplerYcbcrConversion` 采样 MediaCodec 的 Android 外部格式，按实际裁剪直接写入该纹理。Android GPU 执行一次色彩转换，UML 与 Android 之间只传压缩码流、令牌和控制信息。窗口合成使用另一块 scanout AHB。显示浏览器整窗不等于将解码器的 YUV 图层直接交给硬件叠加。
 
 检查 `UmlDisplay` 中的 `video VK pipeline`、`video vulkan frames` 和 `gpu_wait=1 fence=1 status=0`。EGL 导出前序命令的同步文件，Vulkan 提交后导出完成信号，一份交给 EGL 等待，另一份交给解码器异步释放。三个在途槽分别持有图像与退休栅栏。已有视图引用或 Vulkan 导入失败时改用共享 GLES 上下文，日志为 `video texture frames`。在上述纹理测试中设置 `UML_VIDEO_PREATTACH=1` 可强制已有视图，复测 GLES 和纹理内容。Android 独立测试见 [多平面 YUV](uml-yuv.md)。
+
+每个独立 VirGL 渲染进程在切换 EGL 上下文后检查最近一次视频写入的完成信号，并按上下文和帧去重。若信号尚未完成，向新上下文提交 EGL 服务端等待，无需等 CPU 轮询结束。`video cross-context waits` 统计成功提交给其他上下文的等待。只有驱动拒绝导入或等待时才阻塞检查 native `sync_file`。未收到有效完成确认时会终止当前解码流，避免 MediaCodec 复用尚在宿主采样的图像。Chromium 每帧创建新的 SharedImage。复用同一输出纹理的诊断客户端须先等待前一帧的读取完成。
+
+纹理测试可设 `UML_VIDEO_CROSS_CONTEXT=1 UML_VIDEO_FRESH_TARGET=1`，用另一个共享 EGL 上下文在片元着色器中采样每帧，再核对渲染目标的像素。`scripts/test-uml-video-sync` 用模拟 EGL 验证同一批命令内切换、多次等待去重、上下文销毁和句柄复用及错误处理。
 
 ### 网页 SharedImage 实验入口
 

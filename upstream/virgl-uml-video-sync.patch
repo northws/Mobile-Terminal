@@ -1,0 +1,80 @@
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -650,8 +650,15 @@
+    return state.cbs->create_gl_context(state.cookie, scanout_idx, &vparam);
+ }
+ 
++#ifdef __ANDROID__
++#include "uml-video-sync.inc"
++#endif
++
+ static void destroy_gl_context(virgl_renderer_gl_context ctx)
+ {
++#ifdef __ANDROID__
++   video_sync_forget(ctx);
++#endif
+    if (state.winsys_initialized) {
+       vrend_winsys_destroy_context(ctx);
+       return;
+@@ -664,8 +671,16 @@
+ {
+    int ret;
+ 
+-   if (state.winsys_initialized)
+-      return vrend_winsys_make_context_current(ctx);
++   if (state.winsys_initialized) {
++      ret = vrend_winsys_make_context_current(ctx);
++#ifdef __ANDROID__
++      if (video_sync.fd >= 0 && ret)
++         video_sync_abort("consumer-make-current");
++      if (!ret && ctx)
++         video_sync_wait_current();
++#endif
++      return ret;
++   }
+ 
+    ret = state.cbs->make_current(state.cookie, 0, ctx);
+    if (ret && state.cbs->version >= 4) {
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -39,6 +39,14 @@
+ #define VIRGL_EXPORT  __attribute__((visibility("default")))
+ 
+ typedef void *virgl_renderer_gl_context;
++
++#ifdef __ANDROID__
++/* UMV1 private renderer functions. Publish borrows the sync_file. */
++VIRGL_EXPORT void virgl_uml_video_predecessor(void);
++VIRGL_EXPORT bool virgl_uml_video_wait_fd(int fd);
++VIRGL_EXPORT bool virgl_uml_video_publish_fd(int fd);
++VIRGL_EXPORT void virgl_uml_video_sync_reset(void);
++#endif
+ 
+ struct virgl_renderer_gl_ctx_param {
+    int version;
+--- a/vtest/vtest_server.c
++++ b/vtest/vtest_server.c
+@@ -780,6 +780,9 @@
+ 
+    vtest_poll_resource_busy_wait();
+    if (header[1] == 0x554d5636u) {
++      /* The native timeline may fail the isolated renderer closed. */
++      if (server.main_server || server.multi_clients)
++         return VTEST_CLIENT_ERROR_COMMAND_DISPATCH;
+       vtest_set_current_context(client->context);
+       return vtest_uml_video(header[0]) ? VTEST_CLIENT_ERROR_COMMAND_DISPATCH : 0;
+    }
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -813,7 +813,10 @@
+ 
+ void vtest_destroy_context(struct vtest_context *ctx)
+ {
+-   if (ctx->uml_present) video_vk_shutdown();
++   if (ctx->uml_present) {
++      video_vk_shutdown();
++      virgl_uml_video_sync_reset();
++   }
+    struct vtest_sync_wait *wait, *wait_tmp;
+    UNUSED struct vtest_drm_sync_wait *drm_wait, *drm_wait_tmp;
+    uint32_t i;

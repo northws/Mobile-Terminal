@@ -45,6 +45,8 @@ patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-scanout.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-pool.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video-target.patch"
+patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video-sync.patch"
+cp "$root/scripts/uml-video-sync.h" "$virgl/src/uml-video-sync.inc"
 cp "$root/scripts/"{uml-video-render.c,uml-video-vulkan.h} "$virgl/vtest/"
 for stage in vert frag; do
     "$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \

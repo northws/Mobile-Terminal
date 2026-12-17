@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/epoxy"
+cat >"$work/epoxy/egl.h" <<'EGL'
+#pragma once
+typedef void *EGLContext, *EGLDisplay, *EGLSyncKHR;
+typedef int EGLint;
+typedef unsigned EGLenum, EGLBoolean;
+#define EGL_FALSE 0
+#define EGL_TRUE 1
+#define EGL_NONE 0x3038
+#define EGL_SYNC_NATIVE_FENCE_ANDROID 0x3144
+#define EGL_SYNC_NATIVE_FENCE_FD_ANDROID 0x3145
+#define EGL_NO_SYNC_KHR ((EGLSyncKHR)0)
+#define EGL_NO_DISPLAY ((EGLDisplay)0)
+#define EGL_NO_CONTEXT ((EGLContext)0)
+EGLContext eglGetCurrentContext(void);
+EGLDisplay eglGetCurrentDisplay(void);
+EGLBoolean eglDestroySyncKHR(EGLDisplay, EGLSyncKHR);
+EGLint eglWaitSyncKHR(EGLDisplay, EGLSyncKHR, EGLint);
+EGLSyncKHR eglCreateSyncKHR(EGLDisplay, EGLenum, const EGLint *);
+EGL
+cc -std=c11 -Wall -Wextra -Werror -pthread -I"$work" "$root/test-uml-video-sync.c" -o "$work/sync"
+"$work/sync"

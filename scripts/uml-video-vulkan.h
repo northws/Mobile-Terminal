@@ -770,14 +770,15 @@ static VkResult video_vk_record(struct video_vk_slot *slot, const uint32_t crop[
     return vkEndCommandBuffer(slot->command);
 }
 
-static int video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
-                         const uint32_t crop[4], int acquire_fd)
+static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
+                          const uint32_t crop[4], int acquire_fd, int *release_fd_out)
 {
-    int result = -1;
+    bool result = false;
+    *release_fd_out = -1;
     struct video_vk_slot *slot = NULL;
     if (!input || !output || !crop || input == output) {
         if (acquire_fd >= 0) close(acquire_fd);
-        return -1;
+        return false;
     }
     pthread_mutex_lock(&video_vk_mutex);
     if (!video_vk.instance) {
@@ -891,17 +892,19 @@ static int video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
     };
     int release_fd = -1;
     r = video_vk.export_fd(video_vk.device, &fd_info, &release_fd);
-    if (r != VK_SUCCESS || release_fd < 0) {
+    if (r != VK_SUCCESS) {
         /* An export failure may leave a signaled semaphore. Drain submitted
          * work before GLES is allowed to use the same output AHB again. */
         video_vk_log("export-release-fd", r);
         video_vk_shutdown_locked();
         goto done;
     }
-    result = release_fd;
+    /* A successful SYNC_FD export can return -1 for a completed payload. */
+    *release_fd_out = release_fd;
+    result = true;
 done:
     if (acquire_fd >= 0) close(acquire_fd);
-    if (result < 0 && slot && video_vk.device) video_vk_clear_slot(slot);
+    if (!result && slot && video_vk.device) video_vk_clear_slot(slot);
     pthread_mutex_unlock(&video_vk_mutex);
     return result;
 }

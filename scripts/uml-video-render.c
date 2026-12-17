@@ -84,9 +84,29 @@ static bool video_send_fence(int fd, int fence)
    c->cmsg_type = SCM_RIGHTS;
    c->cmsg_len = CMSG_LEN(sizeof(int));
    memcpy(CMSG_DATA(c),&fence,sizeof(fence));
-   bool sent = sendmsg(fd,&msg,MSG_NOSIGNAL)==1;
-   close(fence);
-   return sent;
+   return sendmsg(fd,&msg,MSG_NOSIGNAL)==1;
+}
+
+/* The producer gets an independent reference before any EGL import failure
+ * can abort the isolated worker. EGL descriptors never leave Android. */
+static unsigned video_complete(int fd, int release, bool *gpu_wait)
+{
+   *gpu_wait = false;
+   if (release < 0) {
+      unsigned char ok = 1;
+      return send(fd,&ok,1,MSG_NOSIGNAL)==1 ? 0 : 14;
+   }
+   if (!video_send_fence(fd,release)) {
+      bool done = virgl_uml_video_wait_fd(release);
+      close(release);
+      // No ACK may expose a texture whose previous writer is still running.
+      // This is the private, one-client renderer fork.
+      if (!done) _exit(75);
+      return 14;
+   }
+   *gpu_wait = virgl_uml_video_publish_fd(release);
+   close(release);
+   return 0;
 }
 
 static unsigned video_blit(int fd, AHardwareBuffer *buffer, GLuint target, uint32_t crop[4])
@@ -150,34 +170,29 @@ static unsigned video_blit(int fd, AHardwareBuffer *buffer, GLuint target, uint3
 finish:
    if (fbo) glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,0,0);
    if (image) eglDestroyImageKHR(d,image);
-   GLsync done = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
-   glFlush();
-   bool async = !result && done && epoxy_has_egl_extension(d,"EGL_ANDROID_native_fence_sync") && video_send_fence(fd,video_acquire(d));
-   if (!async) {
-      glFinish();
-      unsigned char status = result ? 0 : 1;
-      if (send(fd,&status,1,MSG_NOSIGNAL)!=1) result = 14;
+   int release = !result && epoxy_has_egl_extension(d,"EGL_ANDROID_native_fence_sync") &&
+                 epoxy_has_egl_extension(d,"EGL_KHR_wait_sync") ? video_acquire(d) : -1;
+   bool async = release >= 0;
+   if (!async) glFinish();
+   if (!eglMakeCurrent(d,draw,read,saved)) {
+      /* If GPU work remains, protect the decoder's input even on restore
+       * failure before exiting the single-client fork. */
+      if (release >= 0) {
+         if (!video_send_fence(fd,release)) (void)virgl_uml_video_wait_fd(release);
+         close(release);
+      }
+      _exit(75);
    }
-   if (!eglMakeCurrent(d,draw,read,saved)) return 15;
-   if (done) { glWaitSync(done,0,GL_TIMEOUT_IGNORED); glDeleteSync(done); }
+   bool gpu_wait;
+   if (!result) result = video_complete(fd,release,&gpu_wait);
+   else {
+      unsigned char failed = 0;
+      if (send(fd,&failed,1,MSG_NOSIGNAL)!=1) result = 14;
+   }
    static unsigned frames;
    if (result || ++frames == 1 || frames%60 == 0)
       fprintf(stderr,"UML-DISPLAY video texture frames=%u fence=%d status=%u\n",frames,async,result);
    return result;
-}
-
-/* Queue the Vulkan release on the current vrend context. The decoder owns a
- * separate reference so it may recycle the input independently of the EGL wait. */
-static bool video_wait_egl(EGLDisplay display, int fence)
-{
-   int copy = fcntl(fence,F_DUPFD_CLOEXEC,0);
-   if (copy < 0) return false;
-   EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID,copy,EGL_NONE};
-   EGLSyncKHR sync = eglCreateSyncKHR(display,EGL_SYNC_NATIVE_FENCE_ANDROID,attrs);
-   if (!sync) { close(copy); return false; }
-   bool ok = eglWaitSyncKHR(display,sync,0) == EGL_TRUE;
-   eglDestroySyncKHR(display,sync);
-   return ok;
 }
 
 static unsigned video_convert(int fd, AHardwareBuffer *input, uint32_t handle,
@@ -191,24 +206,14 @@ static unsigned video_convert(int fd, AHardwareBuffer *input, uint32_t handle,
       if (ready >= 0) {
          /* On pre-submit failure GLES is still ordered on its own stream by
           * video_blit. On post-submit failure the Vulkan helper drains first. */
-         int release = video_vk_blit(input,output,crop,ready);
-         if (release >= 0) {
-            bool gpu = video_wait_egl(d,release);
-            bool async = gpu && video_send_fence(fd,fcntl(release,F_DUPFD_CLOEXEC,0));
-            unsigned result = 0;
-            if (!async) {
-               struct pollfd p = {.fd=release,.events=POLLIN};
-               int n;
-               do n = poll(&p,1,-1); while (n<0 && errno==EINTR);
-               unsigned char status = n==1 && (p.revents&POLLIN) ? 1 : 0;
-               if (send(fd,&status,1,MSG_NOSIGNAL)!=1 || !status) result = 16;
-            }
-            close(release);
+         int release;
+         if (video_vk_blit(input,output,crop,ready,&release)) {
+            bool gpu_wait;
+            unsigned result = video_complete(fd,release,&gpu_wait);
             static unsigned frames;
-            ++frames;
-            if (frames == 1 || frames%60 == 0 || result || !async)
+            if (++frames == 1 || frames%60 == 0 || result)
                fprintf(stderr,"UML-DISPLAY video vulkan frames=%u gpu_wait=%d fence=%d status=%u\n",
-                       frames,gpu,async,result);
+                       frames,gpu_wait,release >= 0,result);
             return result;
          }
       }
@@ -223,6 +228,9 @@ static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
    if (!res || virgl_renderer_resource_get_info(res->res_id,&info) || !info.tex_id ||
        info.virgl_format != VIRGL_FORMAT_R8G8B8A8_UNORM || info.width != q[1] || info.height != q[2] ||
        info.depth != 1 || !q[1] || !q[2] || q[1]>1920 || q[2]>1080) return 2;
+   /* Video publication is serialized on the worker. A new native fence
+    * now covers every prior video write through the acquire chain. */
+   virgl_uml_video_predecessor();
    int fd = video_socket((const unsigned char *)(q+3));
    if (fd < 0) return 3;
    unsigned result = 4;

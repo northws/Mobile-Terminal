@@ -27,10 +27,14 @@ import kotlin.concurrent.thread
 /** The guest receives opaque single-use names. AHBs and fences only travel
  * over this app-private Android socket to a renderer with the same UID. */
 @RequiresApi(33)
-internal class UmlVideoTextures(private val path: File, private val width: Int, private val height: Int) : Closeable {
+internal class UmlVideoTextures(private val path: File, private val width: Int, private val height: Int,
+                                private val abortDecoder: () -> Unit) : Closeable {
     private val random = SecureRandom()
     private val lock = Any()
     private val pending = mutableMapOf<List<Byte>, Image>()
+    // A failure after sending an AHB does not prove that the GPU stopped
+    // using it. Hold that Image acquired until its codec has disconnected.
+    private val unacknowledged = mutableListOf<Image>()
     private val available = Semaphore(0)
     private val slots = Semaphore(CAPACITY)
     private val endpoint = LocalSocket()
@@ -77,6 +81,7 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
     }
 
     private fun consume(peer: LocalSocket, image: Image) {
+        var recyclable = true
         try {
             image.fence.use { if (it.isValid) check(it.await(Duration.ofSeconds(2))) }
             val crop = image.cropRect
@@ -87,7 +92,9 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
             out.writeInt(height)
             checkNotNull(image.hardwareBuffer).use { buffer ->
                 ParcelFileDescriptor.dup(peer.fileDescriptor).use { socket ->
+                    recyclable = false
                     check(sendAndWait(buffer, socket.fd))
+                    recyclable = true
                 }
             }
             retired.incrementAndGet()
@@ -95,8 +102,16 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
             failures.incrementAndGet()
         } finally {
             runCatching { peer.close() }
-            image.close()
-            slots.release()
+            try {
+                if (recyclable) {
+                    image.close()
+                } else {
+                    synchronized(lock) { unacknowledged.add(image) }
+                    abortDecoder()
+                }
+            } finally {
+                slots.release()
+            }
         }
     }
 
@@ -140,6 +155,12 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
     override fun close() {
         // The final token may still be on the way to the GPU thread. Keep
         // the broker alive through its lease, never recycle an in-flight image.
+        fun abandonReader() {
+            // The bridge releases MediaCodec before entering close(). Abandon
+            // its queue while the unacknowledged Images are still acquired.
+            reader.close()
+            synchronized(lock) { unacknowledged.clear() }
+        }
         val drained = slots.tryAcquire(CAPACITY, 5000, TimeUnit.MILLISECONDS)
         closing = true
         runCatching { endpoint.shutdownInput() }
@@ -147,9 +168,9 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
         runCatching { endpoint.close() }
         path.delete()
         reader.setOnImageAvailableListener(null, null)
-        if (drained) reader.close() else thread(isDaemon = true, name = "uml-video-drain") {
+        if (drained) abandonReader() else thread(isDaemon = true, name = "uml-video-drain") {
             slots.acquireUninterruptibly(CAPACITY)
-            reader.close()
+            abandonReader()
         }
         android.util.Log.i("UmlMedia", "UMV1 texture published=$published retired=${retired.get()} failed=${failures.get()} expired=${expired.get()} pixel_bytes=0")
     }
