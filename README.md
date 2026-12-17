@@ -10,11 +10,11 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 - **UML** 需要 ARM64 Android 11 以上和 4 或 16 KiB 系统页。离线安装前请另留至少 3 GiB 可用空间。默认 1 核、2048 MiB 内存、16 GiB 稀疏磁盘。首次安装或正常关机后，在「设置 → Linux 环境」按整数填写 CPU 核心数和内存（MiB），点击「保存核心数和内存」后启动。可选 1 至设备逻辑核心数，内核上限 64。内存可选 256 MiB 至 Android 报告的物理内存总量。请给 Android 留足内存。详见[多核验证](docs/uml-runtime.md#多核和客体内存)。已有磁盘不会因更新 APK 被替换。
 - UML 以一个可隐藏、重连的 Bash 控制台运行。程序坞提供 Docker、Mousepad、Chromium、Electron 和独立 Adreno GLES 示例。文件通过系统选择器导入 `/host/Downloads`，从 `/host` 导出。点击 Docker 可按需启动服务，在控制台用 `mobile-terminal-verify` 验证联网和容器。关闭窗口会保留客体。允许通知后可由前台通知正常关机，也可以在设置中关机或输入 `exit`。
 
-**0.3.0-beta17** 在 Android 12 及以上按连接复用 AHB 句柄，Android 16 及以上可将单个原生 Wayland 图像直接交给 SurfaceControl。合成线程按系统支持启用 ADPF。构建和验证入口为 `scripts/build-debug`、`scripts/test-host` 和 `scripts/test-device`。本轮真机使用隔离包。Vulkan 更新支持 128 MiB 映射、差量传输、分块复制大图和跨队列时间线信号。已有磁盘可按[升级说明](docs/uml-runtime.md)安装客体工具。窗口动画、Bing 首页首滚和网页视频仍有长帧，详见[验证记录](docs/verification.md)。
+**0.3.0-beta17** 在 Android 12 及以上按连接复用 AHB 句柄，Android 16 及以上可将单个原生 Wayland 图像直接交给 SurfaceControl。合成线程按系统支持启用 ADPF。构建和验证入口为 `scripts/build-debug`、`scripts/test-host` 和 `scripts/test-device`。本轮真机使用隔离包。Vulkan 更新支持 128 MiB 映射、差量传输、分块复制大图和跨队列时间线信号。已有磁盘可按[升级说明](docs/uml-runtime.md)安装客体工具。窗口动画和 Bing 首页首次滚动仍有长帧，详见[验证记录](docs/verification.md)。
 
-Beta17 的 `v17r8` 客体工具支持 [Vulkan 跨进程图像、缓冲区、信号量和 VkFence](docs/uml-external.md)。UML 内核提供可合并的 `sync_file`。在 Adreno 840 上，Turnip 能双向共享 NV12 和 I420 图像。系统 Vulkan 可将 MediaCodec 的 PRIVATE AHB 作为外部格式采样，直接写入 VirGL 纹理。详见 [多平面 YUV 的驱动限制与测试](docs/uml-yuv.md) 和 [Vulkan CTS 子集](docs/uml-cts.md)。随包 Chromium 网页视频仍走 I420，实验性 [SharedImage 路径](docs/uml-chromium.md#网页-sharedimage-实验入口)需另行重编浏览器。
+Beta17 的 `v17r8` 客体工具支持 [Vulkan 跨进程图像、缓冲区、信号量和 VkFence](docs/uml-external.md)。UML 内核提供可合并的 `sync_file`。在 Adreno 840 上，Turnip 能双向共享 NV12 和 I420 图像。系统 Vulkan 可将 MediaCodec 的 PRIVATE AHB 作为外部格式采样，直接写入 VirGL 纹理。详见 [多平面 YUV 的驱动限制与测试](docs/uml-yuv.md) 和 [Vulkan CTS 子集](docs/uml-cts.md)。使用 Beta17 最终版 Chromium ARM64 时，原生 Wayland 的 ANGLE GLES 启动器默认尝试 [MediaCodec AHB 与 SharedImage](docs/uml-chromium.md#网页-sharedimage-实验入口)。仅 Android 13 及以上的宿主接受模式 6，受支持的网页 H.264 视频无需将解码像素传回客体。
 
-**0.3.0-beta16** 在 Android 13 及以上增加本地 H.264 的 [AHardwareBuffer 直显](docs/uml-chromium.md#视频验收)。用 `uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/clip.h264` 打开控制页，参数需与实际裸流一致。画面由 Android 独立图层合成。普通网页视频仍经 I420 返回 Chromium，Bing 首页首次滚动仍可能卡顿。[实测记录](docs/verification.md) 分开列出各条路径的结果。
+**0.3.0-beta16** 在 Android 13 及以上增加本地 H.264 的 [AHardwareBuffer 直显](docs/uml-chromium.md#视频验收)。用 `uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/clip.h264` 打开控制页，参数需与实际裸流一致。画面由 Android 独立图层合成。该版本的网页硬解经 I420 返回 Chromium。[实测记录](docs/verification.md) 分开列出各条路径的结果。
 
 **新盘默认以 `desktop` 登录。** 预装 `sudo`，`~/Downloads` 对应系统选择器的交换目录。为便于离线使用，`desktop` 可免密 `sudo` 并加入 `docker` 组。该账号下的应用也能获得客体 root 权限，请只运行可信软件。Android 无需 root。旧盘保留原登录设置，未改动的 beta13 盘可[手动离线升级](docs/uml-runtime.md#升级-beta13-桌面)。
 
@@ -28,8 +28,8 @@ Beta17 的 `v17r8` 客体工具支持 [Vulkan 跨进程图像、缓冲区、信�
 uml-gpu --check
 uml-wayland uml-gpu uml-egl-window 120
 uml-gpu-bench
-uml-gpu --chromium
-uml-gpu --electron
+uml-wayland uml-gpu --chromium
+uml-wayland uml-gpu --electron
 ```
 
 **客体 Vulkan ICD 默认关闭。** 先正常关闭 UML，在「设置 → 硬件加速」启用该选项，再启动「VirGL 加速」。关闭示例后分别用系统驱动和 APK 内的 Mesa Turnip KGSL 测试。只在可信环境中启用。
@@ -49,15 +49,15 @@ uml-wayland uml-gpu --chromium-vulkan vulkan
 uml-wayland uml-gpu --chromium-vulkan turnip
 ```
 
-**Vulkan 1.4 实验入口** `--vulkan14` 和 `--turnip14` 分别使用系统驱动和 Turnip。两者均使用私有加载器，普通入口保留 1.1 兼容路径。实验 ICD 可查询锁定的 `vk.xml` 中 234 个核心命令入口。功能取决于驱动、支持的格式和 `pNext` 链，尚未通过 CTS。`uml-webgpu` 用随盘安装的 Node 和 Dawn 验证独立 WGSL 计算与三角形像素，两套驱动均已验证可变数量描述符。浏览器 WebGPU 另走下面的实验入口。
+**Vulkan 1.4 实验入口** `--vulkan14` 和 `--turnip14` 分别使用系统驱动和 Turnip。两者均使用私有加载器，普通入口保留 1.1 兼容路径。实验 ICD 可查询锁定的 `vk.xml` 中 234 个核心命令入口。功能取决于驱动、支持的格式和 `pNext` 链。已在主机和真机运行 [Vulkan CTS 子集](docs/uml-cts.md)，完整一致性测试尚未完成。`uml-webgpu` 用随盘安装的 Node 和 Dawn 验证独立 WGSL 计算与三角形像素，两套驱动均已验证可变数量描述符。浏览器 WebGPU 另走下面的实验入口。
 
 构建机装有支持 Vulkan 1.4 的 Lavapipe、加载器和 Khronos 验证层时，可执行 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan`。验证层未加载、跳过 1.4 属性测试或发现验证错误都会导致测试失败。可同时设置 `WARP_TEST_WAYLAND_WSI=1` 以使用本机 Wayland 显示。
 
 原生 Wayland 的 RGBA8 FIFO 交换链优先让 `VkImage` 和 TAWC 共享同一个 AHardwareBuffer。系统驱动直接导入 AHB，Turnip 通过 Android 本地的线性 dma-buf 导入。BGRA8 在宿主 GPU 上转换到 RGBA8。直显不可用时，小窗口可回退到 `wl_shm`。程序坞仍使用 ANGLE GLES。`--chromium-vulkan` 用 ANGLE Vulkan 加速 WebGL 1/2，窗口合成和页面光栅化走软件。两个驱动各用独立浏览器配置目录，命令末尾可以加网址。详见[接口与限制](docs/uml-runtime.md#vulkan-和-turnip-的范围)。
 
-**H.264 硬件编解码。** 点击「VirGL 加速」后，在 UML 控制台执行 `uml-media --check`，用 12 帧图像检查 Android MediaCodec 硬件编码、解码和像素误差。无需打开客体 Vulkan ICD。独立命令支持 I420 与 Annex B H.264 转换。用 `uml-media play 640 360 24 < clip.h264` 可直接在 Android 播放窗口显示解码结果。重编版 Chromium 可在原生网页播放器中调用高通硬解。解码后仍需把 I420 传回客体，720p 实测有明显丢帧。参见[使用方法和限制](docs/uml-runtime.md#mediacodec-硬件编解码)。
+**H.264 硬件编解码。** 点击「VirGL 加速」后，在 UML 控制台执行 `uml-media --check`，用 12 帧图像检查 Android MediaCodec 硬件编码、解码和像素误差。无需打开客体 Vulkan ICD。独立命令支持 I420 与 Annex B H.264 转换。用 `uml-media play 640 360 24 < clip.h264` 可直接在 Android 播放窗口显示解码结果。重编版 Chromium 的模式 6 在 Android GPU 上将解码 AHB 转成 RGBA8 SharedImage，模式 4 则仍将 I420 传回客体。荣耀 MagicPad3 Pro 13.3 上，20 秒、30 fps 的网页 H.264 测试中，默认模式 6 的 720p 片段丢 0/596 帧，1080p 片段丢 3/596 帧。参见[使用方法和限制](docs/uml-runtime.md#mediacodec-硬件编解码)及[实测记录](docs/verification.md)。
 
-**Beta15 的 Chromium GPU。** 本次调试 APK 的新磁盘同时包含 Debian Chromium 和重编的 Chromium ARM64 156.0.8078.149。原生 Wayland 的「Chromium GPU」优先打开重编版，默认用 ANGLE GLES 合成。普通「Chromium」继续使用 Debian 版。覆盖安装保留原盘。旧盘可依次[更新 Wayland 和 GPU 工具](docs/uml-runtime.md#旧盘启用原生-wayland)、[安装重编浏览器](docs/uml-chromium.md#在已有测试盘上试用)。自行构建须指定归档和 SHA-256 才包含重编版。
+**Beta17 的 Chromium GPU。** 本次调试 APK 的新磁盘同时包含 Debian Chromium 和重编的 Chromium ARM64 156.0.8078.149。原生 Wayland 的「Chromium GPU」优先打开重编版，默认用 ANGLE GLES 合成，并为此归档启用分数缩放。普通「Chromium」继续使用 Debian 版。覆盖安装保留原盘。旧盘可自行选择[更新 Wayland 和 GPU 工具](docs/uml-runtime.md#旧盘启用原生-wayland)，再[离线安装重编浏览器](docs/uml-chromium.md#在已有测试盘上试用)。已有重编版可先保留备份，安装过程保留用户配置。自行构建须指定归档和 SHA-256 才包含重编版。
 
 先关机，在设置中启用原生 Wayland 和客体 Vulkan ICD。打开「VirGL 加速」，关闭示例后在控制台逐条试用。每次切换驱动或 ANGLE 后端前先关闭所有重编版窗口。
 
@@ -67,7 +67,7 @@ uml-wayland env UML_VK_DRIVER=vulkan uml-gpu --chromium-uml file:///usr/local/li
 uml-wayland env UML_VK_DRIVER=turnip UML_ANGLE_VK_WAYLAND=1 uml-gpu --chromium-uml --use-angle=vulkan file:///usr/local/lib/uml-gpu/webgl.html
 ```
 
-系统 Vulkan 和 Turnip 均通过浏览器 WebGPU 计算及画布像素测试。Dawn 和 GL 合成器之间仍需复制纹理。第三条单独测试 ANGLE Vulkan 窗口，支持硬件合成和光栅化。两种测试均可替换 `UML_VK_DRIVER`。超过 4 核的原生 Wayland 客体默认限制 Chromium 在 CPU 1–3 上运行，给网络和中断留出时间。Bing 首页首次滚动仍会卡顿。详见[交叉编译和测试](docs/uml-chromium.md)及[真机记录](docs/verification.md)。
+系统 Vulkan 和 Turnip 均通过浏览器 WebGPU 计算及画布像素测试。Dawn 和 ANGLE GLES 合成器之间仍需通过 Skia 复制纹理。第三条单独测试 ANGLE Vulkan 的 WebGL、硬件合成和光栅化，沿用客体 Vulkan WSI 的尺寸限制。两种测试均可替换 `UML_VK_DRIVER`。Electron GPU 独立使用 Electron 45.7.0 与 ANGLE GLES，已验证内置 WebGL 1/2 示例和正常关窗。超过 4 核的原生 Wayland 客体默认限制 Chromium 在 CPU 1–3 上运行，给网络和中断留出时间。Bing 首页首次滚动仍会卡顿。详见[交叉编译和测试](docs/uml-chromium.md)及[真机记录](docs/verification.md)。
 
 在荣耀 MagicPad3 Pro 13.3（Android 17，Adreno 840，4 KiB 页）上，原生 Wayland 的 480×320 EGL 示例两次各提交 120 帧，开启 AHB 后 `vec0` 双向流量减少约 99.66%。ANGLE GLES 下 Chromium 156 和 Electron 45.7.0 的 WebGL 1/2 双帧读回、硬件合成与光栅化通过。系统 Vulkan 和 Turnip 分别完成 90 帧 FIFO 直显，较同驱动的 SHM 对照减少约 99.7% 的 `vec0` 双向流量。16 KiB 客体内核已在 4 KiB 宿主上启动只读 Debian。其他设备和 16 KiB Android 宿主仍待验证。
 

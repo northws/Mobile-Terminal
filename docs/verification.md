@@ -1,5 +1,28 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · Chromium ARM64 重编与网页视频直显，2026-12-17
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `mobile-terminal-beta17-vkvideo-arm64-debug.apk` | `fb538de1da6b54237f9047a17bace87f23d64c68f1232bea9ea5f95996821844` |
+| `mobile-terminal-beta17-vkvideo-vkqa.apk`，平板回读一致 | `2f125128380796dde322ded03084044900b8e7c78a288f7aba765caba01bb721` |
+| `chromium-uml.tar` | `d15acb6296f8c9b670080687f83be4bfd0f757de0dcb045114573b3ebcf8c209` |
+| 归档中的 `chrome` | `52095438720579b64553b25715e86e3bee4bf30cdfec9e16f1d1fde22e6b062d` |
+| `debian-docker.imgz` | `0feebec487dc032e47f0a7907e0c317d65912b928716cb1491472775874eac16` |
+| `virgl-guest.tar` | `9184ca159bbfe9f8b3b19a006e90e7be6d4860f4a71f09fb5fd33760cd409e34` |
+
+指定编译服务器拒绝 SSH 连接。Chromium 156.0.8078.149 ARM64 在本地 WSL2 Debian 13 完成编译、链接和打包。离线 Debian 镜像通过 `e2fsck`，两个 APK 均通过签名、九个 UML 可执行文件和镜像校验。Chromium 归档通过安装器、七个 ARM64 ELF 的动态依赖检查及 QEMU 版本检查。
+
+真机为荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，Adreno 840，4 KiB 页，电脑模式。Android 窗口先最大化到 3200×2136，再打开 Chromium。无线 ADB 只覆盖安装隔离包 `dev.warpterminal.mobile.beta.vkqa`，保留原 6 核、4096 MiB 测试盘，在临时目录加载与离线镜像相同的浏览器及启动器。测试脚本在隔离包前台且 Android 报告软键盘可见时收起键盘。只统计视口保持 1219×695（DPR 2.625）的轮次。标准包未覆盖安装，未运行 Android 模拟器或 16 KiB 真机。
+
+- **网页视频。** 同一 1280×720、24 fps、4 秒 H.264 样本，按默认 AHB、强制 I420、默认 AHB 播放三轮。Chromium 计时区间分别丢 0/92、47/92、0/92 帧，各轮暂停取样的 576 个彩色像素全部通过。在额外一次默认测试中，让基准脚本清除外层继承的 `UML_MEDIACODEC_AHB=0`，仍自动启用模式 6，丢 1/92 帧。此前同一重编二进制的四轮交替对照，显式 AHB 合计 0/184、I420 合计 88/184。计数来自浏览器播放质量接口，未测面板显示帧率，也未覆盖其他编解码器或网站。
+- **视频合成。** 默认组的最后一个解码流分别导入 96/96 个 SharedImage，Android 记录 96 次发布和释放，失败、过期、像素回传均为 0。强制 I420 组的最后一流回传 132,710,400 字节。MediaCodec 经 GPU 等待交接 AHB，宿主 Vulkan 采样 YCbCr 并写入 RGBA8 纹理。Chromium 合成整窗，原生 Wayland 把最终窗口 AHB 交给 SurfaceControl。当前路径仍有 GPU 转色和整窗合成。
+- **20 秒播放。** 追加两段 30 fps、含 B 帧的 H.264 High Profile `testsrc2`。720p 计时 20,010 ms，丢 0/596 帧，回调最大间隔 50 ms。1080p 计时 20,007 ms，丢 3/596 帧，回调最大间隔 83 ms。两段默认模式 6 的最后一流都完成 600/600 个 SharedImage，Android 各记录 600 次发布和释放、零失败、零过期、`pixel_bytes=0`，3200×2053 AHB 窗口没有回退。计时开始前已解码的帧不计入浏览器播放帧数。这两段各运行一次，不能据此判断长期稳定性。
+- **最大化冷启动与 Web 图形。** 最终包本地页冷启动首轮滚动 `requestAnimationFrame` P95 为 50 ms，最大间隔 883 ms。稳定段 P95 为 50 ms，最大间隔 317 ms。Android 日志记录 3200×2053 的窗口显示、AHB 直显和 0 次 SHM 回退。WebGL 1/2 通过蓝绿两帧检查并报告 ANGLE GLES 和 Adreno 840。WebGPU 报告非回退适配器，验证 1,024 个 WGSL 计算结果和 3,790 个画布像素。示例页的渲染器字符串来自 WebGL 2，无法单独用它判断 Dawn 所用驱动。
+- **Bing。** Bing 首页曾在第一次收起键盘后再次弹出，脚本检测到 1219×321 并拒绝计时。重新启动并收起键盘后，首页加载和滚动均为 1219×695。三轮滚动 P95 为 783、100、67 ms，首轮有 23 个网页长任务，最长 749 ms。搜索结果页三轮 P95 均为 50 ms。额外复测本地页两段 P95 均为 50 ms，最大间隔 800、117 ms。首页和本地页复测均确认滚动期间页面可见，尺寸与 DPR 保持不变。首页首次滚动仍能复现卡顿。
+- **新盘与关机。** 最终隔离包的 `UmlSessionTest` 使用两块全新临时盘，分别验证 6 核、4096 MiB、UID 1000、免密 sudo、双向文件交换、512 个中文长文件名及 25,000 次目录读取和根盘只读重挂载。首块盘在后台解压暂停，打开隔离包主界面后继续，493.973 秒通过。Adreno GLES 三角形两帧验色、Android Vulkan 1.4.295 计算、系统和 Turnip 的客体 1.1 SPIR-V 分发、12 帧高通 AVC 硬件编解码全部通过。另一块盘保持前台，99.141 秒通过 Docker 拉取、核对镜像及架构、运行 `hello-world`、确认容器输出和正常关机。允许镜像源回退，未单独确认下载站点。
+- **主机回归。** WSL2 Debian 13 上启用 Vulkan 外部共享与 Wayland WSI 的 `scripts/test-host`、Android 单元测试和 6 项 Chromium 安装器测试通过。Windows Node 验证视口、模式 6 统计、默认环境变量和 Electron 退出。完整 Vulkan CTS 仍未运行，子集结果和不支持的格式见下方多平面图像测试。
+
 ## 0.3.0-beta17 · 视频纹理跨 EGL 上下文同步，2026-12-17
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，Adreno 840，原生 Wayland，6 核、4096 MiB UML。QA APK 回读 SHA-256 `bb5403d74af15cb3bfe5225b028ea716caafdbba8ac99376536a486ed36e87e6`，其中 `libvirgl.so` 为 `2e4b846f3ee37d2975e085a82f2663fb9fe3f6e6b4c859c05e56f39d0766367a`。覆盖安装隔离包，保留原测试盘。

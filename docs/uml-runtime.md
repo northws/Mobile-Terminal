@@ -146,7 +146,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-Beta17 的 Vulkan 更新用 `wayland-gpu-v17r8` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4`、`wayland-gpu-v17r5`、`wayland-gpu-v17r6` 或 `wayland-gpu-v17r7` 的早期 Beta17 测试盘也会收到升级提示。若要手动导入，请在构建机把 `APK` 设为本版安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。升级工具不会安装[重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+Beta17 的 Vulkan 更新用 `wayland-gpu-v17r8` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4`、`wayland-gpu-v17r5`、`wayland-gpu-v17r6` 或 `wayland-gpu-v17r7` 的早期 Beta17 测试盘也会收到升级提示。较早的 `v17r8` 测试盘可能没有新提示，若要启用本版 Chromium 的默认 AHB 路径，也需要手动更新客体工具。请在构建机把 `APK` 设为包含最终 Chromium ARM64 归档的 Beta17 安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。更新客体工具后，仍需自行选择是否[安装重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -162,19 +162,19 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '40220dfb58cd89c9e85e416b6f5c82db81f148ae4b91e2b5e053147501f49419  virgl-guest.tar' | sha256sum -c -
+    echo '9184ca159bbfe9f8b3b19a006e90e7be6d4860f4a71f09fb5fd33760cd409e34  virgl-guest.tar' | sha256sum -c -
     echo '0eed302c0a59f95fdb82d1d0301eb1ca977a245d2d56ee02d39d3eec5b51d3a4  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-v17r8
+    test ! -e /umarm-init.before-wayland-beta17-browser
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-v17r8
+    ln /umarm-init /umarm-init.before-wayland-beta17-browser
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -205,13 +205,14 @@ uml-gpu es2gears_x11
 
 ### Chromium 和 Electron
 
-X11 模式从 Beta4 起、原生 Wayland 从 Beta7 起，「Chromium GPU」和「Electron GPU」会按需启动 VirGL 并加载本地 `webgl.html`，无需先运行齿轮。普通入口保留软件合成。已启用 VirGL 时也可在终端运行以下命令。无参数时打开同一测试页，最后两条展示如何打开指定网址或已有应用。
+X11 模式从 Beta4 起、原生 Wayland 从 Beta7 起，「Chromium GPU」和「Electron GPU」会按需启动 VirGL 并加载本地 `webgl.html`，无需先运行齿轮。原生 Wayland 程序坞检测到重编版时用它启动「Chromium GPU」。普通入口保留软件合成。已启用 VirGL 时也可在原生 Wayland 会话的控制台运行以下命令。`--chromium` 选 Debian 版，`--chromium-uml` 选 `/opt/chromium-uml/chrome`。Electron GPU 示例用内置 Electron 45.7.0，测试页没有输入框，打开后可直接验色。最后两条展示如何打开指定网址或已有应用。
 
 ```sh
-uml-gpu --chromium
-uml-gpu --electron
-uml-gpu --chromium https://example.com/
-uml-gpu --electron /home/desktop/my-app
+uml-wayland uml-gpu --chromium
+uml-wayland uml-gpu --chromium-uml
+uml-wayland uml-gpu --electron
+uml-wayland uml-gpu --chromium https://example.com/
+uml-wayland uml-gpu --electron /home/desktop/my-app
 ```
 
 浏览器通过 `desktop` 用户及独立 D-Bus 会话运行，保留渲染进程沙箱。Wayland 下使用 `--ozone-platform=wayland`，清除 `DISPLAY`。私有 Mesa 仅在 `UML_ANGLE_WAYLAND=1` 下兼容 ANGLE 的 GBM 平台选择，避免选到仅支持 pbuffer 的设备。查询配置与创建窗口可使用不同连接，`wl_proxy_get_display` 取得实际窗口连接，独立事件队列处理缓冲区释放，Ozone 负责调度。Chromium 使用独立配置目录 `~desktop/.config/uml-gpu-chromium`，避免任务被已经运行的软件合成进程接手。`--use-gl=angle --use-angle=gles-egl` 让 ANGLE 选择专用的 EGL/GLES 实现。启动器禁用 Vulkan 和软件光栅后备，未修改系统 Mesa。`--in-process-gpu` 将 GPU 服务放入浏览器进程。仅在可信客体中使用实验路径。
@@ -233,7 +234,7 @@ Beta13 的原生 Wayland Chromium GPU 在 `nproc` 大于 4 且父进程允许从
 
 `bash scripts/test-uml-angle-patch` 下载锁定文件，校验摘要，独立编译并验证属性选择。可传入原始 `wayland_gl_egl_utility.cc` 的路径离线执行。`scripts/build-uml-chromium` 在锁定版本上应用此补丁、Dawn、MediaCodec 和 V8 补丁，构建开启 Wayland 的 ARM64 浏览器。保留 Chromium 的 BSD 许可证。APK 中 Debian 浏览器仍为上游预编译版，单独设置此环境变量对它无效。
 
-以下命令用于 beta15 的重编版。先启用客体 Vulkan ICD 和「VirGL 加速」，关闭所有重编版窗口。`--chromium-uml` 已选择进程内 GPU、Wayland 和私有 1.4 加载器，另指定 ANGLE Vulkan 来测试硬件合成。可将 `turnip` 改为 `vulkan` 测系统驱动。检查 `chrome://gpu` 的 Compositing、Rasterization、WebGL 和 Android 日志中的 `bgra=1`、`sent=1`，确认窗口关闭后 GPU 连接正常释放。这里仍关闭 Chromium 自身的 Vulkan 合成器。
+以下命令用于重编的 ARM64 浏览器。先启用客体 Vulkan ICD 和「VirGL 加速」，关闭所有重编版窗口。`--chromium-uml` 已选择进程内 GPU、Wayland 和私有 1.4 加载器，另指定 ANGLE Vulkan 来测试硬件合成。可将 `turnip` 改为 `vulkan` 测系统驱动。检查 `chrome://gpu` 的 Compositing、Rasterization、WebGL 和 Android 日志中的 `bgra=1`、`sent=1`，确认窗口关闭后 GPU 连接正常释放。选择符合[客体 Vulkan WSI 尺寸限制](#vulkan-和-turnip-的范围)的窗口。这里仍关闭 Chromium 自身的 Vulkan 合成器，浏览器 WebGPU 的 Dawn Vulkan 单独测试。
 
 ```sh
 uml-wayland env UML_VK_DRIVER=turnip UML_ANGLE_VK_WAYLAND=1 uml-gpu --chromium-uml \
@@ -263,9 +264,9 @@ uml-media play 640 360 24 < /host/Downloads/clip.h264
 
 umnetx 把客体 `10.0.2.2:4052` 转发到本应用私有 `media.sock`，宿主核对连接端 UID，不对外开放 TCP。`UmlMediaBridge` 只选择系统报告为硬件加速的 AVC 编解码器。`encode` 和 `decode` 还要求灵活 YUV420，按裁剪范围、行距和像素步长转换 Android Image。流末尾发送 EOS 并排空缓冲区，失败或断开时释放编解码器。UMV1 模式 1、2 分别接收、发送 I420，模式 3 直接送入 Android Surface。Beta13 新增模式 4，输入为按解码顺序排列的 Annex B 访问单元，输出为 I420。双向非空包在 32 位大端长度后插入 64 位大端有符号微秒 PTS，长度只计算负载。零长度输入表示 EOS，零长度输出结束本轮，可有零帧或多帧。Chromium 适配器使用实际输出时间戳处理 B 帧。详见[视频验收](uml-chromium.md#视频验收)。
 
-Beta17 新增 UMV1 模式 6。MediaCodec 通过 `ImageReader` 交出 AHB，客体收到 PTS 和 16 字节一次性令牌。VirGL 在 Android 侧导入图像，采样到 RGBA8 纹理，通过释放栅栏归还 AHB。此模式已经过独立 EGL 测试。随包 Chromium 仍使用模式 4，实验性 [SharedImage 路径](uml-chromium.md#网页-sharedimage-实验入口)需另行重编 Chromium。
+Beta17 新增 UMV1 模式 6。MediaCodec 通过 `ImageReader` 交出 AHB，客体收到 PTS 和 16 字节一次性令牌。VirGL 在 Android 侧导入图像，用宿主 Vulkan 或共享 GLES 上下文将 YUV 采样到 RGBA8 纹理，通过释放栅栏归还 AHB。最终 Chromium ARM64 归档带有 `mediacodec-ahb-v1` 标记，原生 Wayland 的 ANGLE GLES 启动器据此默认尝试 [SharedImage 路径](uml-chromium.md#网页-sharedimage-实验入口)。Android 宿主仅在 API 33（Android 13）及以上接受模式 6。若探测或握手失败，浏览器只在发送首个访问单元前自动回退到模式 4。流中导入失败会报告解码错误。设 `UML_MEDIACODEC_AHB=0` 可显式使用模式 4。早期重编归档的硬解仍用模式 4。模式 6 已通过独立 EGL 和重编浏览器的 720p 真机测试，未覆盖 ANGLE Vulkan、HDR 和受保护视频。
 
-Beta16 在 API 33 起支持 UMV1 模式 5。`uml-media play-ahb` 将压缩访问单元发给 MediaCodec。`ImageReader` 用 `PRIVATE` 格式接收帧，按裁剪、尺寸和色彩空间通过 `SurfaceControl.Transaction` 提交硬件缓冲区和获取栅栏。释放栅栏在单独线程等待，持有图片直到合成器归还。EOS 时返回一个 8 字节负载，两个大端无符号 32 位整数分别记录提交帧数和已确认事务数。整个过程中不会把解码后的像素传回 UML。普通网页视频仍使用模式 4。
+Beta16 在 API 33 起支持 UMV1 模式 5。`uml-media play-ahb` 将压缩访问单元发给 MediaCodec。`ImageReader` 用 `PRIVATE` 格式接收帧，按裁剪、尺寸和色彩空间通过 `SurfaceControl.Transaction` 提交硬件缓冲区和获取栅栏。释放栅栏在单独线程等待，持有图片直到合成器归还。EOS 时返回一个 8 字节负载，两个大端无符号 32 位整数分别记录提交帧数和已确认事务数。整个过程中不会把解码后的像素传回 UML。此模式只用于本地直显示例，网页播放器使用上文的模式 4 或 6。
 
 ### Chromium 和 Electron 关窗
 
@@ -275,7 +276,7 @@ Beta10 的 `uml-gpu` 在没有 `/dev/dri/renderD128` 的 Wayland 客体中使用
 
 此行为依赖浏览器实现。UI 线程轮询与同步 EGL 调用在复杂菜单或拖动时仍有互相等待的风险。若遇到问题，可以在 `uml-wayland` 后添加 `env UML_WAYLAND_THREADED=1` 恢复原先的轮询策略，或用普通软件入口。原有 `UML_ELECTRON_DRAIN=1` 仍可显式启用，它会在没有窗口时延迟 700 毫秒、再次检查窗口并重试退出，应用可能收到两次 `before-quit`。默认关闭。
 
-测试页分别创建 WebGL 1 和 2 上下文，要求渲染器包含 Adreno，并对两帧的右半幅像素作蓝、绿读回校验。确认页面显示 `WebGL OK` 后仍交替变色。Electron 还显示 `app.getGPUFeatureStatus()` 中的合成和光栅化状态。浏览器自报的其他能力没有逐项测试。应用自带的 ANGLE 版本和启动参数可能影响结果。
+测试页分别创建 WebGL 1 和 2 上下文，要求渲染器包含 Adreno，并对两帧的右半幅像素作蓝、绿读回校验。确认页面显示 `WebGL OK` 后仍交替变色。Electron 还显示 `app.getGPUFeatureStatus()` 中的合成和光栅化状态。Electron 45.7.0 的验证范围包括原生 Wayland 的 ANGLE GLES、内置示例和关窗。浏览器自报的其他能力没有逐项测试。第三方应用自带的 ANGLE 版本和启动参数可能影响结果。
 
 ### 跨内核调用路径与 X11 兼容呈现
 
@@ -389,7 +390,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '40220dfb58cd89c9e85e416b6f5c82db81f148ae4b91e2b5e053147501f49419  virgl-guest.tar' | sha256sum -c -
+    echo '9184ca159bbfe9f8b3b19a006e90e7be6d4860f4a71f09fb5fd33760cd409e34  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

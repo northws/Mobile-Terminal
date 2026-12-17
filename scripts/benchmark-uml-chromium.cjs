@@ -58,6 +58,19 @@ function checkViewport(view, minHeight) {
         throw Error('Unexpected viewport height. Check window size and keyboard visibility.');
     }
 }
+function checkSampleViewport(sample, minHeight, activity) {
+    checkViewport({height:sample.minViewportHeight}, minHeight);
+    if (sample.viewportResized) throw Error(`Viewport changed during ${activity}`);
+    if (sample.pageHidden) throw Error(`Page was hidden during ${activity}`);
+}
+function benchmarkEnv(mode, env) {
+    if (!['uml-default-video', 'uml-ahb-video', 'uml-video'].includes(mode)) return env;
+    const childEnv = {...env, UML_MEDIACODEC_STATS:'1'};
+    // Let the installed launcher choose from its own capabilities.
+    if (mode === 'uml-default-video') delete childEnv.UML_MEDIACODEC_AHB;
+    else childEnv.UML_MEDIACODEC_AHB = mode === 'uml-ahb-video' ? '1' : '0';
+    return childEnv;
+}
 // This script is copied into the guest by itself. Keep the mode 6 report
 // reader self-contained and export it for the host-side regression test.
 class SharedImageReport {
@@ -82,6 +95,8 @@ class SharedImageReport {
 if (require.main !== module) {
     module.exports = SharedImageReport;
     module.exports.checkViewport = checkViewport;
+    module.exports.checkSampleViewport = checkSampleViewport;
+    module.exports.benchmarkEnv = benchmarkEnv;
     module.exports.videoPage = videoPage;
     return;
 }
@@ -92,6 +107,7 @@ const commands = new Map([
     ['results', '--chromium'], ['uml-results', '--chromium-uml'],
     ['webgl', '--chromium'], ['uml-webgl', '--chromium-uml'],
     ['uml-ahb-video', '--chromium-uml'], ['uml-maxprobe', '--chromium-uml'],
+    ['uml-default-video', '--chromium-uml'],
     ['uml-webgpu', '--chromium-uml'], ['uml-video', '--chromium-uml'], ['video', '--chromium'],
 ]);
 if (!commands.has(mode)) throw Error(`Expected one of ${[...commands.keys()].join(', ')}`);
@@ -104,7 +120,7 @@ if (mode.endsWith('video')) {
 }
 const media = new Map();
 const angleVulkan = process.env.UML_ANGLE_VK_WAYLAND === '1' && mode === 'uml-webgl';
-const requireAhb = mode === 'uml-ahb-video';
+const requireAhb = mode === 'uml-ahb-video' || mode === 'uml-default-video';
 const checkPattern = requireAhb || process.env.UML_BENCH_TEST_PATTERN === '1';
 const minViewportHeight = Number(process.env.UML_BENCH_MIN_VIEWPORT_HEIGHT || 0);
 const report = new SharedImageReport();
@@ -112,8 +128,7 @@ const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
     ...(angleVulkan ? ['--use-angle=vulkan'] : []),
     '--disable-default-apps', '--no-default-browser-check', 'about:blank'],
-    {env: requireAhb ? {...process.env, UML_MEDIACODEC_AHB:'1', UML_MEDIACODEC_STATS:'1'} :
-          mode === 'uml-video' ? {...process.env, UML_MEDIACODEC_AHB:'0', UML_MEDIACODEC_STATS:'1'} : process.env,
+    {env: benchmarkEnv(mode, process.env),
      stdio:['ignore', 'ignore', (angleVulkan || requireAhb) ? 'pipe' : 'inherit', 'pipe', 'pipe']});
 // WebGL readPixels can succeed offscreen even when the native window failed.
 if (angleVulkan || requireAhb) {
@@ -173,7 +188,16 @@ async function scroll(driveScroll = true) {
     const start = performance.now();
     let previous = start;
     let minY = window.scrollY, maxY = minY;
-    let minViewportHeight = innerHeight;
+    const size = {width:innerWidth, height:innerHeight, dpr:devicePixelRatio};
+    let minViewportHeight = size.height;
+    let viewportResized = false, pageHidden = document.hidden;
+    const resize = () => {
+        minViewportHeight = Math.min(minViewportHeight, innerHeight);
+        viewportResized ||= innerWidth !== size.width || innerHeight !== size.height || devicePixelRatio !== size.dpr;
+    };
+    const visibility = () => { pageHidden ||= document.hidden; };
+    addEventListener('resize', resize);
+    document.addEventListener('visibilitychange', visibility);
     let firstCallbackMs = null, longestGap = -1, longestGapAt = null;
     const frames = [];
     const tasks = [];
@@ -194,12 +218,15 @@ async function scroll(driveScroll = true) {
         previous = now;
         minY = Math.min(minY, window.scrollY);
         maxY = Math.max(maxY, window.scrollY);
-        minViewportHeight = Math.min(minViewportHeight, innerHeight);
+        resize();
         if (driveScroll) {
             const radius = Math.min(460, (document.documentElement.scrollHeight - innerHeight) / 2);
             window.scrollTo(0, Math.round((1 - Math.cos(elapsed / 970)) * radius));
         }
     } while (previous - start < 6200);
+    visibility();
+    removeEventListener('resize', resize);
+    document.removeEventListener('visibilitychange', visibility);
     if (observer) {
         tasks.push(...observer.takeRecords());
         observer.disconnect();
@@ -209,7 +236,8 @@ async function scroll(driveScroll = true) {
     return {frames:frames.length, p50:ms(.5), p95:ms(.95), max:ms(.99999),
         firstCallbackMs:Math.round(firstCallbackMs), maxGapEndEpochMs:Math.round(longestGapAt),
         over100:frames.filter(t => t > 100).length, height:document.documentElement.scrollHeight,
-        travel:Math.round(maxY - minY), minViewportHeight, longTasks:observer ? tasks.length : null,
+        travel:Math.round(maxY - minY), minViewportHeight, viewportResized, pageHidden,
+        longTasks:observer ? tasks.length : null,
         longestTask:observer ? Math.round(Math.max(0, ...tasks.map(t => t.duration))) : null};
 }
 async function run() {
@@ -369,9 +397,7 @@ async function run() {
         const decoder = media.get('kVideoDecoderName');
         const platform = media.get('kIsPlatformVideoDecoder');
         console.log('video', JSON.stringify(result), 'decoder', decoder, 'platform', platform);
-        checkViewport({height:result.minViewportHeight}, minViewportHeight);
-        if (result.viewportResized) throw Error('Viewport changed during playback');
-        if (result.pageHidden) throw Error('Video page was hidden during playback');
+        checkSampleViewport(result, minViewportHeight, 'playback');
         if (!(result.playbackFrames > result.playbackDropped && result.playbackDropped >= 0) ||
             !result.width || !result.height) throw Error('No decoded video during playback');
         if (requireAhb) {
@@ -395,7 +421,7 @@ async function run() {
         await waitForViewport();
         for (const label of ['first', 'steady']) {
             const sample = await evaluate(`(${scroll})()`);
-            checkViewport({height:sample.minViewportHeight}, minViewportHeight);
+            checkSampleViewport(sample, minViewportHeight, 'scrolling');
             if (!sample.frames || !sample.travel) throw Error('No measurable scroll');
             console.log(label, JSON.stringify(sample));
         }
@@ -449,7 +475,7 @@ async function run() {
             if (name in before) sample[name + 'Ms'] = Math.round((value - before[name]) * 1000);
         }
         console.log('scroll', i + 1, JSON.stringify(sample));
-        checkViewport({height:sample.minViewportHeight}, minViewportHeight);
+        checkSampleViewport(sample, minViewportHeight, 'scrolling');
         if (!sample.travel || !sample.frames) throw Error('No measurable scroll on this Bing page');
         if (useGesture) await evaluate('window.scrollTo({top:0,behavior:"instant"})');
     }

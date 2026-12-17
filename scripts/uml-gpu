@@ -134,6 +134,10 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
             binary=/opt/chromium-uml/chrome
             [[ -x $binary ]] || { echo 'Install the optional ARM64 Chromium build first.' >&2; exit 1; }
             export UML_MEDIACODEC=1 UML_DAWN_STAGING=1 UML_VK_API=1.4 UML_VK_DRIVER=${UML_VK_DRIVER:-vulkan}
+            if [[ $platform == wayland && ${UML_ANGLE_VK_WAYLAND:-0} != 1 ]] &&
+                grep -qxF mediacodec-ahb-v1 /opt/chromium-uml/uml-capabilities.txt 2>/dev/null; then
+                export UML_MEDIACODEC_AHB=${UML_MEDIACODEC_AHB:-1}
+            fi
             export LD_LIBRARY_PATH=/usr/local/lib/uml-vk14${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
             export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml14.json VK_ICD_FILENAMES=/usr/local/lib/uml-gpu/uml14.json
             set -- "$binary" --user-data-dir="$profile-uml" --no-first-run "${flags[@]}" "$@"

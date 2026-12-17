@@ -18,6 +18,7 @@ REQUIRED = PROGRAMS | LIBRARIES | {
 }
 CAPABILITIES = 'uml-capabilities.txt'
 VIEWPORT = b'wayland-egl-viewport-v1\n'
+CAPABILITY_SETS = {VIEWPORT, VIEWPORT + b'mediacodec-ahb-v1\n'}
 SNAPSHOTS = {'snapshot_blob.bin', 'v8_context_snapshot.bin'}
 
 
@@ -36,7 +37,8 @@ def unpack(stream, stage):
             target = stage / name
             with archive.extractfile(entry) as src, target.open('xb') as dest:
                 shutil.copyfileobj(src, dest, 1024 * 1024)
-            if name == CAPABILITIES and (entry.size != len(VIEWPORT) or target.read_bytes() != VIEWPORT):
+            if name == CAPABILITIES and (entry.size > max(map(len, CAPABILITY_SETS)) or
+                                        target.read_bytes() not in CAPABILITY_SETS):
                 raise ValueError('Unexpected Chromium capabilities')
             if name in PROGRAMS | LIBRARIES:
                 with target.open('rb') as file:

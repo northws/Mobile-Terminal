@@ -77,6 +77,17 @@ class BrowserInstallTest(unittest.TestCase):
         self.assertEqual((self.target / name).read_bytes(), payload)
         self.assertEqual(stat.S_IMODE((self.target / name).stat().st_mode), 0o644)
 
+    def test_ahb_capability(self):
+        name = browser['CAPABILITIES']
+        extra = ['snapshot_blob.bin', name]
+        for wrong in [b'mediacodec-ahb-v1\n', b'wayland-egl-viewport-v1\nmediacodec-ahb-v2\n']:
+            with self.assertRaisesRegex(ValueError, 'Unexpected Chromium capabilities'):
+                browser['install'](self.guest, self.tar, self.archive(extra, capabilities=wrong))
+        payload = b'wayland-egl-viewport-v1\nmediacodec-ahb-v1\n'
+        digest = self.archive(extra, capabilities=payload)
+        browser['install'](self.guest, self.tar, digest)
+        self.assertEqual((self.target / name).read_bytes(), payload)
+
     def test_unexpected_entries(self):
         for name in ['chrome', '../outside', 'locales/../unexpected.pak']:
             digest = self.archive(['v8_context_snapshot.bin', name])

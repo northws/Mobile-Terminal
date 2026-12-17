@@ -5,7 +5,19 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const SharedImageReport = require('./benchmark-uml-chromium.cjs');
-const {checkViewport, videoPage} = SharedImageReport;
+const {checkViewport, checkSampleViewport, benchmarkEnv, videoPage} = SharedImageReport;
+for (const override of ['0', '1']) {
+    const env = Object.freeze({UML_MEDIACODEC_AHB:override, PATH:'test'});
+    assert.deepEqual(benchmarkEnv('uml-default-video', env), {PATH:'test', UML_MEDIACODEC_STATS:'1'});
+    assert.equal(benchmarkEnv('uml-video', env).UML_MEDIACODEC_AHB, '0');
+    assert.equal(benchmarkEnv('uml-ahb-video', env).UML_MEDIACODEC_AHB, '1');
+    assert.equal(benchmarkEnv('uml-maxprobe', env), env);
+}
+const sample = {minViewportHeight:695, viewportResized:false, pageHidden:false};
+assert.doesNotThrow(() => checkSampleViewport(sample, 680, 'scrolling'));
+assert.throws(() => checkSampleViewport({...sample, viewportResized:true}, 680, 'scrolling'), /Viewport changed/);
+assert.throws(() => checkSampleViewport({...sample, pageHidden:true}, 680, 'playback'), /hidden/);
+assert.throws(() => checkSampleViewport({...sample, minViewportHeight:404}, 680, 'scrolling'), /viewport height/);
 assert.doesNotThrow(() => checkViewport({height:695}, 680));
 assert.throws(() => checkViewport({height:321}, 680), /viewport height/);
 assert.throws(() => checkViewport({}, 680), /viewport height/);

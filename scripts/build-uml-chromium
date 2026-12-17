@@ -124,7 +124,7 @@ for f in chrome chrome_sandbox chrome_crashpad_handler libEGL.so libGLESv2.so li
     aarch64-linux-gnu-strip --strip-unneeded -o "$stage/${f/chrome_sandbox/chrome-sandbox}" "$f"
 done
 chmod 755 "$stage/"{chrome,chrome-sandbox,chrome_crashpad_handler}
-printf 'wayland-egl-viewport-v1\n' >"$stage/uml-capabilities.txt"
+printf '%s\n' wayland-egl-viewport-v1 mediacodec-ahb-v1 >"$stage/uml-capabilities.txt"
 install -d -m755 "$stage/locales"
 install -m644 locales/*.pak "$stage/locales/"
 install -m644 icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak vk_swiftshader_icd.json "$stage/"

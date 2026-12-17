@@ -1,6 +1,6 @@
 # UML 下的 Chromium GPU
 
-Beta16 调试 APK 的新盘同时保留 Debian Chromium 和重编的 Chromium ARM64 156.0.8078.149。原生 Wayland 下，程序坞「Chromium GPU」检测到 `/opt/chromium-uml/chrome` 后使用重编版，默认走 ANGLE GLES 和 VirGL。普通「Chromium」使用 Debian 版。覆盖安装 APK 保留旧磁盘和浏览器配置。本文的 `uml-` 测试模式选择重编版，其他模式选择 Debian 版。
+最终 Beta17 调试 APK 的新盘同时保留 Debian Chromium 和重编的 Chromium ARM64 156.0.8078.149。原生 Wayland 下，程序坞「Chromium GPU」检测到 `/opt/chromium-uml/chrome` 后使用重编版，默认走 ANGLE GLES 和 VirGL。普通「Chromium」使用 Debian 版。覆盖安装 APK 保留旧磁盘和浏览器配置。旧盘可选择[单独安装重编版](#在已有测试盘上试用)。本文的 `uml-` 测试模式选择重编版，其他模式选择 Debian 版。
 
 先在「设置 → 硬件加速」选择原生 Wayland。需要 Vulkan 时，在关机状态同时启用「客体 Vulkan ICD」。启动「VirGL 加速」，关闭示例窗口，保留控制台。旧盘请先[更新客体工具和启动脚本](uml-runtime.md#旧盘启用原生-wayland)。这些实验入口使用进程内 GPU，保留渲染进程沙箱，限可信客体。
 
@@ -21,7 +21,7 @@ done
 
 脚本还记录每轮网页长任务数量、最长耗时，以及 CDP 渲染进程的 Task、Script、Layout、RecalcStyle 累计时间差，单位为毫秒。各项可能重叠，不能相加。
 
-在电脑模式用 `UML_BENCH_SCROLL_GESTURE=1` 可改用 CDP 鼠标滚轮手势。脚本继续通过 `requestAnimationFrame` 计时。报告分别比较鼠标手势与页面脚本滚动，因为两种方法触发的网页工作不同。两者都应等待软键盘收起，配合 `UML_BENCH_MIN_VIEWPORT_HEIGHT` 拒绝缩小的视口。
+在电脑模式用 `UML_BENCH_SCROLL_GESTURE=1` 可改用 CDP 鼠标滚轮手势。脚本继续通过 `requestAnimationFrame` 计时。报告分别比较鼠标手势与页面脚本滚动，因为两种方法触发的网页工作不同。两者都应等待软键盘收起，配合 `UML_BENCH_MIN_VIEWPORT_HEIGHT` 拒绝缩小的视口。滚动计时期间，页面转入后台、窗口尺寸变化或设备像素比改变都会使该轮失败。
 
 `travel` 记录每轮实际观察到的最大与最小 `scrollY` 之差，单位为 CSS 像素。首页内容只有一屏时，脚本保留加载数据，并以非零状态结束。可另用 `results` 访问 `https://cn.bing.com/search?q=Chromium`，等 6 秒后滚动。搜索结果和首页分开比较。`uml-www`、`uml-cn` 和 `uml-results` 运行相同测试，使用 `/opt/chromium-uml` 中的重编版。
 
@@ -33,11 +33,11 @@ done
 uml-wayland env UML_BENCH_MIN_VIEWPORT_HEIGHT=680 /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-maxprobe
 ```
 
-同时检查 `UmlDisplay wayland` 的实际 AHB 尺寸、`fallback` 计数和 `UML-WL direct`。滚动回调时间只反映浏览器侧。新版 Chromium ARM64 的 EGL 提交支持分数缩放，离线归档包含 `uml-capabilities.txt` 时启动器才启用该特性。用 `UML_CHROMIUM_FRACTIONAL=0` 对照整数缩放。Debian Chromium、旧重编版和 Electron 沿用整数路径。
+同时检查 `UmlDisplay wayland` 的实际 AHB 尺寸、`fallback` 计数和 `UML-WL direct`。滚动回调时间只反映浏览器侧。新版 Chromium ARM64 的 ANGLE GLES 窗口支持 EGL 分数缩放，启动器通过归档 `uml-capabilities.txt` 中的 `wayland-egl-viewport-v1` 启用该特性。用 `UML_CHROMIUM_FRACTIONAL=0` 对照整数缩放。Debian Chromium、没有该标记的旧重编版、ANGLE Vulkan 和 Electron 沿用整数路径。
 
 ## WebGL 和 ANGLE
 
-`webgl` 和 `uml-webgl` 分别用 Debian 版和重编版测试 WebGL 1 和 2。两个上下文均须报告 Adreno，读回预期的蓝、绿两帧，在动画开始后仍保持有效，并且浏览器须开启 GPU 合成和光栅化。第三条额外要求 ANGLE 的两个渲染器字符串都包含 Vulkan。可以将 `vulkan` 改为 `turnip` 另测。脚本将 ANGLE 的窗口创建失败和 Vulkan 内部错误计为失败。仍须核对实际窗口、Android 日志和关闭过程，避免仅凭离屏像素判定成功。
+`webgl` 和 `uml-webgl` 分别用 Debian 版和重编版测试 WebGL 1 和 2。两个上下文均须报告 Adreno，读回预期的蓝、绿两帧，在动画开始后仍保持有效，并且浏览器须开启 GPU 合成和光栅化。第三条额外要求 ANGLE 的两个渲染器字符串都包含 Vulkan。可以将 `vulkan` 改为 `turnip` 另测。脚本将 ANGLE 的窗口创建失败和 Vulkan 内部错误计为失败。仍须核对实际窗口、Android 日志和关闭过程，避免仅凭离屏像素判定成功。ANGLE Vulkan 窗口受[客体 Vulkan WSI](uml-runtime.md#vulkan-和-turnip-的范围)尺寸限制，验收时记录实际尺寸和 `bgra=1`、`sent=1`。`chrome://gpu` 的独立 Vulkan 项可以显示禁用。
 
 ```sh
 uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" webgl
@@ -45,9 +45,11 @@ uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-webgl
 uml-wayland env UML_VK_DRIVER=vulkan UML_ANGLE_VK_WAYLAND=1 /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-webgl
 ```
 
+Electron 可从程序坞点「Electron GPU」，或在控制台运行 `uml-wayland uml-gpu --electron`。内置测试页没有输入框，显示 Adreno、WebGL 1/2 验色及 GPU 合成和光栅化状态。普通 Electron 示例的输入框会自动聚焦，适合另行测试软键盘。Electron 45.7.0 的实测覆盖 ANGLE GLES 和正常关窗，未覆盖 Electron 的 Vulkan、WebGPU 和网页 MediaCodec AHB 路径。
+
 ## 浏览器 WebGPU
 
-重编版的浏览器测试使用 Dawn Vulkan 和 ANGLE GLES。启动器启用 `UML_DAWN_STAGING=1`，通过 Skia 复制纹理。按下文自动测试或直接打开测试页。切换驱动前先正常关闭所有重编版窗口。
+重编版的浏览器测试使用 Dawn Vulkan 和 ANGLE GLES。启动器启用 `UML_DAWN_STAGING=1`，通过 Skia 复制纹理。按下文自动测试或直接打开测试页。切换驱动前先正常关闭所有重编版窗口。测试页显示的渲染器属于 WebGL 2，搭配宿主日志确认 Dawn 实际使用的 Vulkan 驱动。另用 [Vulkan WSI 窗口测试](uml-runtime.md#vulkan-和-turnip-的范围)验收客体交换链。
 
 ```sh
 uml-wayland env UML_VK_DRIVER=vulkan uml-gpu --chromium-uml file:///usr/local/lib/uml-gpu/webgpu.html
@@ -108,7 +110,7 @@ uml-wayland uml-gpu --chromium-video-ahb 1280 720 24 /tmp/avc720.h264
 
 两条命令都用 Android MediaCodec 解码，第二条额外打开 Debian Chromium 控制页。Android 独立图层显示视频。检查图像、播放时长、解码器名、`submitted=96 committed=96 pixel_bytes=0` 和页面报告。合成器提交回调只证明事务已接收，实际呈现需另查 SurfaceFlinger 的 `UML-AVC` 图层。Android 可选择硬件叠加或 GPU 合成。两种入口均要求逐行、固定帧率 Annex B，暂不支持音频和跳转。关闭控制页或点击「停止播放」可中止播放。
 
-若要单独检查网页解码，另准备 `desktop` 可读的 H.264 MP4，例如 `/tmp/clip.mp4`。脚本使用 Chromium 的原生视频文档，暂停后跳到中点，等待跳转完成，再回到开头播放至结束。它记录总帧数、丢帧数，通过 DevTools 的 Media 事件检查解码器名字和平台状态。只有总帧数大于丢帧数且报告 `MediaCodecVideoDecoder` 和 `platform true` 才返回成功。Debian 版作为软件对照，应返回非零。通过选择器导入上面生成的 MP4。`frames` 和 `dropped` 包含跳转期间的解码。`playbackFrames` 和 `playbackDropped` 取回到开头后、开始播放前至结束的计数差，`playbackMs` 是这段播放的实际耗时。不要把总计直接除以 96。较小的视频可能选择软件解码，352×288 样本实测使用 FFmpeg。
+若要单独检查网页解码，另准备 `desktop` 可读的 H.264 MP4，例如 `/tmp/clip.mp4`。脚本在客体回环地址提供含 `<video>` 的网页，暂停后跳到中点，等待跳转完成，再回到开头播放至结束。它记录总帧数、丢帧数，通过 DevTools 的 Media 事件检查解码器名字和平台状态。要求计时区间内 `playbackFrames > playbackDropped`，并报告 `MediaCodecVideoDecoder` 和 `platform true`。Debian 版作为软件对照，应返回非零。通过选择器导入上面生成的 MP4。`frames` 和 `dropped` 包含跳转期间的解码。`playbackFrames` 和 `playbackDropped` 取回到开头后、开始播放前至结束的计数差，`playbackMs` 是这段播放的实际耗时。不要把总计直接除以 96。较小的视频可能选择软件解码，352×288 样本实测使用 FFmpeg。
 
 ```sh
 install -m 644 /host/Downloads/avc720.mp4 /tmp/clip.mp4
@@ -142,20 +144,21 @@ uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless UML_VIDEO_NO_READBA
 
 ### 网页 SharedImage 实验入口
 
-此入口需要同时更新 Android 宿主、客体 Mesa 和包含 `chromium-uml-shared-image.patch` 的 Chromium ARM64。之前的 Chromium 156 归档不含该补丁。使用带色条的 `testsrc2` 720p MP4 和最新 `scripts/benchmark-uml-chromium.cjs`，从已关闭所有重编版窗口的测试环境运行。
+此路径需要同时更新 Android 宿主、客体 Mesa 和包含 `chromium-uml-shared-image.patch` 的 Chromium ARM64。配套启动器在原生 Wayland 的 ANGLE GLES 路径检测到 `mediacodec-ahb-v1` 标记时，默认设置 `UML_MEDIACODEC_AHB=1`。Android 宿主另行检查版本，只有 Android 13（API 33）及以上才接受模式 6。使用带色条的 `testsrc2` 720p MP4 和最新 `scripts/benchmark-uml-chromium.cjs`，先关闭所有重编版窗口。下列命令按最终真机测试顺序执行两次默认播放，中间强制一次模式 4。
 
 ```sh
-for mode in uml-video uml-ahb-video; do
+for mode in uml-default-video uml-video uml-default-video; do
     uml-wayland env UML_BENCH_MIN_VIEWPORT_HEIGHT=680 UML_BENCH_TEST_PATTERN=1 \
         /usr/local/lib/uml-webgpu/node "$bench/test.cjs" "$mode" /tmp/clip.mp4
 done
 ```
 
-- 两个模式使用同一浏览器、窗口、测试片段和 Wayland 缩放。先收起自动弹出的软键盘。`680` 是荣耀平板最大化时的最低 CSS 视口高度，其他设备按实际高度调整。脚本记录完整尺寸，播放中视口改变或页面进入后台会使本轮失败。视频通过客体回环地址上的 `<video>` 播放。设 `UML_BENCH_TEST_PATTERN=1` 后，两组都在暂停和计时区间外用 32×18 画布确认测试画面有颜色。
-- 脚本分别为 `uml-video` 和 `uml-ahb-video` 强制选择模式 4 和模式 6，并打开解码诊断。它检查 GPU 合成、光栅化和 MediaCodec 平台解码器。模式 6 还要求最后一条流的 SharedImage 数覆盖播放区间，且日志没有回退或像素回传。从最后一次跳转结束到播放完毕，`getVideoPlaybackQuality()` 的差值给出浏览器报告的帧数和丢帧数。`requestVideoFrameCallback()` 另记录合成器提交和浏览器回调间隔。仍需对照宿主 `UmlMedia` 和直显日志。解码数、回调数、合成器提交数和面板呈现时间属于不同指标。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 回归视口、视频范围请求和模式 6 计数。
-- Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。探测或握手失败时可在送入首个访问单元之前重开模式 4。默认不设 AHB 开关时也使用模式 4。流中导入失败时报告解码错误，当前实例下一次初始化禁用模式 6，避免在帧间切换后丢失参考图像。
+- 各组使用同一浏览器、窗口、测试片段和 Wayland 缩放。若软键盘自动弹出，先收起。`680` 是荣耀平板最大化时的最低 CSS 视口高度，其他设备按实际高度调整。脚本记录完整尺寸，播放中视口改变或页面进入后台会使本轮失败。视频通过客体回环地址上的 `<video>` 播放。设 `UML_BENCH_TEST_PATTERN=1` 后，各组都在暂停和计时区间外用 32×18 画布确认测试画面有颜色。
+- `uml-default-video` 清除从外部继承的 `UML_MEDIACODEC_AHB`，让启动器自行选择并要求模式 6 成功。`uml-video` 显式关闭此开关。若需单独验证显式启用，用 `uml-ahb-video`。脚本检查 GPU 合成、光栅化和 MediaCodec 平台解码器。模式 6 还要求最后一条流的 SharedImage 数覆盖播放区间，且日志没有回退或像素回传。从最后一次跳转结束到播放完毕，`getVideoPlaybackQuality()` 的差值给出浏览器报告的帧数和丢帧数。`requestVideoFrameCallback()` 另记录合成器提交和浏览器回调间隔。仍需对照宿主 `UmlMedia` 和直显日志。解码数、回调数、合成器提交数和面板呈现时间属于不同指标。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 回归视口、视频范围请求和模式 6 计数。
+- Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。探测或握手失败时可在送入首个访问单元前重开模式 4。早期重编归档的 MediaCodec 网页解码沿用模式 4。流中导入失败时报告解码错误，当前实例下一次初始化禁用模式 6，避免在帧间切换后丢失参考图像。
 - UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。解码线程每读到一枚令牌就向 GPU 序列提交一次导入，不等待 EOS 批次全部到达。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，收到 Mojo 消费者释放的 `SyncToken` 后销毁对应资源。
-- 该路径的目标是让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，每帧单独创建 SharedImage。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。
+- 该路径让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，每帧单独创建 SharedImage。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。
+- 荣耀 MagicPad3 Pro 13.3 的最终隔离包测试使用 1219×695 CSS 视口、DPR 2.625 和同一段 720p、24 fps H.264。两次默认模式 6 在计时区间均为 0/92 丢帧，两轮最后一条流各输出 96 个 SharedImage，`pixel_bytes=0`。中间强制模式 4 为 47/92 丢帧。宿主日志确认 Vulkan YCbCr 转换和 SurfaceControl 整窗呈现。显式启用模式 6 的结果来自先前的独立对照。详见[本次真机记录](verification.md)，其中未测量面板逐帧呈现。
 
 ## 交叉编译 Chromium ARM64 和 ANGLE
 
@@ -174,9 +177,9 @@ bash scripts/build-uml-chromium
 - 构建使用 Debian 的 GN 配置、Clang 22、Rust、ARM64 交叉库及 `qemu-aarch64`。`chromium-uml-cross.patch` 让 libphonenumber 也使用 Debian 的 `HOST_EXEC_WRAPPER` 调用目标架构 Brotli。`--objects` 构建 ANGLE Vulkan 后端、Ozone Wayland、WebGPU 和 Mojo 媒体对象，并生成 `/src/uml-chromium-va`。该 ARM64 探针在 UML 中检验 V8 沙箱配置和无物理提交的地址预留。ANGLE 主要静态链接，不能仅替换 `libEGL.so`、`libGLESv2.so`。
 - `chromium-uml-v8-va.patch` 为该 Linux ARM64 构建选择 V8 已有的 39 位用户地址空间配置，沙箱 128 GiB，保留两侧保护区与 TypedArray 访问掩码。UML 客体的 `TASK_SIZE` 小于普通 Linux ARM64 的 1 TiB 沙箱。WebGPU 共享传输缓冲区使用 `gin::GetSharedMemoryMapperForArrayBuffers()`，部分预留时可能找不到可映射的地址。本版在新的浏览器配置目录实测通过 WebGPU 计算与画布测试，尚未覆盖所有进程布局。
 - `chromium-uml-dawn.patch` 在 `UML_DAWN_STAGING=1` 下允许 GL 合成器尝试 Vulkan 适配器，在 Linux 的 ANGLE GL 路径允许不含 storage 用途的 WebGPU 交换链使用 GL 纹理，通过 Skia 拷贝交换图像。保留 Dawn 适配器检查，未声明跨内核 dma-buf 或同步 FD 共享。这条路径会复制像素。
-- `chromium-uml-mediacodec.patch` 和 `uml_video_decoder.h` 在专用 ARM64 V4L2 构建中默认开启 `AcceleratedVideoDecoder`，使渲染进程可以请求硬件解码。在 `UML_MEDIACODEC=1` 下给 Linux GPU 媒体服务增加 H.264 解码器，使用独立序列连接 UMV1 模式 4。范围为未加密、非低延迟的 Baseline、Main、High，偶数可见尺寸，最高 1920×1080。720p MP4 已在真机验证解码器选择、跳转、暂停继续和 EOS。错误回退仍需单独验证。`--chromium-video` 单独播放成功不能说明网页已使用硬件解码。
+- `chromium-uml-mediacodec.patch` 和 `uml_video_decoder.h` 在专用 ARM64 V4L2 构建中默认开启 `AcceleratedVideoDecoder`，使渲染进程可以请求硬件解码。在 `UML_MEDIACODEC=1` 下给 Linux GPU 媒体服务增加 H.264 解码器，使用独立序列连接 UMV1 模式 4 或 6。范围为未加密、非低延迟的 Baseline、Main、High，偶数可见尺寸，最高 1920×1080。720p MP4 已在真机验证解码器选择、跳转、暂停继续和 EOS。错误回退仍需单独验证。`--chromium-video` 单独播放成功不能说明网页已使用硬件解码。
 
-`--objects` 包含 ANGLE 私有导入函数、GPU 共享图像服务和 GPU 媒体服务三个目标。ARM64 对象编译只验证这些源文件与目标头文件、编译选项相容。完整浏览器还需链接、打包并运行上面的 `uml-ahb-video`。升级前请核对实际归档摘要。
+`--objects` 包含 ANGLE 私有导入函数、GPU 共享图像服务和 GPU 媒体服务三个目标。ARM64 对象编译只验证这些源文件与目标头文件、编译选项相容。自行构建完整浏览器时，还需链接、打包并运行上面的 `uml-default-video` 和 `uml-video` 对照。升级前请核对实际归档摘要。
 
 ### 离线装入新磁盘
 
@@ -192,20 +195,41 @@ bash scripts/build-debug
 
 ### 在已有测试盘上试用
 
-先备份原盘，按[旧盘升级说明](uml-runtime.md#旧盘启用原生-wayland)更新 `/umarm-init` 和客体 ICD。再用系统选择器导入 `scripts/install-uml-chromium.py` 和可信构建的 `chromium-uml.tar`。以下摘要对应本次 beta15 构建。自行构建请独立核对后替换。临时副本与安装目录合计需要约 800 MiB 可用空间。安装器拒绝覆盖已有 `/opt/chromium-uml`。从 `desktop` 控制台执行，检查命令成功后再启动浏览器。
+APK 更新保留已有磁盘和浏览器配置。若要在旧盘启用这版浏览器，先备份原盘，按[旧盘升级说明](uml-runtime.md#旧盘启用原生-wayland)更新 `/umarm-init`、客体 Mesa 和 Vulkan ICD。再用系统选择器导入 `scripts/install-uml-chromium.py` 和可信构建的 `chromium-uml.tar`。下列 SHA-256 对应最终 Beta17 的 401,745,920 字节归档及配套安装器。自行构建请独立核对后替换。
+
+关闭所有重编版 Chromium 窗口，确认进程已退出。临时归档与新安装合计需要约 800 MiB 可用空间。以下命令先在 `/opt` 下暂存和检查新版本，再切换生效。已有 `/opt/chromium-uml` 会保留在独立备份目录。用户配置和 Debian Chromium 保持原样。从 `desktop` 控制台执行，检查命令成功后再启动浏览器。
 
 ```sh
 sudo -n bash <<'ROOT'
 set -eu
+umask 022
 stage=$(mktemp -d /opt/.browser.XXXXXXXX)
-trap 'rm -f "$stage/install-uml-chromium.py" "$stage/chromium-uml.tar"; rmdir "$stage"' EXIT
+trap 'rm -rf -- "${stage:?}"' EXIT
 cd "$stage"
 cp /host/Downloads/{install-uml-chromium.py,chromium-uml.tar} .
-echo 'e87904b97e301b5d648423388d38c6ff85afd6ca30a944ee6094bc2cdd10cc6e  install-uml-chromium.py' | sha256sum -c -
-/usr/bin/python3 -I ./install-uml-chromium.py / ./chromium-uml.tar 2fa5891e4ab4f3b332d9bb9a9e91b7bf10f64d765cd3821416726cc81b3fe6b7
-/lib/ld-linux-aarch64.so.1 --list /opt/chromium-uml/chrome
+echo '2a434cca397f68162080941d5b9f38bf657b778e70fbe6430d3ab10d12999184  install-uml-chromium.py' | sha256sum -c -
+mkdir opt
+/usr/bin/python3 -I ./install-uml-chromium.py "$stage" ./chromium-uml.tar d15acb6296f8c9b670080687f83be4bfd0f757de0dcb045114573b3ebcf8c209
+candidate=$stage/opt/chromium-uml
+/lib/ld-linux-aarch64.so.1 --library-path /usr/local/lib/uml-gpu:/usr/local/lib/uml-vk14 --list "$candidate/chrome"
+target=/opt/chromium-uml
+if test -e "$target" || test -L "$target"; then
+    test -d "$target" && test ! -L "$target" || exit 1
+    backup=$(mktemp -d /opt/chromium-uml-backup.XXXXXXXX)
+    mv -T -- "$target" "$backup/chromium-uml"
+    if ! mv -T -- "$candidate" "$target"; then
+        mv -T -- "$backup/chromium-uml" "$target"
+        exit 1
+    fi
+    printf 'Previous Chromium saved at %s\n' "$backup/chromium-uml"
+else
+    mv -T -- "$candidate" "$target"
+fi
+cat "$target/archive.sha256"
 ROOT
 ```
+
+如需恢复，先退出重编版浏览器，将当前 `/opt/chromium-uml` 移到另一个空闲路径，再把命令输出的备份目录中的 `chromium-uml` 移回 `/opt/chromium-uml`。
 
 ```sh
 uml-wayland env UML_VK_DRIVER=vulkan uml-gpu --chromium-uml file:///usr/local/lib/uml-gpu/webgpu.html
