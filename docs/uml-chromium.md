@@ -139,10 +139,14 @@ uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless UML_VIDEO_NO_READBA
 此入口需要同时更新 Android 宿主、客体 Mesa 和包含 `chromium-uml-shared-image.patch` 的 Chromium ARM64。之前的 Chromium 156 归档不含该补丁。使用带色条的 `testsrc2` 720p MP4 和最新 `scripts/benchmark-uml-chromium.cjs`，从已关闭所有重编版窗口的测试环境运行。
 
 ```sh
-uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-ahb-video /tmp/clip.mp4
+for mode in uml-video uml-ahb-video; do
+    uml-wayland env UML_BENCH_MIN_VIEWPORT_HEIGHT=680 UML_BENCH_TEST_PATTERN=1 \
+        /usr/local/lib/uml-webgpu/node "$bench/test.cjs" "$mode" /tmp/clip.mp4
+done
 ```
 
-- 脚本给独立浏览器进程设置 `UML_MEDIACODEC_AHB=1` 和 `UML_MEDIACODEC_STATS=1`。它检查 GPU 合成、光栅化、MediaCodec 平台解码器和 UMV1 模式 6 的 SharedImage 计数。暂停在中点时对画布做一次 32×18 诊断取样以排除黑帧，取样在播放计时之外。回退、无模式 6 记录、最后一条流的共享图像数不足或解码器报告回传像素都会失败。`uml-video` 强制使用模式 4 对照。播放区间从最后一次跳转结束开始，脚本用结束时同一次 `getVideoPlaybackQuality()` 结果减去起始值。另核对宿主的 `UmlMedia` 统计及 `playbackDropped`。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 检查计数与回退判断。解码完成数和提交数不能证明每帧都已显示。
+- 两个模式使用同一浏览器、窗口、测试片段和 Wayland 缩放。先收起自动弹出的软键盘。`680` 是荣耀平板最大化时的最低 CSS 视口高度，其他设备按实际高度调整。脚本记录完整尺寸，播放中视口改变或页面进入后台会使本轮失败。视频通过客体回环地址上的 `<video>` 播放。设 `UML_BENCH_TEST_PATTERN=1` 后，两组都在暂停和计时区间外用 32×18 画布确认测试画面有颜色。
+- 脚本分别为 `uml-video` 和 `uml-ahb-video` 强制选择模式 4 和模式 6，并打开解码诊断。它检查 GPU 合成、光栅化和 MediaCodec 平台解码器。模式 6 还要求最后一条流的 SharedImage 数覆盖播放区间，且日志没有回退或像素回传。从最后一次跳转结束到播放完毕，`getVideoPlaybackQuality()` 的差值给出浏览器报告的帧数和丢帧数。`requestVideoFrameCallback()` 另记录合成器提交和浏览器回调间隔。仍需对照宿主 `UmlMedia` 和直显日志。解码数、回调数、合成器提交数和面板呈现时间属于不同指标。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 回归视口、视频范围请求和模式 6 计数。
 - Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。探测或握手失败时可在送入首个访问单元之前重开模式 4。默认不设 AHB 开关时也使用模式 4。流中导入失败时报告解码错误，当前实例下一次初始化禁用模式 6，避免在帧间切换后丢失参考图像。
 - UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。解码线程每读到一枚令牌就向 GPU 序列提交一次导入，不等待 EOS 批次全部到达。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，收到 Mojo 消费者释放的 `SyncToken` 后销毁对应资源。
 - 该路径的目标是让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，每帧单独创建 SharedImage。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。

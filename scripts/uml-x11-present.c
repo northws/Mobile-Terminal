@@ -2,6 +2,7 @@
  * Keep the transfer inside Android. Never open a caller-selected display. */
 #include <sys/un.h>
 #include "uml-scanout-limits.h"
+#include <stdio.h>
 #include <xcb/xcb.h>
 #ifdef __ANDROID__
 #include "uml-send-frame.c"

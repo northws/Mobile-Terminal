@@ -5,6 +5,59 @@ const fs = require('node:fs');
 const {spawn} = require('node:child_process');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {once} = require('node:events');
+// Use a real <video> document and keep its fixture on the same origin so the
+// paused color check can read canvas without bypassing Chromium's file policy.
+async function videoPage(file) {
+    const size = fs.statSync(file).size;
+    const server = require('node:http').createServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/') {
+            res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'});
+            res.end('<!doctype html><title>UML video test</title><style>' +
+                'body{margin:0;background:black;display:grid;place-items:center;height:100dvh}' +
+                'video{max-width:100vw;max-height:100dvh}</style>' +
+                '<video preload="auto" muted playsinline src="/sample.mp4"></video>');
+            return;
+        }
+        if (req.url !== '/sample.mp4' || !['GET', 'HEAD'].includes(req.method)) {
+            res.writeHead(404).end();
+            return;
+        }
+        const headers = {'Content-Type':'video/mp4', 'Accept-Ranges':'bytes', 'Cache-Control':'no-store'};
+        let start = 0, end = size - 1, status = 200;
+        if (req.method === 'GET' && req.headers.range) {
+            const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
+            start = match ? Number(match[1]) : size;
+            end = match?.[2] ? Math.min(end, Number(match[2])) : end;
+            if (start > end) {
+                res.writeHead(416, {'Content-Range':`bytes */${size}`}).end();
+                return;
+            }
+            status = 206;
+            headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+        }
+        headers['Content-Length'] = end - start + 1;
+        res.writeHead(status, headers);
+        if (req.method === 'HEAD') res.end();
+        else {
+            const stream = fs.createReadStream(file, {start, end});
+            stream.on('error', error => res.destroy(error));
+            res.on('close', () => stream.destroy());
+            stream.pipe(res);
+        }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server;
+}
+function viewport() {
+    return {width:innerWidth, height:innerHeight, dpr:devicePixelRatio, outerWidth, outerHeight};
+}
+function checkViewport(view, minHeight) {
+    if (!Number.isSafeInteger(minHeight) || minHeight < 0 ||
+        !Number.isFinite(view?.height) || view.height < minHeight) {
+        throw Error('Unexpected viewport height. Check window size and keyboard visibility.');
+    }
+}
 // This script is copied into the guest by itself. Keep the mode 6 report
 // reader self-contained and export it for the host-side regression test.
 class SharedImageReport {
@@ -28,6 +81,8 @@ class SharedImageReport {
 }
 if (require.main !== module) {
     module.exports = SharedImageReport;
+    module.exports.checkViewport = checkViewport;
+    module.exports.videoPage = videoPage;
     return;
 }
 const mode = process.argv[2] || 'cn';
@@ -41,14 +96,17 @@ const commands = new Map([
 ]);
 if (!commands.has(mode)) throw Error(`Expected one of ${[...commands.keys()].join(', ')}`);
 let clip;
+let fixtureServer;
 if (mode.endsWith('video')) {
     const file = process.argv[3];
     if (!file?.startsWith('/') || !fs.statSync(file).isFile()) throw Error('Expected an absolute MP4 file path');
-    clip = require('node:url').pathToFileURL(file).href;
+    clip = file;
 }
 const media = new Map();
 const angleVulkan = process.env.UML_ANGLE_VK_WAYLAND === '1' && mode === 'uml-webgl';
 const requireAhb = mode === 'uml-ahb-video';
+const checkPattern = requireAhb || process.env.UML_BENCH_TEST_PATTERN === '1';
+const minViewportHeight = Number(process.env.UML_BENCH_MIN_VIEWPORT_HEIGHT || 0);
 const report = new SharedImageReport();
 const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
@@ -115,6 +173,8 @@ async function scroll() {
     const start = performance.now();
     let previous = start;
     let minY = window.scrollY, maxY = minY;
+    let minViewportHeight = innerHeight;
+    let firstCallbackMs = null, longestGap = -1, longestGapAt = null;
     const frames = [];
     const tasks = [];
     const observer = PerformanceObserver.supportedEntryTypes.includes('longtask')
@@ -123,10 +183,18 @@ async function scroll() {
     do {
         const now = await new Promise(requestAnimationFrame);
         const elapsed = now - start;
-        if (previous !== start) frames.push(now - previous);
+        if (previous !== start) {
+            const gap = now - previous;
+            frames.push(gap);
+            if (gap > longestGap) {
+                longestGap = gap;
+                longestGapAt = performance.timeOrigin + now;
+            }
+        } else firstCallbackMs = performance.now() - start;
         previous = now;
         minY = Math.min(minY, window.scrollY);
         maxY = Math.max(maxY, window.scrollY);
+        minViewportHeight = Math.min(minViewportHeight, innerHeight);
         const radius = Math.min(460, (document.documentElement.scrollHeight - innerHeight) / 2);
         window.scrollTo(0, Math.round((1 - Math.cos(elapsed / 970)) * radius));
     } while (previous - start < 6200);
@@ -137,8 +205,9 @@ async function scroll() {
     frames.sort((a, b) => a - b);
     const ms = pct => frames.length ? Math.round(frames[Math.floor(frames.length * pct)]) : null;
     return {frames:frames.length, p50:ms(.5), p95:ms(.95), max:ms(.99999),
+        firstCallbackMs:Math.round(firstCallbackMs), maxGapEndEpochMs:Math.round(longestGapAt),
         over100:frames.filter(t => t > 100).length, height:document.documentElement.scrollHeight,
-        travel:Math.round(maxY - minY), longTasks:observer ? tasks.length : null,
+        travel:Math.round(maxY - minY), minViewportHeight, longTasks:observer ? tasks.length : null,
         longestTask:observer ? Math.round(Math.max(0, ...tasks.map(t => t.duration))) : null};
 }
 async function run() {
@@ -150,8 +219,21 @@ async function run() {
     const session = (await rpc('Target.attachToTarget', {targetId:page.targetId, flatten:true})).sessionId;
     async function evaluate(expression) {
         const reply = await rpc('Runtime.evaluate', {expression, returnByValue:true, awaitPromise:true}, session);
-        if (reply.exceptionDetails) throw Error('Page evaluation failed');
+        if (reply.exceptionDetails) {
+            const reason = clip ? reply.exceptionDetails.exception?.description?.split('\n', 1)[0] : '';
+            throw Error(reason ? `Video test page evaluation failed (${reason})` : 'Page evaluation failed');
+        }
         return reply.result.value;
+    }
+    async function waitForViewport() {
+        let view;
+        for (let i = 0; i < 16; ++i) {
+            view = await evaluate(`(${viewport})()`);
+            if (view.height >= minViewportHeight) break;
+            await sleep(400);
+        }
+        console.log('viewport', JSON.stringify(view));
+        checkViewport(view, minViewportHeight);
     }
     const gpu = (await rpc('SystemInfo.getInfo')).gpu.featureStatus;
     console.log('compositing', gpu.gpu_compositing, 'raster', gpu.rasterization);
@@ -193,12 +275,14 @@ async function run() {
         throw Error('WebGPU test timed out');
     }
     if (clip) {
+        fixtureServer = await videoPage(clip);
         await rpc('Media.enable', {}, session);
-        await rpc('Page.navigate', {url:clip}, session);
+        await rpc('Page.navigate', {url:`http://127.0.0.1:${fixtureServer.address().port}/`}, session);
         for (let i = 0; i < 50; ++i) {
             await sleep(400);
             if (await evaluate(`document.querySelector('video')?.readyState >= 1`)) break;
         }
+        await waitForViewport();
         const result = await evaluate(`(async () => {
             const video = document.querySelector('video');
             video.muted = true;
@@ -211,7 +295,8 @@ async function run() {
             });
             const middle = await seek(video.duration / 2);
             if (!middle || !video.paused) throw Error('Paused seek failed');
-            if (${requireAhb}) {
+            let coloredPixels = null;
+            if (${checkPattern}) {
                 // A single diagnostic sample at paused preroll, outside the
                 // playback timing. The testsrc2 fixture has multiple colors.
                 const canvas = document.createElement('canvas');
@@ -226,20 +311,52 @@ async function run() {
                         Math.min(data[i], data[i+1], data[i+2]) > 32 && data[i+3] === 255) ++colored;
                 }
                 if (colored < 32) throw Error('No color bars in GPU video frame');
+                coloredPixels = colored;
             }
             await seek(0);
             // Seek preroll is included in the cumulative browser counters.
             // Reading all counters from one snapshot avoids a mid-sample frame.
+            const readViewport = ${viewport};
+            const view = readViewport();
+            let minHeight = view.height;
+            let viewportResized = false;
+            let pageHidden = document.hidden;
+            const visibility = () => { pageHidden ||= document.hidden; };
+            const resize = () => {
+                minHeight = Math.min(minHeight, innerHeight);
+                viewportResized ||= innerHeight !== view.height || innerWidth !== view.width ||
+                    devicePixelRatio !== view.dpr;
+            };
+            addEventListener('resize', resize);
+            document.addEventListener('visibilitychange', visibility);
             const before = video.getVideoPlaybackQuality();
             const start = performance.now();
+            let pendingFrame, callbacks = 0, firstFrame, lastFrame, lastTime, longestGap = 0;
+            const presented = (now, frame) => {
+                firstFrame ??= frame.presentedFrames;
+                lastFrame = frame.presentedFrames;
+                if (lastTime !== undefined) longestGap = Math.max(longestGap, now - lastTime);
+                lastTime = now;
+                ++callbacks;
+                pendingFrame = video.requestVideoFrameCallback(presented);
+            };
+            if (video.requestVideoFrameCallback) pendingFrame = video.requestVideoFrameCallback(presented);
             const done = new Promise((resolve, reject) => {
                 video.onended = () => {
                     const end = video.getVideoPlaybackQuality();
+                    if (pendingFrame !== undefined) video.cancelVideoFrameCallback(pendingFrame);
+                    resize();
+                    visibility();
+                    removeEventListener('resize', resize);
+                    document.removeEventListener('visibilitychange', visibility);
                     resolve({width:video.videoWidth, height:video.videoHeight,
                         middle, playbackMs:Math.round(performance.now()-start), duration:video.duration,
                         playbackFrames:end.totalVideoFrames - before.totalVideoFrames,
                         playbackDropped:end.droppedVideoFrames - before.droppedVideoFrames,
-                        frames:end.totalVideoFrames, dropped:end.droppedVideoFrames});
+                        frames:end.totalVideoFrames, dropped:end.droppedVideoFrames,
+                        coloredPixels, viewport:view, minViewportHeight:minHeight, viewportResized, pageHidden,
+                        videoFrameCallbacks:callbacks, videoCompositorFrames:callbacks ? lastFrame - firstFrame + 1 : null,
+                        maxVideoCallbackGapMs:callbacks > 1 ? Math.round(longestGap) : null});
                 };
                 video.onerror = () => reject(Error('Decode failed'));
             });
@@ -250,6 +367,9 @@ async function run() {
         const decoder = media.get('kVideoDecoderName');
         const platform = media.get('kIsPlatformVideoDecoder');
         console.log('video', JSON.stringify(result), 'decoder', decoder, 'platform', platform);
+        checkViewport({height:result.minViewportHeight}, minViewportHeight);
+        if (result.viewportResized) throw Error('Viewport changed during playback');
+        if (result.pageHidden) throw Error('Video page was hidden during playback');
         if (!(result.playbackFrames > result.playbackDropped && result.playbackDropped >= 0) ||
             !result.width || !result.height) throw Error('No decoded video during playback');
         if (requireAhb) {
@@ -270,13 +390,10 @@ async function run() {
         // Allow time to dismiss an automatically shown Android keyboard.
         console.log('Local test page loaded');
         await sleep(5500);
-        const view = await evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,outerWidth,outerHeight})');
-        console.log('viewport', JSON.stringify(view));
-        const minHeight = Number(process.env.UML_BENCH_MIN_VIEWPORT_HEIGHT || 0);
-        if (!Number.isSafeInteger(minHeight) || minHeight < 0 || view.height < minHeight)
-            throw Error('Unexpected viewport height. Check window size and keyboard visibility.');
+        await waitForViewport();
         for (const label of ['first', 'steady']) {
             const sample = await evaluate(`(${scroll})()`);
+            checkViewport({height:sample.minViewportHeight}, minViewportHeight);
             if (!sample.frames || !sample.travel) throw Error('No measurable scroll');
             console.log(label, JSON.stringify(sample));
         }
@@ -308,6 +425,7 @@ async function run() {
     if (!status?.bing || !status.ready) throw Error('Bing search page did not load');
     console.log('load', Date.now() - start, JSON.stringify(status));
     await sleep(site === 'results' ? 6000 : 2200);
+    await waitForViewport();
     for (let i = 0; i < 3; ++i) {
         const before = await durations();
         const sample = await evaluate(`(${scroll})()`);
@@ -316,12 +434,14 @@ async function run() {
             if (name in before) sample[name + 'Ms'] = Math.round((value - before[name]) * 1000);
         }
         console.log('scroll', i + 1, JSON.stringify(sample));
+        checkViewport({height:sample.minViewportHeight}, minViewportHeight);
         if (!sample.travel || !sample.frames) throw Error('No measurable scroll on this Bing page');
     }
 }
 run().catch(e => { console.error(e.message); process.exitCode = 1; }).finally(async () => {
     if (child.exitCode === null && !child.signalCode) await rpc('Browser.close').catch(() => {});
     const [code] = await finished;
+    fixtureServer?.close();
     if (code !== 0 || report.fallback) process.exitCode = 1;
     fs.rmSync(profile, {recursive:true, force:true, maxRetries:3});
 });

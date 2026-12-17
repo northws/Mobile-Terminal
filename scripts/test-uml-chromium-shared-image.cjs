@@ -1,7 +1,15 @@
 // Synthetic protocol metadata only. No browser or device is used here.
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const SharedImageReport = require('./benchmark-uml-chromium.cjs');
+const {checkViewport, videoPage} = SharedImageReport;
+assert.doesNotThrow(() => checkViewport({height:695}, 680));
+assert.throws(() => checkViewport({height:321}, 680), /viewport height/);
+assert.throws(() => checkViewport({}, 680), /viewport height/);
+assert.throws(() => checkViewport({height:695}, NaN), /viewport height/);
 const complete = 'UML-MediaCodec mode=6 frames=96 shared=96 pixel_bytes=0';
 const run = new SharedImageReport();
 run.add('unrelated output');
@@ -31,4 +39,30 @@ for (const line of [
     report.add(complete);
     assert(!report.covers(92), line);
 }
-console.log('Chromium UMV1 mode 6 counters and fallback checks passed');
+async function checkVideoPage() {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uml-video-test-'));
+    let server;
+    try {
+        const file = path.join(directory, 'sample.mp4');
+        await fs.writeFile(file, '01234567');
+        server = await videoPage(file);
+        assert.equal(server.address().address, '127.0.0.1');
+        const origin = `http://127.0.0.1:${server.address().port}`;
+        assert.match(await (await fetch(origin)).text(), /<video .*src="\/sample.mp4"/);
+        const partial = await fetch(`${origin}/sample.mp4`, {headers:{Range:'bytes=2-5'}});
+        assert.equal(partial.status, 206);
+        assert.equal(partial.headers.get('content-range'), 'bytes 2-5/8');
+        assert.equal(await partial.text(), '2345');
+        const invalid = await fetch(`${origin}/sample.mp4`, {headers:{Range:'bytes=8-'}});
+        assert.equal(invalid.status, 416);
+        const head = await fetch(`${origin}/sample.mp4`, {method:'HEAD'});
+        assert.equal(head.headers.get('content-length'), '8');
+    } finally {
+        server?.close();
+        await fs.rm(directory, {recursive:true});
+    }
+}
+checkVideoPage().then(() => console.log('Chromium viewport, video fixture and UMV1 mode 6 counters passed'), error => {
+    console.error(error);
+    process.exitCode = 1;
+});
