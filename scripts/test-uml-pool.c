@@ -84,13 +84,14 @@ static void glEGLImageTargetTexture2DOES(unsigned target, EGLImageKHR image) {
 static int glGetError(void) { return error; }
 #include "uml-ahb.c"
 
-static struct vrend_resource frame(unsigned width) {
+static struct vrend_resource frame_size(unsigned width, unsigned height) {
     struct vrend_resource r = {.target = GL_TEXTURE_2D, .storage_bits = VREND_STORAGE_GL_IMMUTABLE,
-        .base = {.width0 = width, .height0 = 1950, .array_size = 1, .depth0 = 1,
+        .base = {.width0 = width, .height0 = height, .array_size = 1, .depth0 = 1,
                  .bind = VIRGL_BIND_SCANOUT, .format = VIRGL_FORMAT_B8G8R8A8_UNORM}};
     assert(uml_bind_scanout(&r) && r.uml_retired < 0 && !r.storage_bits);
     return r;
 }
+static struct vrend_resource frame(unsigned width) { return frame_size(width, 1950); }
 static int submit(struct vrend_resource *r) {
     int fd = r->uml_retired = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     assert(fd >= 0);
@@ -124,6 +125,29 @@ int main(void) {
     }
     for (unsigned i = 0; i < ARRAY_SIZE(uml_pool); ++i) uml_evict(uml_pool+i);
     assert(!live);
+    /* A 3200x2052 host at 2.625 density is 3657x2346 at integer DPR 3.
+     * Leave the X11 limit intact and hold three fences for Wayland. */
+    assert(!uml_scanout_dimensions(3657, 2346, 0));
+    assert(uml_scanout_dimensions(3657, 2346, 1));
+    assert(!uml_scanout_dimensions(4097, 1, 1));
+    assert(uml_scanout_dimensions(4096, 2560, 1));
+    assert(!uml_scanout_dimensions(4096, 2561, 1));
+    assert(uml_scanout_cache_pixels(3657 * 2346) == 3 * 3657 * 2346);
+    assert(uml_scanout_cache_pixels(4096 * 2560) == 30 * 1024 * 1024);
+    assert(!setenv("UML_WAYLAND", "1", 1));
+    int large[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        struct vrend_resource r = frame_size(3657, 2346);
+        large[i] = submit(&r);
+    }
+    assert(live == 3);
+    assert(!eventfd_write(large[0], 1));
+    unsigned before = uml_hits;
+    struct vrend_resource r = frame_size(3657, 2346);
+    assert(live == 3 && uml_hits == before + 1);
+    uml_release_scanout(&r);
+    for (unsigned i = 0; i < ARRAY_SIZE(uml_pool); ++i) uml_evict(uml_pool+i);
+    assert(!live && !unsetenv("UML_WAYLAND"));
     struct vrend_resource bad = {.base=first.base, .target=GL_TEXTURE_2D};
     error = 1;
     assert(!uml_bind_scanout(&bad) && !live && !bad.uml_ahb);

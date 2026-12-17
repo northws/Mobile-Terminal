@@ -36,7 +36,7 @@ const commands = new Map([
     ['uml-www', '--chromium-uml'], ['uml-cn', '--chromium-uml'],
     ['results', '--chromium'], ['uml-results', '--chromium-uml'],
     ['webgl', '--chromium'], ['uml-webgl', '--chromium-uml'],
-    ['uml-ahb-video', '--chromium-uml'],
+    ['uml-ahb-video', '--chromium-uml'], ['uml-maxprobe', '--chromium-uml'],
     ['uml-webgpu', '--chromium-uml'], ['uml-video', '--chromium-uml'], ['video', '--chromium'],
 ]);
 if (!commands.has(mode)) throw Error(`Expected one of ${[...commands.keys()].join(', ')}`);
@@ -258,6 +258,28 @@ async function run() {
                 throw Error('UMV1 mode 6 SharedImages not verified');
         }
         if (decoder !== 'MediaCodecVideoDecoder' || String(platform) !== 'true') throw Error('MediaCodec not verified');
+        return;
+    }
+    if (mode === 'uml-maxprobe') {
+        // Local, deterministic scrolling workload to isolate Wayland scanout.
+        const html = `<!doctype html><meta charset=utf-8><style>
+            body{margin:0}.part{height:72px;background:repeating-linear-gradient(128deg,#4063a4,#129943 10%,#de7e4a 25%)}
+            .part:nth-child(odd){background:repeating-linear-gradient(64deg,#f8cf38,#a73ed6 8%,#199af7 25%)}</style>` +
+            '<div class=part></div>'.repeat(100);
+        await rpc('Page.navigate', {url:'data:text/html,'+encodeURIComponent(html)}, session);
+        // Allow time to dismiss an automatically shown Android keyboard.
+        console.log('Local test page loaded');
+        await sleep(5500);
+        const view = await evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,outerWidth,outerHeight})');
+        console.log('viewport', JSON.stringify(view));
+        const minHeight = Number(process.env.UML_BENCH_MIN_VIEWPORT_HEIGHT || 0);
+        if (!Number.isSafeInteger(minHeight) || minHeight < 0 || view.height < minHeight)
+            throw Error('Unexpected viewport height. Check window size and keyboard visibility.');
+        for (const label of ['first', 'steady']) {
+            const sample = await evaluate(`(${scroll})()`);
+            if (!sample.frames || !sample.travel) throw Error('No measurable scroll');
+            console.log(label, JSON.stringify(sample));
+        }
         return;
     }
     const site = mode.replace(/^uml-/, '');

@@ -237,6 +237,14 @@ fn receive_sync(
     let mut fds = fds.into_iter();
     Ok((fds.next(), fds.next()))
 }
+// Keep the scanout bounds and cache policy in sync with uml-scanout-limits.h.
+const SCANOUT_WAYLAND_PIXELS: usize = 10 << 20;
+const SCANOUT_LEGACY_PIXELS: usize = 8 << 20;
+const SCANOUT_BASE_CACHE_PIXELS: usize = 16 << 20;
+fn scanout_cache_pixels(frame: usize) -> usize {
+    SCANOUT_BASE_CACHE_PIXELS.max(3 * frame.min(SCANOUT_WAYLAND_PIXELS))
+}
+
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::Result<()> {
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
@@ -272,12 +280,13 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         if registration != 0 && (registration == 0x30 || depth <= 32 || depth & 4 == 0) {
             return Ok(());
         }
+        let pixel_limit = if depth > 32 { SCANOUT_WAYLAND_PIXELS } else { SCANOUT_LEGACY_PIXELS };
         if xid == 0
             || w == 0
             || h == 0
             || w > 4096
             || h > 4096
-            || w * h > 8388608
+            || (w * h) as usize > pixel_limit
             || !matches!(depth, 24 | 32 | 0x574c0000..=0x574c0001 | 0x574c0004..=0x574c0007 | 0x574c000c | 0x574c000e)
         {
             return Ok(());
@@ -361,8 +370,9 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
                     log::info!("UML-WL registry hits={hits}");
                 }
             }
-            registry.push_front((id, buffer, w as usize * texture_height as usize));
-            while registry.len() > 8 || registry.iter().map(|e| e.2).sum::<usize>() > 16777216 {
+            let pixels = w as usize * texture_height as usize;
+            registry.push_front((id, buffer, pixels));
+            while registry.len() > 8 || registry.iter().map(|e| e.2).sum::<usize>() > scanout_cache_pixels(pixels) {
                 registry.pop_back();
             }
         }
@@ -427,8 +437,9 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<No
             return false;
         };
         if let Some(id) = id {
-            let bytes = w as usize * req.texture_height as usize * 4;
-            while pool.len() >= 8 || pool.iter().map(|e| e.3).sum::<usize>() + bytes > 64 << 20 {
+            let pixels = w as usize * req.texture_height as usize;
+            let bytes = pixels * 4;
+            while pool.len() >= 8 || pool.iter().map(|e| e.3).sum::<usize>() + bytes > scanout_cache_pixels(pixels) * 4 {
                 pool.pop_front();
             }
             pool.push_back((id, Instant::now(), texture.clone(), bytes));

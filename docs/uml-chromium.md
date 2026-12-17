@@ -23,6 +23,16 @@ done
 
 `travel` 记录每轮实际观察到的最大与最小 `scrollY` 之差，单位为 CSS 像素。首页内容只有一屏时，脚本保留加载数据，并以非零状态结束。可另用 `results` 访问 `https://cn.bing.com/search?q=Chromium`，等 6 秒后滚动。搜索结果和首页分开比较。`uml-www`、`uml-cn` 和 `uml-results` 运行相同测试，使用 `/opt/chromium-uml` 中的重编版。
 
+## 最大化冷启动
+
+先将 Android 主窗口最大化，再打开新的 Chromium GPU 窗口。若软键盘自动弹出，收起并确认浏览器恢复完整高度。用本页的本地测试入口排除网络影响。每轮使用独立 Chromium 配置，记录连续两组约 6.2 秒的滚动回调间隔。荣耀 MagicPad3 Pro 平板在 DPR 3 时用 680 CSS 像素作为最低高度，其他设备按实际窗口调整。
+
+```sh
+uml-wayland env UML_BENCH_MIN_VIEWPORT_HEIGHT=680 /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-maxprobe
+```
+
+同时检查 `UmlDisplay wayland` 的实际 AHB 尺寸、`fallback` 计数和 `UML-WL direct`。滚动回调时间只反映浏览器侧。新版 Chromium ARM64 的 EGL 提交支持分数缩放，离线归档包含 `uml-capabilities.txt` 时启动器才启用该特性。用 `UML_CHROMIUM_FRACTIONAL=0` 对照整数缩放。Debian Chromium、旧重编版和 Electron 沿用整数路径。
+
 ## WebGL 和 ANGLE
 
 `webgl` 和 `uml-webgl` 分别用 Debian 版和重编版测试 WebGL 1 和 2。两个上下文均须报告 Adreno，读回预期的蓝、绿两帧，在动画开始后仍保持有效，并且浏览器须开启 GPU 合成和光栅化。第三条额外要求 ANGLE 的两个渲染器字符串都包含 Vulkan。可以将 `vulkan` 改为 `turnip` 另测。脚本将 ANGLE 的窗口创建失败和 Vulkan 内部错误计为失败。仍须核对实际窗口、Android 日志和关闭过程，避免仅凭离屏像素判定成功。

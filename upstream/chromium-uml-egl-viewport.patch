@@ -1,0 +1,93 @@
+--- a/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
++++ b/ui/ozone/platform/wayland/gpu/gl_surface_wayland.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "ui/ozone/platform/wayland/gpu/gl_surface_wayland.h"
+ 
++#include <viewporter-client-protocol.h>
+ #include <wayland-egl.h>
++
++#include <cmath>
+ #include <memory>
+ #include <utility>
+ 
+@@ -47,12 +50,16 @@
+                               float scale_factor,
+                               const gfx::ColorSpace& color_space,
+                               bool has_alpha) {
++  // A fractional scale update can leave the pixel dimensions unchanged.
+   if (size_ == size) {
++    if (window_->root_surface()->preferred_scale_factor()) {
++      scale_factor_ = scale_factor;
++    }
+     return true;
+   }
+   wl_egl_window_resize(egl_window_.get(), size.width(), size.height(), 0, 0);
+   size_ = size;
+-  scale_factor_ = ceil(scale_factor);
++  scale_factor_ = scale_factor;
+   return true;
+ }
+ 
+@@ -78,12 +85,37 @@
+   return config_;
+ }
+ 
+-// TODO(crbug.com/368634141): Revisit and double-check the direct root surface
+-// state setter calls in the functions below, where a cached and ceiled scale
+-// factor is used. Ideally surface information should be set using the standard
+-// WaylandFrameManager::ApplySurfaceConfigure flow, i.e: whose entry point is
+-// WaylandBufferManager::CommitOverlays. Which is done in GbmSurfacelessWayland,
+-// for example.
++namespace {
++
++void ApplySurfaceScale(WaylandWindow* window,
++                       const gfx::Size& size_px,
++                       float scale_factor) {
++  auto* surface = window->root_surface();
++  if (surface->viewport() && surface->preferred_scale_factor()) {
++    const auto& state = window->applied_state();
++    const float wayland_scale = scale_factor / state.ui_scale;
++    // Chromium's UI scale changes bounds_dip but is not part of the Wayland
++    // scale. Use the configured logical dimensions when they match this frame.
++    // If Viz is still rendering an older size, use its own pixel dimensions.
++    const gfx::Size destination =
++        state.size_px == size_px
++            ? gfx::ScaleToRoundedSize(state.bounds_dip.size(), state.ui_scale)
++            : gfx::ScaleToRoundedSize(size_px, 1.f / wayland_scale);
++    if (!destination.IsEmpty()) {
++      // EGL attaches and commits the buffer itself, bypassing
++      // WaylandFrameManager. Queue the viewport before that commit. Keep the
++      // entire buffer as the source so scanout can use the original image.
++      surface->set_surface_buffer_scale(wayland_scale);
++      wl_surface_set_buffer_scale(surface->surface(), 1);
++      wp_viewport_set_destination(surface->viewport(), destination.width(),
++                                  destination.height());
++      return;
++    }
++  }
++  surface->set_surface_buffer_scale(std::ceil(scale_factor));
++}
++
++}  // namespace
+ 
+ gfx::SwapResult GLSurfaceWayland::SwapBuffers(PresentationCallback callback,
+                                               gfx::FrameData data) {
+@@ -96,7 +128,7 @@
+     scoped_swap_buffers.set_result(gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS);
+     return scoped_swap_buffers.result();
+   }
+-  window_->root_surface()->set_surface_buffer_scale(scale_factor_);
++  ApplySurfaceScale(window_, size_, scale_factor_);
+   return gl::NativeViewGLSurfaceEGL::SwapBuffers(std::move(callback),
+                                                  std::move(data));
+ }
+@@ -116,7 +148,7 @@
+     scoped_swap_buffers.set_result(gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS);
+     return scoped_swap_buffers.result();
+   }
+-  window_->root_surface()->set_surface_buffer_scale(scale_factor_);
++  ApplySurfaceScale(window_, size_, scale_factor_);
+   return gl::NativeViewGLSurfaceEGL::PostSubBuffer(
+       x, y, width, height, std::move(callback), std::move(data));
+ }

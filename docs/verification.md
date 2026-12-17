@@ -1,5 +1,14 @@
 # Mobile Terminal 验证记录
 
+## 0.3.0-beta17 · 已最大化时启动 Chromium GPU，2026-12-17
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17 / API 37，Adreno 840，电脑模式，6 核、4096 MiB UML。将 Android 主窗口先最大化到 3200×2136，再启动原生 Wayland 的 Chromium GPU。若软键盘自动弹出，先收起。只统计恢复完整高度的轮次。使用固定 7,200 CSS 像素的本地测试页，浏览器每轮用临时配置目录。纯网页滚动通过 `requestAnimationFrame` 计时，SurfaceControl 提交次数独立从 Android 日志核对。这里没有测面板实际显示时间。
+
+- 修复前 `devicePixelRatio=3`，完整窗口约 3657×2337，8,546,409 像素，超过原 VirGL 直显限制。稳定滚动一轮只得到 3 个回调，P95 1,733 ms。软键盘覆盖时视口高度约 321 CSS 像素、画面 3657×1224，可直显，不能拿这轮代表全尺寸。只传 `--force-device-scale-factor=2.625` 也未改变 EGL 的物理分配，完整高度仍卡顿。旧 Chromium 仅启用分数缩放时，屏幕 3200 像素宽，直显目标却为 8400 像素宽，画面被裁切。
+- 宿主修复隔离包 SHA-256 `101f9fd71d3306463bc197552dfad6472084fb1a6d1bffd05398c9110c646c60`，使用同一旧浏览器。VirGL 原生 Wayland 上限从 8,388,608 提高到 10,485,760 像素，单边维持 4,096。三处缓存按当前尺寸最多为三张大图保留预算，空窗口和小图维持 64 MiB。三次冷启动的稳定滚动 P95 分别为 67、33、67 ms，最初一轮滚动仍各有 633–833 ms 长帧。另跑三次带最低视口高度断言，全部通过，视口 1219×695，稳定区间 P95 都为 67 ms。两组日志确认 3657×2346 的 AHB 被提交到约 3200×2053 的直接显示图层，`fallback=0`。
+- 从已最大化的程序坞直接打开 Chromium GPU 并滚动，日志分别记录 AHB 与 SurfaceControl 子层帧数到 1,200，回退为 0。普通 Debian Chromium、Electron 和 Vulkan WSI 的尺寸策略未在此轮调整。修复覆盖持续卡顿。尚未消除或完整定位首次滚动中的孤立长帧。
+- 重编版另对 `GLSurfaceWayland` 补上 EGL 提交前的分数缩放 viewport 目的尺寸。ARM64 单对象编译通过，归档标志只给含补丁的重编版开启分数缩放。完整 Chromium 的构建与真机视频测试另行记录。
+
 ## 0.3.0-beta17 · 多平面图像、UML sync_file 与 Vulkan 视频转换，2026-12-17
 
 | 产物 | SHA-256 |

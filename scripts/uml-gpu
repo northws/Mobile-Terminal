@@ -84,7 +84,15 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
         if [[ ${UML_WAYLAND_THREADED:-0} != 1 && ! -e /dev/dri/renderD128 ]]; then
             flags+=(--render-node-override=/dev/dri/renderD128)
         fi
-        flags+=(--disable-features=Vulkan,WaylandFractionalScaleV1 --ignore-gpu-blocklist)
+        # Only patched EGL swaps set wp_viewport.destination on fractional
+        # displays. Old Chromium and Electron otherwise crop the root surface.
+        features=Vulkan,WaylandFractionalScaleV1
+        if [[ $browser == --chromium-uml && ${UML_CHROMIUM_FRACTIONAL:-1} == 1 &&
+              ${UML_ANGLE_VK_WAYLAND:-0} != 1 ]] &&
+            grep -qxF wayland-egl-viewport-v1 /opt/chromium-uml/uml-capabilities.txt 2>/dev/null; then
+            features=Vulkan
+        fi
+        flags+=(--disable-features="$features" --ignore-gpu-blocklist)
         if [[ $browser != --chromium-vulkan ]]; then flags+=(--enable-gpu-rasterization); fi
     else
         flags+=(--disable-features=Vulkan)

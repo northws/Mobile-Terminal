@@ -23,11 +23,13 @@ class BrowserInstallTest(unittest.TestCase):
         self.target = self.opt / 'chromium-uml'
         self.tar = self.guest / 'browser.tar'
 
-    def archive(self, extra=(), omit=(), arch=elf):
+    def archive(self, extra=(), omit=(), arch=elf, capabilities=None):
         with tarfile.open(self.tar, mode='w') as tar:
             for name in sorted(browser['REQUIRED'] - set(omit)) + list(extra):
                 entry = tarfile.TarInfo('./' + name)
                 payload = arch if name in browser['PROGRAMS'] | browser['LIBRARIES'] else b'fixture'
+                if name == browser['CAPABILITIES'] and capabilities is not None:
+                    payload = capabilities
                 entry.mode = 0o7777
                 entry.size = len(payload)
                 tar.addfile(entry, io.BytesIO(payload))
@@ -62,6 +64,18 @@ class BrowserInstallTest(unittest.TestCase):
         self.assertEqual((self.target / 'archive.sha256').read_text().strip(), digest)
         with self.assertRaises(ValueError):
             browser['install'](self.guest, self.tar, digest)
+
+    def test_viewport_capability(self):
+        name = browser['CAPABILITIES']
+        extra = ['snapshot_blob.bin', name]
+        with self.assertRaisesRegex(ValueError, 'Unexpected Chromium capabilities'):
+            browser['install'](self.guest, self.tar, self.archive(extra))
+        self.assertEqual(list(self.opt.iterdir()), [])
+        payload = b'wayland-egl-viewport-v1\n'
+        digest = self.archive(extra, capabilities=payload)
+        browser['install'](self.guest, self.tar, digest)
+        self.assertEqual((self.target / name).read_bytes(), payload)
+        self.assertEqual(stat.S_IMODE((self.target / name).stat().st_mode), 0o644)
 
     def test_unexpected_entries(self):
         for name in ['chrome', '../outside', 'locales/../unexpected.pak']:

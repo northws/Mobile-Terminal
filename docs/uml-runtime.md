@@ -127,12 +127,14 @@ uml-gpu-bench
 
 1. 客体 Mesa 通过 vtest 回显 `0x554d4c32` 协商完整帧直显。EGL 从 `wl_egl_window` 取得实际表面。Mesa 为一次提交生成 128 位随机标识，随 VirGL 资源号及尺寸交付宿主。Android 渲染子进程校验资源和格式，插入 EGL 原生 fence 并用 `glFlush` 提交。通过同 UID Unix 套接字发送 AHB、回收用的 eventfd 和可选的 sync_file。TAWC 导入 fence，在 GPU 上等待后再采样。缺少导出能力时 VirGL 保留 `glFinish`。
 2. TAWC 预先将 AHB 导入为 EGLImage 和外部 GLES 纹理，登记成功后应答。待领取表最多存放 8 张图，15 秒后过期。Waypipe 只需转发 `uml_scanout_v1.create_buffer` 和一次性标识。TAWC 将它兑换为 Smithay `ExternalBuffer` 支持的 `wl_buffer`。客户端通过常规的 `wl_surface.attach` 和 `commit` 决定显示在哪个窗口，无需 XID 或按大小猜测窗口。
-3. 客体在 `wl_buffer.release` 后销毁本次提交的代理。Smithay 释放最后一个引用后，TAWC 在合成线程插入 EGL fence，事件循环在 GPU 完成采样后通知生产者。VirGL 还要求本次资源已销毁，按 EGLDisplay 和尺寸复用 AHB 与 EGLImage。每个渲染子进程最多缓存 6 个，合计按 RGBA 估算上限为 64 MiB。TAWC 在系统提供 `AHardwareBuffer_getId` 时按分配 ID 缓存最多 8 个外部纹理，按同样方法限制为 64 MiB，闲置 5 秒后可淘汰。实际 gralloc 对齐、在用图像及其他驱动对象另计。后台无 Android Surface 时仍清理 Smithay 的延迟删除队列。此处直显仅指 GPU 共享渲染结果，仍需 TAWC 合成。
+3. 客体在 `wl_buffer.release` 后销毁本次提交的代理。Smithay 释放最后一个引用后，TAWC 在合成线程插入 EGL fence，事件循环在 GPU 完成采样后通知生产者。VirGL 还要求本次资源已销毁，按 EGLDisplay 和尺寸复用 AHB 与 EGLImage。每个渲染子进程最多缓存 6 个。TAWC 在系统提供 `AHardwareBuffer_getId` 时按分配 ID 缓存最多 8 个外部纹理，闲置 5 秒后可淘汰。两级缓存的名义 RGBA 预算为 64 MiB 或当前尺寸的三帧容量，取较大值，上限 120 MiB。实际 gralloc 对齐、在用图像及其他驱动对象另计。后台无 Android Surface 时仍清理 Smithay 的延迟删除队列。此处直显仅指 GPU 共享渲染结果，仍需 TAWC 合成。
 4. 关闭直显、协商失败、局部更新或导入失败时保留 `wl_shm` 路径。应用主动调用 `glReadPixels` 仍返回像素。`adb logcat -s UmlDisplay:I UmlWayland:I tawc-native:I` 可查看渲染器的 AHB 与回退计数、合成器的 `UML-WL AHB import` 和 X11 状态。两端计数的时点不同，须结合窗口内容判断。`uml-gpu-bench` 对两个模式各提交 120 帧，`vec0` 包含整个客体的其他网络流量。
 
 ### beta17 宿主呈现
 
-参考 [iDroid 显示协议](https://github.com/tiann/iDroid/blob/b8ea48182cfe902732d334400d9440bcad430fc5/kernel/display_link.h) 的注册和逐次释放设计。实现沿用 `uml_scanout_v1` 和每帧一次性随机键。Android 私有 socket 的 Wayland 深度字新增互斥位 `0x10`（注册）和 `0x20`（复用）。两者都在七个小端 32 位字后追加小端 64 位 `AHardwareBuffer_getId`，再传本次 eventfd 和可选 acquire fence。首次注册再传 AHB 句柄，由接收端核对分配 ID、格式和尺寸。只有确认导入后两端才更新最近使用顺序，每连接最多 8 个分配和 64 MiB 名义 RGBA 容量。断线清表，无法取得稳定 ID 时逐帧传句柄。UML 客体和 X11 帧格式不变。
+对于 VirGL 原生 Wayland，单帧仍限每边 4,096 像素，总面积上限提高到 10,485,760 像素。Android 的 3200×2052 窗口在 2.625 倍密度下，使用整数 DPR 3 的 Chromium 会提交约 3657×2346，超过旧 8,388,608 像素限制，并回退到跨内核 SHM。新版允许这一尺寸走 AHB。X11 与 Vulkan WSI 的单帧上限保持旧值。超过限制的新日志会给出帧尺寸和总次数。
+
+参考 [iDroid 显示协议](https://github.com/tiann/iDroid/blob/b8ea48182cfe902732d334400d9440bcad430fc5/kernel/display_link.h) 的注册和逐次释放设计。实现沿用 `uml_scanout_v1` 和每帧一次性随机键。Android 私有 socket 的 Wayland 深度字新增互斥位 `0x10`（注册）和 `0x20`（复用）。两者都在七个小端 32 位字后追加小端 64 位 `AHardwareBuffer_getId`，再传本次 eventfd 和可选 acquire fence。首次注册再传 AHB 句柄，由接收端核对分配 ID、格式和尺寸。只有确认导入后两端才更新最近使用顺序，每连接最多 8 个分配，按同样的 64–120 MiB 预算同步淘汰。断线清表，无法取得稳定 ID 时逐帧传句柄。UML 客体和 X11 帧格式不变。
 
 `upstream/tawc-uml-direct.patch` 把图层与各自的 ANativeWindow 绑定。API 36 起，单个完整、无旋转、无调试着色的 Wayland AHB 使用 `ASurfaceTransaction_setBufferWithRelease`，沿用窗口的缩放和位置。父层只在路径切换或尺寸变化时刷新背景。多元素、对话框、裁剪或低版本回到 EGL。每次提交独占一份引用。Binder 回调只转交 release fence，事件循环等它可读，Smithay 与显示层都释放后再等待 EGL 采样完成。失败时放弃该次复用。提交仍需一次同步导入确认，EGLImage 缓存仍用于回退。
 
@@ -158,7 +160,7 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '71d9848e1400e9c1a1cdaa457ff2b171fb129715736c1482f7288f2f7944dacf  virgl-guest.tar' | sha256sum -c -
+    echo '40220dfb58cd89c9e85e416b6f5c82db81f148ae4b91e2b5e053147501f49419  virgl-guest.tar' | sha256sum -c -
     echo '0eed302c0a59f95fdb82d1d0301eb1ca977a245d2d56ee02d39d3eec5b51d3a4  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
@@ -385,7 +387,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '71d9848e1400e9c1a1cdaa457ff2b171fb129715736c1482f7288f2f7944dacf  virgl-guest.tar' | sha256sum -c -
+    echo '40220dfb58cd89c9e85e416b6f5c82db81f148ae4b91e2b5e053147501f49419  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

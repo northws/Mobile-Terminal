@@ -16,6 +16,8 @@ REQUIRED = PROGRAMS | LIBRARIES | {
     'locales/en-US.pak', 'resources.pak', 'chrome_100_percent.pak',
     'chrome_200_percent.pak', 'vk_swiftshader_icd.json',
 }
+CAPABILITIES = 'uml-capabilities.txt'
+VIEWPORT = b'wayland-egl-viewport-v1\n'
 SNAPSHOTS = {'snapshot_blob.bin', 'v8_context_snapshot.bin'}
 
 
@@ -28,12 +30,14 @@ def unpack(stream, stage):
             if name == 'locales' and entry.isdir():
                 continue
             if not entry.isfile() or not entry.size or name in seen or not (
-                name in REQUIRED or name in SNAPSHOTS or re.fullmatch(r'locales/[\w-]+\.pak', name)
+                name in REQUIRED or name in SNAPSHOTS or name == CAPABILITIES or re.fullmatch(r'locales/[\w-]+\.pak', name)
             ):
                 raise ValueError(f'Unexpected Chromium archive member: {name!r}')
             target = stage / name
             with archive.extractfile(entry) as src, target.open('xb') as dest:
                 shutil.copyfileobj(src, dest, 1024 * 1024)
+            if name == CAPABILITIES and (entry.size != len(VIEWPORT) or target.read_bytes() != VIEWPORT):
+                raise ValueError('Unexpected Chromium capabilities')
             if name in PROGRAMS | LIBRARIES:
                 with target.open('rb') as file:
                     elf = file.read(20)

@@ -58,7 +58,7 @@ if [[ ! -e .uml-source ]]; then
         [[ -n $name && ${name:0:1} != '#' ]] || continue
         patch --batch -p1 <"debian/patches/$name"
     done <debian/patches/series
-    for name in cross angle-wayland dawn mediacodec shared-image v8-va; do
+    for name in cross angle-wayland egl-viewport dawn mediacodec shared-image v8-va; do
         patch --batch --fuzz=0 -p1 <"$root/upstream/chromium-uml-$name.patch"
     done
     install -m644 "$root/scripts/uml_video_decoder.h" media/mojo/services/
@@ -104,6 +104,7 @@ build() { ninja -C out/Release -j"$jobs" "$@"; }
 angle=phony/third_party/angle/src/libANGLE/renderer/vulkan/angle_vulkan_backend
 build "$angle" libEGL.so libGLESv2.so
 build obj/media/base/base/media_switches.o obj/ui/ozone/platform/wayland/wayland/wayland_gl_egl_utility.o \
+    obj/ui/ozone/platform/wayland/wayland/gl_surface_wayland.o \
     obj/gpu/command_buffer/service/gles2_sources/webgpu_decoder_impl.o \
     obj/third_party/angle/libGLESv2_thin_static/egl_stubs_getprocaddress_autogen.o \
     obj/gpu/ipc/service/service/gpu_channel_shared_image_interface.o \
@@ -123,6 +124,7 @@ for f in chrome chrome_sandbox chrome_crashpad_handler libEGL.so libGLESv2.so li
     aarch64-linux-gnu-strip --strip-unneeded -o "$stage/${f/chrome_sandbox/chrome-sandbox}" "$f"
 done
 chmod 755 "$stage/"{chrome,chrome-sandbox,chrome_crashpad_handler}
+printf 'wayland-egl-viewport-v1\n' >"$stage/uml-capabilities.txt"
 install -d -m755 "$stage/locales"
 install -m644 locales/*.pak "$stage/locales/"
 install -m644 icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak vk_swiftshader_icd.json "$stage/"

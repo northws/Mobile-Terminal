@@ -5,6 +5,7 @@
 #include <epoxy/egl.h>
 
 #include <sys/eventfd.h>
+#include "uml-scanout-limits.h"
 
 /* Per forked vtest worker. Only recycle after both resource destruction and
  * retirement by the compositor. Losing a notification just loses a cache hit. */
@@ -38,15 +39,16 @@ static void uml_release_scanout(struct vrend_resource *gr)
    }
    unsigned capacity = ARRAY_SIZE(uml_pool);
    unsigned pixels = w * h;
+   const unsigned budget = uml_scanout_cache_pixels(pixels);
    for (unsigned i = 0; i < capacity; ++i)
       if (uml_pool[i].buffer) pixels += uml_pool[i].w * uml_pool[i].h;
-   /* Allow three 2778x1950 desktop frames. Still cap nominal RGBA
-    * storage at 64 MiB, including in-flight leases. */
+   /* Leave room for three matching frames while their release fences
+    * retire. The smaller window budget is unchanged. */
    do {
       struct uml_cached_image *slot = &uml_pool[uml_cursor++ % capacity];
       if (slot->buffer) pixels -= slot->w * slot->h;
       uml_evict(slot);
-      if (pixels <= 16777216) {
+      if (pixels <= budget) {
          *slot = entry;
          return;
       }
@@ -61,8 +63,8 @@ static bool uml_bind_image(struct vrend_resource *gr, bool video)
           (!(p->bind & (VIRGL_BIND_DISPLAY_TARGET | VIRGL_BIND_SCANOUT)) ||
            (p->format != VIRGL_FORMAT_B8G8R8X8_UNORM && p->format != VIRGL_FORMAT_B8G8R8A8_UNORM))) ||
        p->last_level || p->nr_samples > 1 || p->array_size != 1 || gr->y_0_top ||
-       !p->width0 || !p->height0 || p->depth0 != 1 || p->width0 > 4096 || p->height0 > 4096 ||
-       p->width0 * p->height0 > 8388608)
+       p->depth0 != 1 ||
+       !uml_scanout_dimensions(p->width0, p->height0, !video && getenv("UML_WAYLAND")))
       return false;
    const AHardwareBuffer_Desc desc = {
       .width = p->width0, .height = p->height0, .layers = 1,

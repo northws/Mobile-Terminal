@@ -1,6 +1,7 @@
 /* A vtest worker owns exactly one client and one local X connection.
  * Keep the transfer inside Android. Never open a caller-selected display. */
 #include <sys/un.h>
+#include "uml-scanout-limits.h"
 #include <xcb/xcb.h>
 #ifdef __ANDROID__
 #include "uml-send-frame.c"
@@ -34,8 +35,13 @@ static xcb_connection_t *uml_display(void)
 static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
 {
    const uint32_t xid = request[1], w = request[2], h = request[3];
-   if (!xid || !w || !h || w > 4096 || h > 4096 || w * h > 8388608)
+   const bool wayland = getenv("UML_WAYLAND") != NULL;
+   if (!xid || !uml_scanout_dimensions(w, h, wayland)) {
+      static unsigned refused;
+      if (wayland && (++refused == 1 || refused % 240 == 0))
+         fprintf(stderr, "UML-DISPLAY wayland %ux%u exceeds scanout limit count=%u\n", w, h, refused);
       return 1;
+   }
    struct vtest_resource *res = util_hash_table_get(ctx->resource_table,
                                                      intptr_to_pointer(request[0]));
    struct virgl_renderer_resource_info info = {0};
@@ -47,7 +53,7 @@ static uint32_t uml_present(struct vtest_context *ctx, const uint32_t *request)
         info.virgl_format != VIRGL_FORMAT_B8G8R8A8_SRGB))
       return 2;
 #ifdef __ANDROID__
-   if (getenv("UML_WAYLAND")) {
+   if (wayland) {
       int fence = -1, *retired = NULL;
       AHardwareBuffer *buffer = virgl_uml_scanout(res->res_id, &fence, &retired);
       uint32_t header[] = {xid, w, h, 0x574c0000u | (info.virgl_format == VIRGL_FORMAT_B8G8R8A8_UNORM),

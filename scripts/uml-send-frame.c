@@ -1,5 +1,6 @@
 /* The handle crosses an Android UNIX socket, never the guest TCP stream. */
 #include <android/hardware_buffer.h>
+#include "uml-scanout-limits.h"
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/socket.h>
@@ -109,7 +110,7 @@ static bool uml_send_buffer(AHardwareBuffer *buffer, uint32_t *header, size_t si
             unsigned total = 0;
             for (size_t i = 0; i < count; i++) {
                total += entries[i].pixels;
-               if (total > 16777216u) { count = i; break; }
+               if (total > uml_scanout_cache_pixels(pixels)) { count = i; break; }
             }
          }
          return true;
