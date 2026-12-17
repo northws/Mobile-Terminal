@@ -18,7 +18,29 @@
 
 **模拟器**为 Android SDK built for x86_64，Android 15 / API 35。单独构建同一套 Kotlin 界面的隔离调试包。手机 1080×2340、420 dpi 验证首次选择、设置抽屉、浅色和深色、字号、紧凑程序坞、重启及恢复默认。平板 2200×1440、280 dpi 预置 UML 偏好验证常驻抽屉、按环境筛选、资源和图形页，拒绝 15 与 257 GiB，保存 32 GiB 后重启可读回。用临时占位盘查看程序坞，未启动 ARM64 客体。首轮图标用例缺少本机 ABI 的合成器库，交叉编译 x86_64 版 TAWC 并重新安装后，`FileExchangeTest` 与 `ShortcutIconTest` 共 3 项全部通过。
 
-**真机**本轮无线 ADB 未连接。尚未在 ARM64 设备验证正式包覆盖安装、UML 开机扩容、图形应用软键盘、Docker 与 GPU。下方荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，Adreno 840）的结果仅对应 beta 构建。设备扩容用例通过 `WARP_TEST_UML_DISK_GIB=19 bash scripts/test-device --uml` 在独立调试包临时盘运行。
+### ARM64 正式包真机复测
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，Adreno 840，4 KiB 页）上，先安装并打开 GitHub v0.2.15，再覆盖安装 v0.3.0。应用的首次安装时间未变，versionCode 从 17 升到 35。设备上 `base.apk` 的 SHA-256 与上表一致。旧版未初始化 tawcroot，尚未验证已有 tawcroot 数据迁移。以下结果来自正式应用，与原 beta 应用的数据相互独立。
+
+- **UML 和磁盘。** 首次选择 UML，离线安装 6 核、4096 MiB、16 GiB 的 Debian。登录用户 `desktop` 的 UID 为 1000，`sudo -n id -u` 返回 0。保存临时文件后正常关机，在「资源与磁盘」设为 17 GiB。下次开机 `resize2fs` 将 ext4 从 4,194,304 个 4 KiB 块扩到 4,456,448 个，文件内容未变。再启动仍可见 17 GiB 和 6 核。最后通过「Linux 环境 → 正常关闭 UML」关机，核对 UML、umnetx 和 VirGL 进程均已退出。
+- **程序坞与窗口。** 在新建的用户应用目录放入一份改名的 Mousepad `.desktop`，程序坞自动显示名称及图标。通过该入口启动后，切换为独立窗口、还原、最大化和收回主界面，随后正常关闭。移除临时入口后，程序坞同步移除图标。本项只检查功能，未测切换帧耗时。
+- **Docker。** 设备直连 Docker Hub 超时，借助电脑上的临时 ADB HTTPS 转发拉取并运行 `hello-world`，显示 `Hello from Docker!`。镜像为 arm64，ID 为 `sha256:eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688`。移除转发并重启 UML 后，从程序坞启动 Docker，确认守护进程 HTTPS 代理为空，`docker run --rm --pull=never hello-world` 再次成功。
+- **原生 Wayland。** 在电脑模式先把 Android 窗口最大化到 3200×2136，再打开 Chromium GPU。地址栏输入和加载本地页期间的输入法采样均为 `mInputShown=false`，网页视口 1219×695，DPR 2.625。Chromium 156 与 Electron 45.7.0 的 WebGL 1、2 均通过蓝绿两帧像素校验，报告 `ANGLE (Mesa/X.org, virgl (Adreno (TM) 840), OpenGL ES 3.2)`。通过窗口菜单关闭后未发现残留的 `chrome` 或 `electron` 进程。
+- **稳定性。** Chromium 在首次地址栏操作和另一次播放结束后各异常退出一次，第二次的客体日志显示 `lost connection to rendering server`。之后从程序坞重开、输入网址、播放、空闲后重新加载及关窗均成功。退出原因尚未定位。未复测 Bing 首次滚动、第三方 Electron 应用、16 KiB 页真机或完整 Vulkan CTS。
+
+#### Chromium 网页视频
+
+使用同一段 1280×720、30 fps、20 秒 H.264 视频。网页把文件下载到内存后播放，通过 `getVideoPlaybackQuality()` 读取全片计数。Android 日志显示 `c2.qti.avc.decoder` 和合成器导入 3200×2053 的 Wayland AHB。常规带控件页面首轮丢 79/600 帧，重启浏览器后六次播放依次丢 15、16、24、7、16、42 帧，每次共 600 帧。
+
+另用无控件页面，加载视频后延迟 2.5 秒播放，每轮重新启动 Chromium 并设置 `UML_MEDIACODEC_STATS=1`。只在第二轮设置 `UML_MEDIACODEC_AHB=0`。
+
+| 解码输出 | 全片丢帧 | 播放耗时 | SharedImage 导入 | 解码桥回传像素字节 |
+| --- | ---: | ---: | ---: | ---: |
+| 默认 AHB，模式 6 | 82/600 | 20,100 ms | 600/600 | 0 |
+| 强制 I420，模式 4 | 334/600 | 23,505 ms | 0/600 | 829,440,000 |
+| 默认 AHB，模式 6 | 29/600 | 20,073 ms | 600/600 | 0 |
+
+AHB 两轮均消除了这段解码桥上的像素回传。GPU 仍需转色和合成，浏览器仍有丢帧。统计不包含面板实际显示帧率，不能据此推断所有网站或长期播放表现。
 
 ## 0.3.0-beta17 · Chromium ARM64 重编与网页视频直显，2026-12-17
 
