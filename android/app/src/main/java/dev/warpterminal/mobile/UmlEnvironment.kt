@@ -33,6 +33,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     private val base = File(context.filesDir, "uml")
     private val runtimeDir = File(context.cacheDir, "um")
+    private val umlLog = File(runtimeDir, "uml-kernel.log")
     private val shared = File(base, "shared")
     private val control = File(shared, "control")
     override val home = File(shared, "exchange")
@@ -137,6 +138,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         preferences.getInt("memoryMiB", 0).takeIf { it > 0 },
         preferences.getString("memory", null),
         maxOf(preferences.getInt("diskGiB", 16).takeIf { it in diskRange } ?: 16, minimumDiskGiB),
+        preferences.getBoolean("parallelStub", false),
     ))
         private set
 
@@ -145,7 +147,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             (value.diskGiB != minimumDiskGiB && !supportsGrowth)) return
         resources = value
         preferences.edit().putInt("cpus", value.cpus).putInt("memoryMiB", value.memoryMiB)
-            .putInt("diskGiB", value.diskGiB).remove("memory").apply()
+            .putInt("diskGiB", value.diskGiB).putBoolean("parallelStub", value.parallelStub).remove("memory").apply()
     }
 
     override fun installed(): Boolean = disk.isFile && UmlDiskImage.capacity(disk.length()) != null
@@ -225,7 +227,6 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         val netSocket = File(runtimeDir, "net.sock")
         val umlSocket = File(runtimeDir, "uml.sock")
         val netLog = File("/dev/null")
-        val umlLog = File(runtimeDir, "uml-kernel.log")
         val forwards = UmlPort.arguments(ports)
         val portStatus = File(runtimeDir, "bound-ports")
         portStatus.delete()
@@ -483,6 +484,19 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     fun running(): Boolean = active
+
+    suspend fun cpuStatus(): UmlCpuStatus? = withContext(Dispatchers.IO) {
+        if (guest?.isAlive != true) return@withContext null
+        try {
+            umlLog.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                val length = input.read(buffer)
+                if (length > 0) UmlCpuStatus.parse(buffer.decodeToString(0, length)) else null
+            }
+        } catch (_: IOException) {
+            null
+        }
+    }
 
     @Synchronized fun guestExited(process: Process?) {
         if (guest !== process) return

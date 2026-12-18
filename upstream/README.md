@@ -59,6 +59,12 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `libhybris-chromium-x11-compositing.patch` 让 ANGLE 通过 libhybris 查询 X11 的 EGL visual。Chromium 硬件合成模式会选择与 XWayland 合成窗口匹配的 ARGB8888 visual。窗口桥接失败时返回 EGL 错误，让 Chromium 可以回退。通过 `chrome://gpu`、TAWC 标签的动态图像以及 WebGL 1 和 2 像素读回验证。[Chromium X11 visual 选择](https://chromium.googlesource.com/chromium/src/+/main/ui/gfx/x/visual_manager.cc)
 - `libhybris-chromium-wayland-compositing.patch` 为 Chromium 进程内 GPU 打开原生 Wayland EGL 显示。ANGLE 将非空显示句柄标记为 GBM 时，应用显式启用的桥接会忽略该句柄，使用独立连接初始化 EGL，再通过原生窗口所属的 Wayland 连接提交缓冲区。通过 `chrome://gpu`、`android_wlegl` 缓冲区提交和 WebGL 1、2 像素读回验证。[Chromium Wayland EGL 输出](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc)
 
+## beta 的 UML 多核补丁，2026-12-19
+
+`uml-parallel-stub.patch` 在 `revisions.env` 锁定的 linux-um-arm64 `32e5e10b81d8882bdaf77b71e4106a941840c750` 上、既有六份 UML 补丁之后应用。内核和 `stub_exe` 共同修改了私有启动协议，两套页大小分别配对打包，留在原内核 GPL-2.0-only 代码树。`parallel_stub=1` 仅在 2–8 核 ARM64 SECCOMP 模式下按需升级共享地址空间，默认关闭。回收路径命中待销毁 stub 后不再重复扫描活动地址空间。
+
+设计借鉴 [gVisor systrap](https://github.com/google/gvisor/tree/9a0f24d632d086609f83fa4dd4080c4dcad678e8/pkg/sentry/platform/systrap) 的执行线程与控制线程分工，没有复制其代码或增加运行时依赖。升级上游时重点核对 `stub_data`、ARM64 信号帧、过滤器公共前缀、页表锁、`flush_tlb_*`、vCPU 中断与 SIGCHLD 回收，再跑[同进程并行与异常路径测试](../docs/uml-parallel.md#复现)。
+
 ## beta 的视频与呈现补丁，2026-12-18
 
 `chromium-uml-video-preroll.patch` 限定在专用浏览器启用 `UML_VIDEO_PREROLL=1` 时生效。对使用硬件 ABGR SharedImage、平均帧间隔不超过 20 ms 的点播流，首次启动时至少准备六帧。保留低延迟模式、显式延迟提示和欠载后的原有策略。用 `scripts/build-uml-chromium` 重编，源文件缓存键包含补丁摘要。用 `UML_VIDEO_PREROLL=0` 对照测试，保留原始帧丢弃算法和浏览器计数器。

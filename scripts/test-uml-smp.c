@@ -1,5 +1,4 @@
 /* Build with aarch64-linux-gnu-gcc -O2 -static and run in a UML console.
- * Use different processes: the UML userspace stub serializes one address space.
  * Validate affinity and the result on every allowed CPU. Report overlap separately. */
 #define _GNU_SOURCE
 #include <inttypes.h>

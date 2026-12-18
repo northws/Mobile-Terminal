@@ -6,6 +6,33 @@ import org.junit.Test
 class UmlResourcesTest {
     private val limits = UmlLimits(8, 11438)
 
+    @Test fun reportsBootedCpusAndOnlyObservedWorkerPools() {
+        val boot = "Userspace mode: SECCOMP\nUML CPUs online: 4\n"
+        assertNull(UmlCpuStatus.parse("Userspace mode: SECCOMP\nncpus=4\nparallel_stub=1"))
+        assertNull(UmlCpuStatus.parse("Userspace mode: ptrace\nUML CPUs online: 0"))
+        assertEquals(UmlCpuStatus(1, "ptrace", false, false),
+            UmlCpuStatus.parse("Userspace mode: ptrace\nUML CPUs online: 1\n"))
+        assertEquals(UmlCpuStatus(4, "SECCOMP", false, false), UmlCpuStatus.parse(boot))
+        assertEquals(UmlCpuStatus(4, "SECCOMP", true, true),
+            UmlCpuStatus.parse(boot + "UML workers: active\nUML workers: serial fallback\n"))
+    }
+
+    @Test fun parallelStubRequiresExplicitOptInAndSupportedCoreCount() {
+        val wide = UmlLimits(16, 11438)
+        assertFalse(wide.restore(4, 2048, null).parallelStub)
+        for (count in listOf(1, 2, 4, 8, 9, 16)) {
+            val enabled = count in 2..8
+            val request = UmlResources(count, 3072, 25, true)
+            assertEquals(enabled, wide.accepts(request))
+            val restored = wide.restore(count, 3072, null, 25, true)
+            assertEquals(request.copy(parallelStub = enabled), restored)
+            val expected = listOf("ncpus=$count", "mem=3072M")
+            assertEquals(if (enabled) expected + "parallel_stub=1" else expected, restored.kernelArgs)
+            assertEquals(expected, request.copy(parallelStub = false).kernelArgs)
+        }
+        assertFalse(UmlLimits(1, 4096).restore(4, 2048, null, parallelStub = true).parallelStub)
+    }
+
     @Test fun diskLimitsAndRestorationAreIndependentOfCpuAndMemory() {
         assertEquals(16, limits.restore(null, null, "TWO").diskGiB)
         assertEquals(39, limits.restore(4, 3073, null, 39).diskGiB)

@@ -2,9 +2,29 @@ package dev.warpterminal.mobile
 
 internal const val GIB = 1024L * 1024 * 1024
 internal val diskRange = 16..256
+internal val parallelCpuRange = 2..8
 
-internal data class UmlResources(val cpus: Int = 1, val memoryMiB: Int = 2048, val diskGiB: Int = 16) {
-    val kernelArgs get() = listOf("ncpus=$cpus", "mem=${memoryMiB}M")
+internal data class UmlCpuStatus(val online: Int, val mode: String, val workerStarted: Boolean, val fallback: Boolean) {
+    companion object {
+        fun parse(log: String): UmlCpuStatus? {
+            val lines = log.lines()
+            val mode = lines.firstOrNull { it == "Userspace mode: SECCOMP" || it == "Userspace mode: ptrace" }
+                ?.substringAfter(": ") ?: return null
+            val online = lines.firstOrNull { it.startsWith("UML CPUs online: ") }?.substringAfter(": ")
+                ?.toIntOrNull()?.takeIf { it in 1..64 } ?: return null
+            return UmlCpuStatus(online, mode, "UML workers: active" in lines, "UML workers: serial fallback" in lines)
+        }
+    }
+}
+
+internal data class UmlResources(
+    val cpus: Int = 1, val memoryMiB: Int = 2048, val diskGiB: Int = 16, val parallelStub: Boolean = false,
+) {
+    val kernelArgs get() = buildList {
+        add("ncpus=$cpus")
+        add("mem=${memoryMiB}M")
+        if (parallelStub && cpus in parallelCpuRange) add("parallel_stub=1")
+    }
 }
 
 internal class UmlLimits(processors: Int, physicalMiB: Int) {
@@ -13,16 +33,19 @@ internal class UmlLimits(processors: Int, physicalMiB: Int) {
     val memoryRange = 256..physicalMiB.coerceAtLeast(256)
 
     fun accepts(resources: UmlResources) =
-        resources.cpus in cpuRange && resources.memoryMiB in memoryRange && resources.diskGiB in diskRange
+        resources.cpus in cpuRange && resources.memoryMiB in memoryRange && resources.diskGiB in diskRange &&
+            (!resources.parallelStub || resources.cpus in parallelCpuRange)
 
-    fun restore(cpus: Int?, memoryMiB: Int?, legacy: String?, diskGiB: Int = 16): UmlResources {
+    fun restore(cpus: Int?, memoryMiB: Int?, legacy: String?, diskGiB: Int = 16,
+        parallelStub: Boolean = false): UmlResources {
         val previous = when (legacy) {
             "ONE" -> 1024
             "FOUR" -> 4096
             else -> 2048
         }
-        return UmlResources((cpus ?: 1).coerceIn(cpuRange), (memoryMiB ?: previous).coerceIn(memoryRange),
-            diskGiB.takeIf { it in diskRange } ?: diskRange.first)
+        val count = (cpus ?: 1).coerceIn(cpuRange)
+        return UmlResources(count, (memoryMiB ?: previous).coerceIn(memoryRange),
+            diskGiB.takeIf { it in diskRange } ?: diskRange.first, parallelStub && count in parallelCpuRange)
     }
 
     fun number(text: String, range: IntRange): Int? =

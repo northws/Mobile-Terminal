@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+busybox=${1:?Pass the path to a static ARM64 BusyBox}
+file "$busybox" | grep -Eq 'ARM aarch64.*statically linked' || {
+    echo 'Expected a static ARM64 BusyBox.' >&2
+    exit 2
+}
+generator=${WARP_GEN_INIT_CPIO:-$artifacts/uml-build/kernel/usr/gen_init_cpio}
+out=$artifacts/uml
+mkdir -p "$out"
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+cp "$busybox" "$temp/busybox"
+aarch64-linux-gnu-gcc -static -pthread -fopenmp -O2 -Wall -Wextra -Werror \
+    "$root/scripts/test-uml-parallel.c" -o "$temp/parallel"
+aarch64-linux-gnu-gcc -static -pthread -O2 -Wall -Wextra -Werror \
+    "$root/scripts/test-uml-parallel-stress.c" -lm -o "$temp/stress"
+cat > "$temp/init" <<'SH'
+#!/bin/sh
+export PATH=/bin
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+echo "test online=$(/bin/busybox cat /sys/devices/system/cpu/online)"
+if [ "${loss:-0}" = 1 ]; then
+    ulimit -c 0
+    /bin/stress probe-loss
+    echo "loss status=$?"
+fi
+if [ "${stress:-0}" = 2 ]; then
+    children=
+    for job in 1 2 3 4; do
+        /bin/stress > "/tmp/stress-$job" 2>&1 &
+        children="$children $!"
+    done
+    failed=0
+    for child in $children; do
+        wait "$child" || failed=1
+    done
+    /bin/busybox cat /tmp/stress-*
+    test "$failed" = 0
+elif [ "${stress:-0}" = 1 ]; then
+    /bin/stress
+else
+    /bin/parallel "${workers:-2}" "${rounds:-3}" "${steps:-8000000}" "${placement:-free}" \
+        "${workload:-compute}" ${resident:+"$resident"}
+fi
+echo "test status=$?"
+/bin/busybox poweroff -f
+SH
+cat > "$temp/manifest" <<EOF
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/null 0666 0 0 c 1 3
+dir /sys 0755 0 0
+dir /proc 0755 0 0
+dir /tmp 01777 0 0
+dir /bin 0755 0 0
+file /bin/busybox $temp/busybox 0755 0 0
+slink /bin/sh busybox 0777 0 0
+file /bin/parallel $temp/parallel 0755 0 0
+file /bin/stress $temp/stress 0755 0 0
+file /init $temp/init 0755 0 0
+EOF
+"$generator" "$temp/manifest" | gzip -1 > "$out/parallel-initrd.gz"
+sha256sum "$out/parallel-initrd.gz"

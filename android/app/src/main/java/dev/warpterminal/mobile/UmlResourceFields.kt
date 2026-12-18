@@ -8,6 +8,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
@@ -22,7 +23,9 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
     var cpus by rememberSaveable(saved, running) { mutableStateOf(saved.cpus.toString()) }
     var memory by rememberSaveable(saved, running) { mutableStateOf(saved.memoryMiB.toString()) }
     var disk by rememberSaveable(saved, running) { mutableStateOf(saved.diskGiB.toString()) }
+    var parallel by rememberSaveable(saved, running) { mutableStateOf(saved.parallelStub) }
     val count = limits.number(cpus, limits.cpuRange)
+    val canParallel = count != null && count in parallelCpuRange
     val mib = limits.number(memory, limits.memoryRange)
     val gib = limits.number(disk, range)
     @Composable
@@ -52,6 +55,34 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
                 }
             }
         }
+        SwitchSetting("进程内多线程并行（实验）", parallel && canParallel, editable && canParallel,
+            when {
+                !canParallel -> "需要 2–8 个 CPU 核心和 seccomp 支持。"
+                limits.cpuRange.last >= 4 -> "建议先试 4 核。并行会增加内存占用，仅用于可信程序。"
+                else -> "并行会增加内存占用，仅用于可信程序。"
+            }) { parallel = it }
+        if (running) {
+            val status by produceState<UmlCpuStatus?>(null, uml, saved) {
+                while (uml.running()) {
+                    val snapshot = uml.cpuStatus()
+                    value = snapshot
+                    if (snapshot != null && (!saved.parallelStub || snapshot.online == 1 || snapshot.workerStarted ||
+                            snapshot.fallback)) break
+                    delay(2000)
+                }
+            }
+            status?.let { actual ->
+                val detail = when {
+                    actual.mode == "ptrace" -> "，仅支持单核"
+                    !saved.parallelStub -> ""
+                    actual.online == 1 -> "，进程内并行不可用"
+                    actual.fallback -> "，有进程回退到串行执行"
+                    actual.workerStarted -> "，已启动并行线程池"
+                    else -> "，尚未检测到并行线程池"
+                }
+                Text("本次启动：${actual.online} 核在线，${actual.mode}$detail", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
         val hint = when {
             running -> "请先关闭 UML 再调整资源。"
             !canGrow -> "旧盘需先更新启动脚本并启动一次，才能扩容。"
@@ -60,6 +91,7 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
         }
         Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (uml.growthFailed) Text("上次扩容未完成，请检查可用空间后重启 UML。", color = MaterialTheme.colorScheme.error)
-        actions(if (count != null && mib != null && gib != null) UmlResources(count, mib, gib) else null)
+        actions(if (count != null && mib != null && gib != null)
+            UmlResources(count, mib, gib, parallel && canParallel) else null)
     }
 }

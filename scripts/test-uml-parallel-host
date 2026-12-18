@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+python3 "$root/scripts/test-uml-affinity.py"
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+cc -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-parallel.c" -o "$temp/parallel"
+cc -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-parallel-stress.c" -lm -o "$temp/stress"
+workers=$(python3 -c 'import os; print(min(4, len(os.sched_getaffinity(0))))')
+for placement in free pin; do
+    timeout 30 "$temp/parallel" "$workers" 1 80000 "$placement"
+done
+timeout 30 "$temp/parallel" "$workers" 1 200 pin syscall
+timeout 30 "$temp/parallel" "$workers" 1 5000 pin cold 8
+timeout 30 "$temp/parallel" "$workers" 1 64 pin fault
+if cc -fopenmp -x c -o "$temp/openmp" - <<< 'int main(void) { return 0; }' 2>/dev/null; then
+    cc -fopenmp -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-parallel.c" -o "$temp/openmp"
+    timeout 30 "$temp/openmp" "$workers" 1 80000 pin openmp
+fi
+timeout 70 "$temp/stress"

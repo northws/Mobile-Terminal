@@ -46,6 +46,13 @@ if [[ ${1:-} == --uml ]]; then
         echo 'Expected integer UML CPU count, memory in MiB and disk size in GiB (16-256).' >&2; exit 2;
     }
     args+=(-e umlCpus "$cpus" -e umlMemoryMiB "$memory" -e umlDiskGiB "$disk")
+    if [[ -n ${WARP_TEST_UML_PARALLEL:-} ]]; then
+        [[ $cpus =~ ^[2-8]$ && $WARP_TEST_UML_PARALLEL =~ ^[01]$ ]] || {
+            echo 'Use WARP_TEST_UML_PARALLEL=0 or 1 with 2-8 vCPUs.' >&2; exit 2;
+        }
+        if [[ $WARP_TEST_UML_PARALLEL == 1 ]]; then args+=(-e umlParallel true)
+        else args+=(-e umlParallel false); fi
+    fi
     if [[ ${2:-} == --gpu ]]; then
         args+=(-e gpu true)
     elif [[ ${2:-} == --media ]]; then

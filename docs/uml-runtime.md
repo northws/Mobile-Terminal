@@ -35,7 +35,8 @@ Android 对应用可写目录中的程序执行有限制。APK 保留 `libuml[16
 
 Beta9 的两个 UML 内核都使用 `CONFIG_SMP=y`、`CONFIG_NR_CPUS=64`。首次选择环境时填写 CPU 核心数和内存，默认值为 1 和 2048。首次安装后，正常关闭客体，在「设置 → 资源与磁盘」保存修改，下次启动生效。内核由 APK 提供，多核无需替换已有 Debian 磁盘。旧版 `ONE`、`TWO`、`FOUR` 内存设置按 1024、2048、4096 MiB 读取。新值保存时一起写入 `cpus` 和 `memoryMiB`。空值、小数、负数、越界和溢出会禁用保存。
 
-- `ncpus=N` 的范围为 1 到 Android `_SC_NPROCESSORS_CONF` 报告的逻辑 CPU 数，最高 64。UML 用宿主线程模拟每个虚拟 CPU。宿主的调度、温控和应用 CPU 配额仍然生效。上游使用 `seccomp=auto`，如果只能使用 ptrace，启动日志会提示回退到单核。可用 `getconf _NPROCESSORS_ONLN` 和 `cat /sys/devices/system/cpu/online` 核实实际结果。内核及多个进程可并行运行。同一地址空间的用户线程仍共享上游的单线程 stub，程序的加速比取决于工作负载。
+- `ncpus=N` 的范围为 1 到 Android `_SC_NPROCESSORS_CONF` 报告的逻辑 CPU 数，最高 64。UML 用宿主线程模拟每个虚拟 CPU。宿主的调度、温控和应用 CPU 配额仍然生效。启动参数为 `seccomp=auto`，只能使用 ptrace 时回退到单核。资源页会显示本次上线核数和实际模式，可用 `getconf _NPROCESSORS_ONLN` 和 `cat /sys/devices/system/cpu/online` 复核。
+- 内核及独立进程本来就能并行。同一地址空间的用户线程默认串行执行。在 2–8 核启用「进程内多线程并行（实验）」会保存 `parallelStub` 并传入 `parallel_stub=1`。SECCOMP 下按需创建共享地址空间的执行线程池。池有额外内存开销，创建失败时对应进程保留原路径。设置不会覆盖其他程序的线程数。只对可信程序启用，详见[设计与限制](uml-parallel.md)。
 - `mem=NM` 以整数 MiB 传入。设置范围从 256 MiB 到 Android `ActivityManager.MemoryInfo.totalMem` 向下取整的 MiB 数。低内存仅适合轻量控制台任务，图形应用和 Docker 建议从 2048 MiB 起。靠近上限可能导致 Android 回收应用。`grep '^MemTotal:' /proc/meminfo` 显示扣除内核保留区后的客体容量。
 - 「UML 前台保持屏幕常亮」可在运行时切换。开关默认关闭，保存后跨启动有效。主窗口和独立会话窗口共用同一偏好，只给正在运行 UML 且位于前台的 Activity 添加 `FLAG_KEEP_SCREEN_ON`。关机、切到后台和关闭开关时释放。不会替换 Android 息屏时限或阻止手动锁屏。
 

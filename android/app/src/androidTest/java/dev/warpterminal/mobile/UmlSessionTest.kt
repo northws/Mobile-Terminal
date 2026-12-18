@@ -52,7 +52,9 @@ class UmlSessionTest {
             args.getString("umlCpus")?.toInt() ?: 1,
             args.getString("umlMemoryMiB")?.toInt() ?: 2048,
             args.getString("umlDiskGiB")?.toInt() ?: 16,
+            args.getString("umlParallel") == "true",
         )
+        val benchmark = args.containsKey("umlParallel") && config.cpus in parallelCpuRange
         val isolated = object : ContextWrapper(context) {
             override fun getSharedPreferences(name: String, mode: Int) =
                 context.getSharedPreferences(temp.name, mode)
@@ -72,6 +74,9 @@ class UmlSessionTest {
             File(downloads, "host").writeText("exchange")
             instrumentation.context.assets.open("flatpak-smoke.sh").use { input ->
                 File(downloads, "flatpak-smoke.sh").outputStream().use { input.copyTo(it) }
+            }
+            if (benchmark) instrumentation.context.assets.open("uml-compress.py").use { input ->
+                File(downloads, "uml-compress.py").outputStream().use { input.copyTo(it) }
             }
             // Force multiple 4 KiB host batches and multiple guest readdir calls.
             val entries = File(downloads, "entries").apply { mkdir() }
@@ -98,6 +103,7 @@ class UmlSessionTest {
                     var turnipDevice = false
                     var turnipChecked = !turnip
                     var cpuChecked = false
+                    var compressionChecked = !benchmark
                     var passed = false
                     process.inputStream.bufferedReader().useLines { lines ->
                         for (line in lines) {
@@ -122,6 +128,11 @@ class UmlSessionTest {
                                     "names=os.listdir(\"/host/Downloads/entries\"); " +
                                     "assert len(names)==512 and set(names)==expected; " +
                                     "assert all(\"Downloads\" in os.listdir(\"/host\") for _ in range(25000))'"
+                                val cpuCheck = if (benchmark) {
+                                    val active = if (config.parallelStub) "" else "! "
+                                    "timeout 120 python3 -I ~/Downloads/uml-compress.py && " +
+                                        "${active}sudo -n dmesg | grep -F 'UML parallel stub: worker pool active' >/dev/null && "
+                                } else ""
                                 val command = ("printf '\\nUML-RESOURCES %s %s\\n' \"\$(getconf _NPROCESSORS_ONLN)\" " +
                                     "\"\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)\"; " +
                                     "test \$(cat /proc/1/comm) = systemd && systemctl is-active --quiet dbus && " +
@@ -132,7 +143,7 @@ class UmlSessionTest {
                                     "sudo -n python3 -I -c 'import struct; f=open(\"/dev/ubda\",\"rb\"); " +
                                     "f.seek(1024); s=f.read(1024); word=lambda i:struct.unpack_from(\"<I\",s,i)[0]; " +
                                     "assert word(4)*(1024<<word(24))==${config.diskGiB * GIB}' && " +
-                                    "$directoryCheck && cp ~/Downloads/host /host/guest && $check " +
+                                    "$cpuCheck$directoryCheck && cp ~/Downloads/host /host/guest && $check " +
                                     "&& result=OK || result=FAIL; printf '\\nUML-TEST-%s\\n' \"\$result\"\r").toByteArray()
                                 sink.writeInt(command.size)
                                 sink.write(command)
@@ -153,6 +164,14 @@ class UmlSessionTest {
                             if (line.startsWith("UML-CHECK ")) {
                                 val name = line.removePrefix("UML-CHECK ")
                                 if (name in stages) record(name)
+                            }
+                            if (line.startsWith("UML-COMPRESS ")) {
+                                val status = runBlocking { runtime.cpuStatus() }
+                                compressionChecked = status == UmlCpuStatus(config.cpus, "SECCOMP", config.parallelStub, false)
+                                instrumentation.sendStatus(2, Bundle().apply {
+                                    putString("guestCPU", line.take(240))
+                                    putString("hostCPU", status.toString())
+                                })
                             }
                             if (gpu && (line.startsWith("Guest GPU:") || line.startsWith("Frame ") ||
                                     line.startsWith("GPU check failed:"))) {
@@ -197,7 +216,7 @@ class UmlSessionTest {
                                 record("container-output")
                             }
                             if (line == "UML-TEST-OK" || line == "UML-TEST-FAIL") {
-                                passed = line == "UML-TEST-OK" && cpuChecked && outputChecked && computeChecked &&
+                                passed = line == "UML-TEST-OK" && cpuChecked && compressionChecked && outputChecked && computeChecked &&
                                     icdDevice && dispatchChecked && turnipChecked && mediaChecked &&
                                     (!vulkan || capabilityChecks == if (turnip) 2 else 1)
                                 if (passed) record("shutdown")

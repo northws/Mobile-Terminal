@@ -2,6 +2,12 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta：UML 进程内多线程并行（实验）
+
+ARM64 UML 可以让同一个进程的 pthread 和 OpenMP 线程同时执行用户代码。首次安装时，或关闭 UML 后进入「设置 → 资源与磁盘」，先选 4 核，打开「进程内多线程并行（实验）」并保存。启动后在资源页核对在线核数、运行模式和线程池状态。要求 2–8 个 vCPU 和 SECCOMP。默认关闭，已有 Debian 盘无需更换。仅建议用于可信程序。
+
+荣耀 MagicPad3 Pro（Android 17）同一版内核、4 vCPU、4 线程固定总量整数计算，关闭与开启的中位数分别是 544.131 和 135.968 ms。首次创建线程、频繁更改内存映射或大量系统调用时，开启反而可能变慢。这是 `beta` 分支的改动，不在下方已发布的 v0.4.0 中。详见[实现、gVisor 对照与复现](docs/uml-parallel.md)及[真机验证](docs/verification.md)。
+
 ## v0.4.0 端口映射与应用图标
 
 [下载 ARM64 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v0.4.0) · [验证记录](docs/verification.md)
@@ -136,6 +142,8 @@ bash scripts/test-device --uml --turnip
 ```
 
 APK 和 SHA-256 默认位于 `build/mobile-terminal-arm64-debug.apk` 和 `build/mobile-terminal-arm64-debug.apk.sha256`。只运行 Rust 和真实 Bash 主机测试时使用 `bash scripts/test-host --backend-only`。`--uml` 在专用目录内初始化临时磁盘并联网验证 APT、Docker 和关机。设备测试需要授权的 USB 或无线 ADB 设备。多台设备同时连接时可使用 `ANDROID_SERIAL` 指定目标。
+
+只迭代 CPU 和 UML 内核时可用 `bash scripts/build-uml --core-only`，不构建桌面和磁盘。`bash scripts/test-uml-parallel-host` 运行主机计算、映射和 Chromium 亲和性回归；ARM64 initramfs、全系统 QEMU 和 Android 同进程对照见[多核复现步骤](docs/uml-parallel.md#复现)。
 
 `bash scripts/test-device --uml` 默认直连 Docker Hub。`bash scripts/test-device --uml --docker-hello` 在临时盘上单测锁定摘要的 ARM64 镜像，允许直连失败后从 DaoCloud 拉取。在调试镜像的 UML 控制台也可运行 `uml-docker-hello --allow-mirror`。详见[拉取范围](docs/uml-runtime.md#网络与-docker)。若设备无法访问 Docker Hub 而构建机可以，使用 `bash scripts/test-device --uml --docker-via-adb` 单独验证拉取和运行。该选项仅给本次仪器测试的临时磁盘提供 Docker Hub HTTPS 转发，保留 TLS 校验，结束后移除端口映射。测试输出包含 `umlStage`，最终应出现 `umlStage=verified` 和 `OK (1 test)`。图形操作需另外在真机上验证。
 

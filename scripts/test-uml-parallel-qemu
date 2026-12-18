@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+kernel=${1:?Pass an ARM64 Linux kernel for QEMU virt}
+busybox=${2:?Pass a static ARM64 BusyBox}
+case ${3:-4} in
+    4) suffix=; page=4096 ;;
+    16) suffix=16k; page=16384 ;;
+    *) echo 'Use 4 or 16 KiB guest pages.' >&2; exit 2 ;;
+esac
+generator=${WARP_GEN_INIT_CPIO:-$artifacts/uml-build/kernel/usr/gen_init_cpio}
+out=${WARP_UML_TEST_DIR:-$artifacts/uml}
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+cp "$busybox" "$temp/busybox"
+cp "$out/linux$suffix-bionic" "$temp/linux"
+cp "$out/stub_exe$suffix-bionic" "$temp/stub"
+cp "$out/uml-console-bionic" "$temp/console"
+cp "$out/parallel-initrd.gz" "$temp/inner.gz"
+cat > "$temp/init" <<'SH'
+#!/bin/sh
+export PATH=/bin HOME=/tmp TMPDIR=/tmp
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o size=1200M tmpfs /tmp
+cd /tmp
+uname -a
+awk '/^KernelPageSize:/ {print "outer page=" $2; exit}' /proc/self/smaps
+boot() {
+    timeout -k 5 120 /bin/console /bin/linux umid=bench mem=512M parallel_stub=1 \
+        stub_exe=/bin/stub initrd=/inner.gz rdinit=/init rounds=1 steps=200000 \
+        placement=pin panic=-1 con=null con0=fd:0,fd:1 "$@" </dev/ttyAMA0 2>kernel.log
+    result=$?
+    cat kernel.log
+    echo "QEMU UML status=$result"
+}
+inject_loss() {
+    until grep -q '^waiting for worker loss' loss.log; do
+        [ ! -e finished ] || return 1
+        sleep 0.1
+    done
+    for executable in /proc/[0-9]*/exe; do
+        [ "$(readlink "$executable")" = /bin/stub ] || continue
+        group=${executable%/exe}
+        set -- "$group"/task/[0-9]*
+        [ "$#" = 3 ] || continue
+        kill -KILL "${group##*/}"
+        return
+    done
+    return 1
+}
+limit_processes() {
+    group=/sys/fs/cgroup/bench
+    until grep -q '^parallel online=' limited.log; do
+        [ ! -e limited-done ] || return 1
+        sleep 0.02
+    done
+    for executable in /proc/[0-9]*/exe; do
+        [ "$(readlink "$executable")" = /bin/linux ] || continue
+        target=${executable%/exe}
+        echo "${target##*/}" > "$group/cgroup.procs" || return 1
+        echo 0 > "$group/pids.max" || return 1
+        until grep -q '^UML workers: serial fallback' kernel.log; do
+            [ ! -e limited-done ] || return 1
+            sleep 0.02
+        done
+        echo max > "$group/pids.max"
+        return
+    done
+    return 1
+}
+boot ncpus=2 workers=2 seccomp=auto
+boot ncpus=2 workers=2 seccomp=auto stress=1 seccomp_spin=0
+inject_loss &
+observer=$!
+boot ncpus=2 workers=2 seccomp=auto loss=1 >loss.log 2>&1
+touch finished
+wait "$observer"
+echo "QEMU loss injection=$?"
+cat loss.log
+mount -t cgroup2 none /sys/fs/cgroup
+echo +pids > /sys/fs/cgroup/cgroup.subtree_control
+mkdir /sys/fs/cgroup/bench
+limit_processes &
+observer=$!
+boot ncpus=2 workers=2 seccomp=auto workload=openmp steps=4000000 >limited.log 2>&1
+touch limited-done
+wait "$observer"
+echo "QEMU startup fallback=$?"
+cat limited.log
+boot ncpus=9 workers=1 seccomp=auto
+boot ncpus=4 workers=1 seccomp=off
+echo 512 > /proc/sys/kernel/pid_max
+echo "QEMU pid_max=$(cat /proc/sys/kernel/pid_max)"
+boot ncpus=4 workers=4 seccomp=auto stress=2
+poweroff -f
+SH
+cat > "$temp/manifest" <<EOF
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /tmp 01777 0 0
+dir /bin 0755 0 0
+file /bin/busybox $temp/busybox 0755 0 0
+slink /bin/sh busybox 0777 0 0
+file /bin/linux $temp/linux 0755 0 0
+file /bin/stub $temp/stub 0755 0 0
+file /bin/console $temp/console 0755 0 0
+file /inner.gz $temp/inner.gz 0600 0 0
+file /init $temp/init 0755 0 0
+EOF
+"$generator" "$temp/manifest" | gzip -1 > "$temp/outer.gz"
+log="$out/parallel-qemu${suffix}.log"
+timeout 540 qemu-system-aarch64 -M virt -cpu max -m 2048 -smp 4 -accel tcg,thread=multi \
+    -nodefaults -display none -serial stdio -no-reboot -kernel "$kernel" -initrd "$temp/outer.gz" \
+    -append 'console=ttyAMA0 rdinit=/init panic=-1 quiet' | tr -d '\r' > "$log" || { tail -30 "$log"; exit 1; }
+grep -E 'QEMU|outer page|test status|stress |Userspace mode|parallel stub|parallel PASS|FAIL|BUG:|WARNING:|Kernel panic|Unexpectedly|UML worker|loss status|Power down' "$log"
+grep -qx "outer page=$((page / 1024))" "$log"
+[[ $(grep -c '^test status=0$' "$log") == 7 && $(grep -c '^QEMU UML status=0$' "$log") == 7 ]]
+[[ $(grep -c '^UML parallel stub: worker pool active$' "$log") == 4 ]]
+[[ $(grep -c '^UML workers: active$' "$log") == 4 ]]
+[[ $(grep -c '^UML CPUs online: 2$' "$log") == 4 ]]
+[[ $(grep -c 'Unexpectedly lost MM child' "$log") == 1 ]]
+grep -qx 'QEMU loss injection=0' "$log"
+grep -qx 'loss status=139' "$log"
+grep -qx 'QEMU startup fallback=0' "$log"
+grep -qx 'UML workers: serial fallback' "$log"
+[[ $(grep -c 'UML worker startup failed' "$log") == 1 ]]
+grep -qx 'UML worker startup failed (-11), keeping serial stub' "$log"
+grep -qx "stress cpus=2 page=$page" "$log"
+grep -qx 'QEMU pid_max=512' "$log"
+[[ $(grep -c "^stress cpus=4 page=$page$" "$log") == 4 ]]
+[[ $(grep -c '^stress PASS$' "$log") == 5 ]]
+grep -qx 'UML parallel stub: unavailable (9 possible CPUs)' "$log"
+grep -qx 'test online=0-8' "$log"
+grep -qx 'Userspace mode: ptrace' "$log"
+grep -qx 'UML CPUs online: 1' "$log"
+grep -qx 'UML parallel stub: unavailable (1 possible CPUs)' "$log"
+grep -qx 'test online=0' "$log"
+if grep -Eq 'BUG:|WARNING:|Kernel panic|worker stop failed|^FAIL ' "$log"; then exit 1; fi
