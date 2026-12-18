@@ -39,6 +39,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -86,15 +87,32 @@ abstract class SessionActivity : ComponentActivity() {
         if (topResumed && keepScreenRequested) window.addFlags(flag) else window.clearFlags(flag)
     }
 
+    private val playbackOwner = Any()
+    private var resumed = false
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        terminal?.uml?.videoPlayer?.foreground(playbackOwner)
+    }
+
+    override fun onPause() {
+        resumed = false
+        terminal?.uml?.videoPlayer?.background(playbackOwner)
+        super.onPause()
+    }
+
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
+        if (topResumed) terminal?.uml?.videoPlayer?.foreground(playbackOwner)
         updateScreenOn()
     }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             terminal = (service as TerminalService.LocalBinder).service
+            if (resumed) terminal?.uml?.videoPlayer?.foreground(playbackOwner)
         }
         override fun onServiceDisconnected(name: ComponentName) { terminal = null }
     }
@@ -145,7 +163,7 @@ abstract class SessionActivity : ComponentActivity() {
                                 CircularProgressIndicator()
                             }
                         } else {
-                            UmlVideoDialog(service.uml.videoPlayer)
+                            UmlVideoDialog(service.uml.videoPlayer, playbackOwner)
                             SessionContent(service, bars, appearance, changeAppearance = { next ->
                                 appearance = next
                                 prefs.edit().putString("palette", next.palette.name).putString("size", next.size.name)
@@ -164,6 +182,7 @@ abstract class SessionActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        terminal?.uml?.videoPlayer?.destroy(playbackOwner)
         unbindService(connection)
         super.onDestroy()
     }
@@ -784,10 +803,10 @@ private fun Shortcut(label: String, key: Int, tab: TerminalTab) {
 @Composable
 private fun BlockCard(block: CommandBlock) {
     val clipboard = LocalClipboardManager.current
-    val output by produceState(emptyList<Output>(), block) {
+    val output by produceState(emptyList<CommandBlock.Section>(), block) {
         snapshotFlow { block.outputRevision }.collect {
             withFrameNanos { }
-            value = block.lines
+            value = block.sections()
             delay(16)
         }
     }
@@ -804,26 +823,18 @@ private fun BlockCard(block: CommandBlock) {
             }
             if (output.isNotEmpty()) {
                 SelectionContainer(Modifier.padding(top = 8.dp)) {
-                    val annotated = remember(output) { buildAnnotatedString {
-                        output.forEach { line ->
-                            if (line.foreground == null && !line.bold) {
-                                append(line.text)
-                                return@forEach
-                            }
-                            val color = line.foreground?.let { Color(it or 0xff000000.toInt()) } ?: Color.Unspecified
-                            withStyle(SpanStyle(color = color, fontWeight = if (line.bold) FontWeight.Bold else null)) {
-                                append(line.text)
-                            }
+                    Column {
+                        output.forEachIndexed { i, section ->
+                            BlockSection(section, i != output.lastIndex)
                         }
-                    } }
-                    Text(annotated, fontFamily = FontFamily.Monospace, fontSize = LocalTerminalSize.current.blockSp.sp, softWrap = true)
+                    }
                 }
             }
             if (block.truncated) Text("命令块输出已截断。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row {
                 TextButton(onClick = { clipboard.setText(AnnotatedString(block.command)) }) { Text("复制命令") }
                 if (output.isNotEmpty()) TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(output.joinToString("") { it.text }))
+                    clipboard.setText(AnnotatedString(block.lines.joinToString("") { it.text }))
                 }) { Text("复制输出") }
             }
         }
@@ -924,4 +935,30 @@ private fun HomePicker(exchange: FileExchange, root: String, close: () -> Unit, 
         },
         confirmButton = { TextButton(onClick = close) { Text("取消") } },
     )
+}
+
+@Composable
+private fun BlockSection(section: CommandBlock.Section, continues: Boolean) {
+    val annotated = remember(section) {
+        buildAnnotatedString {
+            section.runs.forEach { line ->
+                if (line.foreground == null && !line.bold) append(line.text)
+                else {
+                    val color = line.foreground?.let { Color(it or 0xff000000.toInt()) } ?: Color.Unspecified
+                    withStyle(SpanStyle(color = color, fontWeight = if (line.bold) FontWeight.Bold else null)) {
+                        append(line.text)
+                    }
+                }
+            }
+        }
+    }
+    // Keep the LF selectable, but let the next section occupy its final empty row.
+    val lastTop = remember(section) { intArrayOf(0) }
+    Text(annotated, fontFamily = FontFamily.Monospace, fontSize = LocalTerminalSize.current.blockSp.sp,
+        softWrap = true, onTextLayout = { lastTop[0] = it.getLineTop(it.lineCount - 1).toInt() },
+        modifier = Modifier.layout { measurable, constraints ->
+            val text = measurable.measure(constraints)
+            val height = if (continues && lastTop[0] > 0) lastTop[0] else text.height
+            layout(text.width, height) { text.place(0, 0) }
+        })
 }

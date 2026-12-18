@@ -65,7 +65,55 @@ class CommandBlockTest {
         block.editLine("column", 4)
         block.append(Output("尾", null, false))
         block.seal()
-        assertEquals("😀".repeat(1022) + "\n  😀 尾", block.lines.joinToString("") { it.text })
+        assertEquals("😀".repeat(1022) + "\n    尾", block.lines.joinToString("") { it.text })
+    }
+
+    @Test fun displayCellsAndCombiningMarks() {
+        fun edit(initial: String, col: Int): String {
+            val block = CommandBlock(1, "printf")
+            initial.forEach { block.append(Output(it.toString(), null, false)) }
+            block.editLine("column", col)
+            block.append(Output("X", 12, true))
+            return block.lines.joinToString("") { it.text }
+        }
+        assertEquals("中XB", edit("中AB", 2))
+        assertEquals(" XB", edit("中B", 1))
+        assertEquals("e\u0301X", edit("e\u0301B", 1))
+        assertEquals("XB", edit("e\u0301B", 0))
+        assertEquals("中\tXB", edit("中\tAB", 8))
+        val block = CommandBlock(1, "erase")
+        block.append(Output("ab中", null, false))
+        block.editLine("backspace", 0)
+        block.editLine("clear_right", 0)
+        assertEquals("ab ", block.lines.joinToString("") { it.text })
+    }
+
+    @Test fun frozenHistorySurvivesLiveEditsAndEveryCrlfBoundary() {
+        val block = CommandBlock(1, "seq")
+        val history = "中AB\n".repeat(4200)
+        history.chunked(215).forEachIndexed { i, part ->
+            block.append(Output(part, i % 2, false))
+            block.sections()
+        }
+        val first = block.sections().first()
+        repeat(100) {
+            block.editLine("column", 0)
+            block.editLine("clear_right", 0)
+            block.append(Output("$it%", null, true))
+            val parts = block.sections()
+            assertTrue(parts.first() === first)
+            assertEquals("$history$it%", parts.flatMap { it.runs }.joinToString("") { it.text })
+        }
+        val raw = "中\r\nA\r\nB\r\n"
+        for (i in 0..raw.length) {
+            val line = CommandBlock(1, "seq")
+            for (chunk in listOf(raw.take(i), raw.drop(i))) {
+                val text = chunk.replace("\r\n", "\n")
+                line.append(Output(text.removeSuffix("\r"), 12, true))
+                if (text.endsWith('\r')) line.editLine("column", 0)
+            }
+            assertEquals("中\nA\nB\n", line.lines.joinToString("") { it.text })
+        }
     }
 
     @Test fun capsAreIndependent() {

@@ -111,6 +111,104 @@ static int compare_properties(VkPhysicalDevice gpu) {
     printf("aggregate properties match: views=%u subgroup=%u push=%u\n",views.maxMultiviewViewCount,group.subgroupSize,push.maxPushDescriptors);
     return 0;
 }
+/* Keep the source mapped across GPU writes. A fence makes the writes
+ * complete, but is not a guest invalidate. Read back through a second buffer. */
+static int explicit_test(VkPhysicalDevice gpu, VkDevice d, VkQueue q, uint32_t family) {
+    VkPhysicalDeviceProperties props;
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceProperties(gpu, &props);
+    vkGetPhysicalDeviceMemoryProperties(gpu, &mp);
+    VkDeviceSize atom = props.limits.nonCoherentAtomSize;
+    if (atom < 4096) atom = 4096;
+    const VkDeviceSize size = 4*atom;
+    VkBuffer buffers[2];
+    VkDeviceMemory memory[2];
+    uint8_t *ptr[2];
+    for (int i=0; i<2; ++i) {
+        VkBufferCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=size,
+            .usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        CHECK(vkCreateBuffer(d,&ci,NULL,&buffers[i]));
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(d,buffers[i],&req);
+        uint32_t t = 0;
+        for (; t<mp.memoryTypeCount; ++t) {
+            VkMemoryPropertyFlags flags = mp.memoryTypes[t].propertyFlags;
+            if ((req.memoryTypeBits & (1u<<t)) && (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                !(flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) break;
+        }
+        if (t==mp.memoryTypeCount) {
+            vkDestroyBuffer(d,buffers[i],NULL);
+            if (i) return 2;
+            puts("explicit flush skipped: no non-coherent host-visible heap");
+            return 0;
+        }
+        VkMemoryAllocateInfo ai = {.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize=req.size,.memoryTypeIndex=t};
+        CHECK(vkAllocateMemory(d,&ai,NULL,&memory[i]));
+        CHECK(vkBindBufferMemory(d,buffers[i],memory[i],0));
+        CHECK(vkMapMemory(d,memory[i],0,size,0,(void **)&ptr[i]));
+    }
+    VkCommandPoolCreateInfo pc = {.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.queueFamilyIndex=family};
+    VkCommandPool pool;
+    CHECK(vkCreateCommandPool(d,&pc,NULL,&pool));
+    VkCommandBufferAllocateInfo ca = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool=pool,.commandBufferCount=2,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY};
+    VkCommandBuffer cmd[2];
+    CHECK(vkAllocateCommandBuffers(d,&ca,cmd));
+    VkFenceCreateInfo fc = {.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence;
+    CHECK(vkCreateFence(d,&fc,NULL,&fence));
+    for (int i=0; i<2; ++i) {
+        VkCommandBufferBeginInfo begin = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        CHECK(vkBeginCommandBuffer(cmd[i], &begin));
+        if (i) vkCmdCopyBuffer(cmd[i],buffers[0],buffers[1],1,&(VkBufferCopy){0,0,size});
+        else vkCmdFillBuffer(cmd[i],buffers[0],0,size,0x01010101u);
+        VkMemoryBarrier barrier = {.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask=VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT};
+        vkCmdPipelineBarrier(cmd[i],VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,NULL,0,NULL);
+        CHECK(vkEndCommandBuffer(cmd[i]));
+    }
+    for (int test=0; test<4; ++test) {
+        VkDeviceSize start = test<2 ? 0 : atom, len = test<2 ? size : 2*atom;
+        VkMappedMemoryRange range = {.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory=memory[0],.offset=0,.size=size};
+        memset(ptr[0],0,size);
+        CHECK(vkFlushMappedMemoryRanges(d,1,&range));
+        for (int i=0; i<2; ++i) {
+            VkSubmitInfo submit = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd[i]};
+            CHECK(vkQueueSubmit(q,1,&submit,fence));
+            CHECK(vkWaitForFences(d,1,&fence,VK_TRUE,UINT64_MAX));
+            CHECK(vkResetFences(d,1,&fence));
+            if (!i) {
+                if (test==3) CHECK(vkInvalidateMappedMemoryRanges(d,1,&range));
+                memset(ptr[0]+start,(test%2)*2,len);
+                range.offset=start;
+                range.size=len;
+                CHECK(vkFlushMappedMemoryRanges(d,1,&range));
+            }
+        }
+        range.memory=memory[1]; range.offset=0; range.size=size;
+        CHECK(vkInvalidateMappedMemoryRanges(d,1,&range));
+        for (size_t j=0; j<size; ++j) {
+            if (ptr[1][j] != (j>=start && j<start+len ? (test%2)*2 : 1)) {
+                fprintf(stderr,"explicit flush case %d mismatch at %zu\n",test,j);
+                return 3;
+            }
+        }
+    }
+    vkDestroyFence(d,fence,NULL);
+    vkDestroyCommandPool(d,pool,NULL);
+    for (int i=0;i<2;++i) {
+        vkUnmapMemory(d,memory[i]);
+        vkDestroyBuffer(d,buffers[i],NULL);
+        vkFreeMemory(d,memory[i],NULL);
+    }
+    puts("non-coherent GPU fill, CPU overwrite, partial flush and independent GPU copy passed");
+    return 0;
+}
+
 int main(void) {
     const int modern = getenv("UML_VK_API") && !strcmp(getenv("UML_VK_API"), "1.4");
     VkApplicationInfo app = {.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -174,6 +272,7 @@ int main(void) {
     if (modern && timeline_test(d)) return 5;
     VkQueue q;
     vkGetDeviceQueue(d, family, 0, &q);
+    if (explicit_test(gpu,d,q,family)) return 18;
     if (modern) {
         VkQueue last;
         vkGetDeviceQueue(d, family, count-1, &last);

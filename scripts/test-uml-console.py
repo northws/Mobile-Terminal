@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 with tempfile.TemporaryDirectory() as out:
     binary = os.path.join(out, 'console')
@@ -31,6 +32,35 @@ os.write(1, b'end')
             p.stdin.flush()
         output, _ = p.communicate((struct.pack('!I', 8192) + b'x' * 8192) * 160, timeout=20)
         assert p.returncode == 0 and output == b'x' * (160 * 8192) + b'end'
+    # Close the slave before exit with queued input and unread output.
+    detached = """import os, time, tty
+tty.setraw(0)
+os.write(1, b'ready')
+time.sleep(.08)
+os.write(1, b'z' * 8192)
+os.close(0); os.close(1)
+time.sleep(.8)
+os._exit(37)
+"""
+    with subprocess.Popen([binary, sys.executable, '-c', detached], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as p:
+        assert p.stdout.read(5) == b'ready'
+        os.set_blocking(p.stdin.fileno(), False)
+        payload = (struct.pack('!I', 8192) + b'x' * 8192) * 8
+        while payload:
+            try:
+                payload = payload[os.write(p.stdin.fileno(), payload):]
+            except BlockingIOError:
+                break
+        assert p.stdout.read(8192) == b'z' * 8192
+        def cpu():
+            fields = Path(f'/proc/{p.pid}/stat').read_text().split()
+            return sum(map(int, fields[13:15])) / os.sysconf('SC_CLK_TCK')
+        start = cpu()
+        time.sleep(.5)
+        seconds = cpu() - start
+        print(f'PTY hangup CPU {seconds:.3f}s over 0.5s')
+        assert seconds < .1 and p.wait(timeout=2) == 37
     # A grandchild keeps both PTY descriptors open without producing data.
     # Waiting for POLLHUP alone would strand the relay.
     held = """import os, signal, time

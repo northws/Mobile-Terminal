@@ -53,8 +53,11 @@ static int video_socket(const unsigned char *token)
    if (video_peer >= 0) {
       int old = video_peer;
       video_peer = -1;
-      if (send(old, token, 16, MSG_NOSIGNAL) == 16) return old;
+      ssize_t sent = send(old, token, 16, MSG_NOSIGNAL);
+      if (sent == 16) return old;
       close(old);
+      /* Reconnect only if the previous broker received no token bytes. */
+      if (sent > 0) return -1;
    }
    const char *path = getenv("UML_VIDEO_SOCKET");
    struct sockaddr_un addr = {.sun_family=AF_UNIX};

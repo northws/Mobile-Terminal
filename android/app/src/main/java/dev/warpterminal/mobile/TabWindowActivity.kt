@@ -28,9 +28,14 @@ class TabWindowActivity : SessionActivity() {
     private data class WindowRequest(val key: String, val reopen: Boolean, val serial: Int)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        readIntent(intent, restore = savedInstanceState != null)
+        readIntent(intent, restore = savedInstanceState?.getBoolean("attached") == true)
         super.onCreate(savedInstanceState)
         if (request == null) finishAndRemoveTask()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("attached", ownedTab != null)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -81,6 +86,8 @@ class TabWindowActivity : SessionActivity() {
             }
         }
         LaunchedEffect(service, current) {
+            service.awaitInitialCheck()
+            if (request?.serial != current.serial) return@LaunchedEffect
             if (!current.reopen) {
                 attach(service.attachedTab(current.key, taskId) ?: service.claimWindow(current.key, taskId))
                 if (tab == null) failure = "会话已结束"
@@ -111,6 +118,8 @@ class TabWindowActivity : SessionActivity() {
                         failure = "无法加载图形运行组件。"
                         return@LaunchedEffect
                     }
+                    if (request?.serial != current.serial) return@LaunchedEffect
+                    service.claimWindow(current.key, taskId)?.let { attach(it); return@LaunchedEffect }
                     if (app == null) {
                         failure = "快捷方式对应的图形应用已卸载或不可用。"
                         return@LaunchedEffect

@@ -212,7 +212,7 @@ static uint32_t probe_mapping(VkPhysicalDevice gpu) {
         resources = true;
     }
     recording.enabled = !getenv("UML_VK_SERIAL_CMDS");
-    use_delta = (bits & UML_MAP_DELTA_BIT) && !getenv("UML_VK_LEGACY_MAP");
+    use_delta = (bits & UML_MAP_DELTA_BIT) && (bits & UML_MAP_RANGE_BIT) && !getenv("UML_VK_LEGACY_MAP");
     return bits;
 }
 static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool upload) {
@@ -274,6 +274,27 @@ static void sync_mappings(VkDevice device, bool upload) {
             sync_one(m, upload);
         }
 }
+static void sync_explicit(struct mapping *m, uint64_t pos, uint64_t size, bool upload) {
+    struct mapping_request r = m->r;
+    while (size) {
+        r.offset = pos;
+        r.size = size < UML_MAP_CHUNK ? size : UML_MAP_CHUNK;
+        input(&r, sizeof(r));
+        if (upload) {
+            input(m->data + pos, r.size);
+            call_host(m->delta ? UPLOAD_RANGE : UPLOAD);
+            check_end();
+            memcpy(m->last + pos, m->data + pos, r.size);
+            uploaded += r.size;
+        } else {
+            call_host(m->delta ? DOWNLOAD_RANGE : DOWNLOAD);
+            get_range(m->data + pos, m->last + pos, r.size);
+            downloaded += r.size;
+        }
+        size -= r.size;
+        pos += r.size;
+    }
+}
 static void sync_ranges(VkDevice device, const VkMappedMemoryRange *ranges, uint32_t count, bool upload) {
     for (uint32_t i = 0; i < count; ++i) {
         const VkMappedMemoryRange *r = &ranges[i];
@@ -284,7 +305,8 @@ static void sync_ranges(VkDevice device, const VkMappedMemoryRange *ranges, uint
         if (pos >= m->r.size) fail();
         uint64_t n = r->size == VK_WHOLE_SIZE ? m->r.size - pos : r->size;
         if (!n || n > m->r.size - pos) fail();
-        if (m->delta) sync_delta(m, pos, n, upload);
+        if (access_map[m->r.memory].explicit_sync) sync_explicit(m, pos, n, upload);
+        else if (m->delta) sync_delta(m, pos, n, upload);
         else sync_one(m, upload);
     }
 }

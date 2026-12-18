@@ -22,6 +22,46 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class FileExchangeTest {
+    @Test fun transfersReleaseBorrowedDescriptors() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val home = Files.createTempDirectory(context.cacheDir.toPath(), "warp-fd-").toFile()
+        val exchange = FileExchange(context.contentResolver, home)
+        val root = home.canonicalPath + "/"
+        fun remaining() = File("/proc/self/fd").listFiles()!!.count { link ->
+            runCatching { Os.readlink(link.path) }.getOrNull()?.startsWith(root) == true
+        }
+        try {
+            val dst = File(home, "target")
+            val file = File(home, "Downloads/item")
+            suspend fun transfer() {
+                exchange.importStream("item") { byteArrayOf(42).inputStream() }
+                exchange.export(listOf("Downloads", "item"), Uri.fromFile(dst))
+                assertArrayEquals(byteArrayOf(42), dst.readBytes())
+                check(file.delete())
+                for (problem in listOf(java.io.IOException(), kotlinx.coroutines.CancellationException("cancel"))) {
+                    val failure = runCatching {
+                        exchange.importStream("item") {
+                            object : InputStream() {
+                                var first = true
+                                override fun read(): Int = error("expected buffered read")
+                                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                    if (!first) throw problem
+                                    first = false
+                                    b[off] = 1
+                                    return 1
+                                }
+                            }
+                        }
+                    }.exceptionOrNull()
+                    assertTrue(failure?.javaClass == problem.javaClass)
+                    assertFalse(file.exists())
+                }
+            }
+            transfer()
+            repeat(200) { transfer(); check(remaining() == 0) }
+        } finally { home.deleteRecursively() }
+    }
+
     @Test fun cancelAfterWritingPreservesOriginalAndRemovesPartialCopy() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val home = Files.createTempDirectory(context.cacheDir.toPath(), "warp-cancel-").toFile()

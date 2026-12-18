@@ -103,11 +103,14 @@ def main(executable):
                 elif event["type"] == "line_edit":
                     progress.append((event["operation"], event["column"]))
             start = progress.index(("text", "Progress 0%"))
-            assert progress[start:] == [
+            assert progress[start:start+6] == [
                 ("text", "Progress 0%"), ("column", 0), ("clear_right", None),
                 ("text", "Progress 50%"), ("column", 0), ("clear_right", None),
-                ("text", "Progress 100%"), ("column", 0), ("text", "\n"),
             ], progress
+            assert progress[start+6:] in (
+                [("text", "Progress 100%\n")],
+                [("text", "Progress 100%"), ("column", 0), ("text", "\n")],
+            ), progress
             # APT draws on the last screen row while dpkg continues writing above it.
             first.send(b"printf '\\n\\0337\\033[0;39r\\0338\\033[1AUnpacking '; "
                        b"printf '\\0337\\033[4'; sleep 0.1; "

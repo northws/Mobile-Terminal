@@ -6,6 +6,7 @@ scripts/** text eol=lf
 upstream/mesa-uml-video.patch whitespace=-space-before-tab
 # Unified diff blank context lines retain their leading space.
 upstream/chromium-uml-egl-viewport.patch whitespace=-blank-at-eol
+upstream/chromium-uml-video-trace.patch whitespace=-blank-at-eol
 upstream/mesa-uml-vtest-tcp.patch whitespace=-blank-at-eol
 upstream/virgl-uml-video-sync.patch whitespace=-blank-at-eol
 upstream/uml-sync-file.patch whitespace=-space-before-tab

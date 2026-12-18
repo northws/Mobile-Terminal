@@ -4,6 +4,10 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 ## beta 性能更新
 
+本轮修复视频切流、文件交换描述符泄漏、Vulkan 非一致映射、PTY 挂断空转、后端切换、快捷方式和独立播放窗口。终端按显示列编辑中文，合并普通 CRLF 事件并复用历史输出排版。荣耀 MagicPad3 Pro 上，异步和 ACK 各通过 100 次切流。10 分钟 1080p60 播放丢 539/36,000 帧（1.50%）。[逐项验证记录](docs/verification.md)包含测试限制和调度对照。
+
+可用 `bash scripts/build-uml-chromium` 构建带可选跟踪的客体浏览器，按[跟踪说明](docs/uml-chromium.md#gpu-trace-分析)分析 GPU 排队与 Viz 反馈。新旧端通过能力位协商 Vulkan 映射范围，旧盘需同步升级客体 ICD 和宿主 APK 才能使用新协议。
+
 程序坞缓存应用图标，关闭 UML 后停止轮询。原生 Wayland 下的 Chromium GPU 可复用视频纹理和 Vulkan 导入对象。模式 6 直接传递 MediaCodec 原生同步文件，并按 600 帧统计 GPU 排队和导入耗时。专用 Chromium 也可为标记为低延迟的 H.264 分片视频请求 AHB 硬解。参见 [MSE 分片测试](docs/uml-chromium.md#mse-分片视频)、[视频验证方法](docs/uml-chromium.md#网页-sharedimage-实验入口)和[真机记录](docs/verification.md)。升级 APK 会保留已有磁盘。要使用全部视频优化，还需配套更新客体 Mesa、`uml-gpu` 和 Chromium。Vulkan 映射回读修复需要更新客体 `libvulkan_uml.so`。
 
 Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和 ThinLTO 构建 ARM64 终端后端。Release 另启用 R8、资源压缩和 Baseline Profile。改动原生组件后，先用 `bash scripts/build-debug` 生成配套库和模板，再按下方步骤构建 Release。测试命令为 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`，视频同步可单独用 `bash scripts/test-uml-video-sync` 验证。

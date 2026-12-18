@@ -10,6 +10,9 @@
 #include "base/task/bind_post_task.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <deque>
+#include "base/hash/hash.h"
 #include "base/time/time.h"
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +60,10 @@ class UmlVideoDecoder final : public VideoDecoder {
     }
     bool Open(VideoDecoderConfig config, bool live) {
       live_ = live;
+      if (trace_) {
+        static std::atomic<unsigned> next{0};
+        stream_id_ = ++next;
+      }
       Close();
       config_ = std::move(config);
       diagnostics_ = Flag("UML_MEDIACODEC_STATS");
@@ -120,37 +127,64 @@ class UmlVideoDecoder final : public VideoDecoder {
     }
 
    private:
-    // One outstanding wakeup per stream. Swap out a finite snapshot so a
-    // busy decoder cannot keep Viz off the GPU thread. All imports, decode
-    // completions and reset barriers share the same FIFO, including EOS.
+    // Keep a single drain scheduled through reposts. New arrivals append
+    // behind the snapshot, including reset and end-of-stream callbacks.
     struct PendingWork {
       base::Lock lock;
-      std::vector<base::OnceClosure> tasks GUARDED_BY(lock);
+      bool scheduled GUARDED_BY(lock) = false;
+      std::deque<base::OnceClosure> tasks GUARDED_BY(lock);
+      const bool bounded = Flag("UML_VIDEO_BOUNDED_IMPORT");
     };
     using Queue = base::RefCountedData<PendingWork>;
     const scoped_refptr<Queue> work_ = base::MakeRefCounted<Queue>();
     const bool coalesce_ = !Flag("UML_VIDEO_SERIAL_IMPORT");
+    const bool trace_ = Flag("UML_VIDEO_TRACE");
+    unsigned stream_id_ = 0;
+    static bool Schedule(scoped_refptr<Queue> work,
+                         scoped_refptr<base::SingleThreadTaskRunner> runner) {
+      if (runner->PostTask(FROM_HERE, base::BindOnce(&Stream::Drain, work, runner)))
+        return true;
+      std::deque<base::OnceClosure> rejected;
+      base::AutoLock guard(work->data.lock);
+      rejected.swap(work->data.tasks);
+      work->data.scheduled = false;
+      return false;
+    }
+    static void Drain(scoped_refptr<Queue> work,
+                      scoped_refptr<base::SingleThreadTaskRunner> runner) {
+      std::deque<base::OnceClosure> ready;
+      {
+        base::AutoLock guard(work->data.lock);
+        auto& tasks = work->data.tasks;
+        if (work->data.bounded && tasks.size() > 4) {
+          // Bound all closures, including empty completions, not only imports.
+          for (int i = 0; i < 4; ++i) {
+            ready.push_back(std::move(tasks.front()));
+            tasks.pop_front();
+          }
+        } else {
+          ready.swap(tasks);
+        }
+      }
+      for (auto& run : ready) std::move(run).Run();
+      {
+        base::AutoLock guard(work->data.lock);
+        if (work->data.tasks.empty()) {
+          work->data.scheduled = false;
+          return;
+        }
+      }
+      Schedule(std::move(work), std::move(runner));
+    }
     bool Enqueue(base::OnceClosure task) {
       if (!coalesce_) return gpu_runner_->PostTask(FROM_HERE, std::move(task));
       {
         base::AutoLock guard(work_->data.lock);
         work_->data.tasks.push_back(std::move(task));
-        if (work_->data.tasks.size() > 1) return true;
+        if (work_->data.scheduled) return true;
+        work_->data.scheduled = true;
       }
-      if (gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
-              [](scoped_refptr<Queue> work) {
-                std::vector<base::OnceClosure> ready;
-                {
-                  base::AutoLock guard(work->data.lock);
-                  ready.swap(work->data.tasks);
-                }
-                for (auto& run : ready) std::move(run).Run();
-              }, work_))) return true;
-      // Only the codec sequence posts. Discard a rejected wakeup on shutdown.
-      std::vector<base::OnceClosure> rejected;
-      base::AutoLock guard(work_->data.lock);
-      rejected.swap(work_->data.tasks);
-      return false;
+      return Schedule(work_, gpu_runner_);
     }
     struct Decoded { Frames frames; bool failed = false; };
     using Batch = base::RefCountedData<Decoded>;
@@ -205,7 +239,8 @@ class UmlVideoDecoder final : public VideoDecoder {
           // Start import immediately, even when this is the only picture.
           if (!Enqueue(base::BindOnce(&Stream::ImportFrame, get_stub_, pool_, batch, size,
                                       config_.natural_size(), ticket, timestamp,
-                                      diagnostics_ ? base::TimeTicks::Now() : base::TimeTicks())))
+                                      stream_id_, outputs_ + 1,
+                                      (diagnostics_ || trace_) ? base::TimeTicks::Now() : base::TimeTicks())))
             return false;
           ++outputs_;
           continue;
@@ -287,7 +322,7 @@ class UmlVideoDecoder final : public VideoDecoder {
     }
     static void ImportFrame(GetStub get_stub, scoped_refptr<Pool> pool, scoped_refptr<Batch> batch,
                             gfx::Size size, gfx::Size natural, Ticket key, base::TimeDelta timestamp,
-                            base::TimeTicks posted) {
+                            unsigned stream, unsigned seq, base::TimeTicks posted) {
       auto start = base::TimeTicks::Now();
       auto* stub = get_stub.Run();
       auto* shared = stub ? stub->channel()->shared_image_stub() : nullptr;
@@ -313,6 +348,14 @@ class UmlVideoDecoder final : public VideoDecoder {
       batch->data.frames.push_back(std::move(frame));
       if (!posted.is_null()) {
         auto end = base::TimeTicks::Now();
+        if (stream) {
+          std::fprintf(stderr, "UML-Frame %d %u %u %lld %u %lld %lld %lld\n",
+              getpid(), stream, seq, static_cast<long long>(timestamp.InMicroseconds()),
+              base::PersistentHash(base::as_byte_span(image->mailbox().name)),
+              static_cast<long long>(posted.since_origin().InMicroseconds()),
+              static_cast<long long>(start.since_origin().InMicroseconds()),
+              static_cast<long long>(end.since_origin().InMicroseconds()));
+        }
         auto& stats = data.stats;
         size_t i = stats.count++;
         stats.queue[i] = (start - posted).InMicroseconds();

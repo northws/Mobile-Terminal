@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
     // two unsigned shorts (columns, rows). Never parse terminal escape sequences.
     uint32_t header = 0;
     size_t header_bytes = 0, length = 0, used = 0, sent = 0;
-    int input_closed = 0, output_closed = 0;
+    int input_closed = 0, output_closed = 0, hung_up = 0;
     long long deadline = 0;
     int child_status = 0;
     for (;;) {
@@ -131,7 +131,7 @@ int main(int argc, char **argv) {
             child_pid = 0;
             // Drain the child's last output even if waitpid won the race with poll.
             ssize_t n;
-            while (!output_closed && (n = read(master, buffer, sizeof(buffer))) > 0) {
+            while (!hung_up && !output_closed && (n = read(master, buffer, sizeof(buffer))) > 0) {
                 if (write_fully(STDOUT_FILENO, buffer, (size_t)n) < 0) break;
             }
             break;
@@ -146,8 +146,8 @@ int main(int argc, char **argv) {
         }
         int pending = length && used == length;
         struct pollfd fds[] = {
-            { .fd = master, .events = POLLIN | (pending ? POLLOUT : 0) },
-            { .fd = (input_closed || pending) ? -1 : STDIN_FILENO, .events = POLLIN },
+            { .fd = hung_up ? -1 : master, .events = POLLIN | (pending ? POLLOUT : 0) },
+            { .fd = (hung_up || input_closed || pending) ? -1 : STDIN_FILENO, .events = POLLIN },
             { .fd = wake_pipe[0], .events = POLLIN },
         };
         int timeout = deadline ? (int)(deadline - now) : -1;
@@ -158,13 +158,22 @@ int main(int argc, char **argv) {
         }
         if (fds[2].revents & POLLIN) (void)read(wake_pipe[0], buffer, sizeof(buffer));
         now = monotonic_milliseconds();
-        if (fds[0].revents & POLLIN) {
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(master, buffer, sizeof(buffer));
+            // This relay owns one slave for the lifetime of the session.
+            // Keep draining its tail, then wait only on the child wake pipe.
+            if (!n || (n < 0 && (errno == EIO || (errno == EAGAIN &&
+                (fds[0].revents & (POLLHUP | POLLERR)))))) {
+                hung_up = 1;
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
             if (n > 0 && !output_closed && write_fully(STDOUT_FILENO, buffer, (size_t)n) < 0) {
                 output_closed = 1;
                 forward_signal(SIGTERM);
             }
         }
+        if (fds[0].revents & (POLLHUP | POLLERR)) continue;
         if (pending && (fds[0].revents & POLLOUT)) {
             ssize_t n = write(master, input + sent, length - sent);
             if (n > 0) sent += (size_t)n;

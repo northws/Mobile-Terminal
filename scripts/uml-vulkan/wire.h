@@ -135,6 +135,16 @@ static void receive_packet(void) {
     transfer(incoming.data, incoming.len, false);
 }
 
+/* Explicit non-coherent operations transfer exactly the requested atoms.
+ * A comparison with the old snapshot cannot distinguish a rewrite from no write. */
+static inline void get_range(uint8_t *dst, uint8_t *last, uint32_t size) {
+    if (!size || size > UML_MAP_CHUNK) fail();
+    const void *data = pull(size);
+    check_end();
+    memcpy(dst, data, size);
+    memcpy(last, data, size);
+}
+
 /* Each chunk contains ordered page offsets and data. A partial last page
  * ends at the requested byte, even for non-page-aligned flush ranges. */
 static bool put_delta(const uint8_t *src, uint8_t *last, uint32_t size) {

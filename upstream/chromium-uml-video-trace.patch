@@ -1,0 +1,58 @@
+--- a/third_party/blink/renderer/platform/graphics/video_frame_submitter.cc
++++ b/third_party/blink/renderer/platform/graphics/video_frame_submitter.cc
+@@ -5,6 +5,11 @@
+ #include "third_party/blink/renderer/platform/graphics/video_frame_submitter.h"
+ 
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <string_view>
++#include <unistd.h>
++#include "base/hash/hash.h"
+ #include <optional>
+ #include <utility>
+ 
+@@ -44,6 +49,17 @@
+ namespace blink {
+ 
+ namespace {
++bool UmlTraceVideo() {
++  static const bool enabled = [] {
++    const char* value = std::getenv("UML_VIDEO_TRACE");
++    return value && std::string_view(value) == "1";
++  }();
++  return enabled;
++}
++long long UmlMicros(base::TimeTicks ticks) {
++  return ticks.since_origin().InMicroseconds();
++}
++
+ 
+ // If enabled, every VideoFrameSubmitter will share a FrameSinkBundle with every
+ // other VideoFrameSubmitter living on the same thread with the same parent
+@@ -409,6 +425,12 @@
+ 
+     auto& details = timing_details.find(frame_token)->value;
+     auto& feedback = details.presentation_feedback;
++    if (UmlTraceVideo()) {
++      std::fprintf(stderr, "UML-Present %d %u %lld %lld %lld %u\n", getpid(), frame_token,
++                   UmlMicros(details.received_compositor_frame_timestamp),
++                   UmlMicros(details.draw_start_timestamp), UmlMicros(feedback.timestamp),
++                   static_cast<unsigned>(feedback.flags));
++    }
+ 
+ #if BUILDFLAG(IS_LINUX)
+     // TODO: On Linux failure flag is unreliable, and perfectly rendered frames
+@@ -935,6 +957,12 @@
+   }
+ 
+   if (video_frame) {
++    if (UmlTraceVideo() && video_frame->HasSharedImage()) {
++      std::fprintf(stderr, "UML-Viz %d %u %lld %u %lld\n", getpid(), frame_token,
++                   static_cast<long long>(video_frame->timestamp().InMicroseconds()),
++                   base::PersistentHash(base::as_byte_span(video_frame->shared_image()->mailbox().name)),
++                   UmlMicros(base::TimeTicks::Now()));
++    }
+     pending_frames_.emplace(
+         frame_token,
+         PendingFrameInfo{

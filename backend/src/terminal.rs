@@ -48,6 +48,7 @@ pub struct Terminal {
     active: bool,
     alternate: bool,
     text: String,
+    pending_cr: bool,
     status: StatusLine,
     prompt_directory: Option<String>,
     foreground: Option<u32>,
@@ -60,7 +61,7 @@ impl Terminal {
     pub fn new(session: SessionId, rows: u16) -> Self {
         Self {
             session, rows: usize::from(rows), active: false, alternate: false, text: String::new(),
-            status: StatusLine::default(), prompt_directory: None,
+            pending_cr: false, status: StatusLine::default(), prompt_directory: None,
             foreground: None, bold: false, events: Vec::new(), encoded: Vec::with_capacity(512),
         }
     }
@@ -74,6 +75,9 @@ impl Terminal {
             self.events.push(Event::Output {
                 text: std::mem::take(&mut self.text), foreground: self.foreground, bold: self.bold,
             });
+        }
+        if std::mem::take(&mut self.pending_cr) {
+            self.events.push(Event::LineEdit { operation: "column", column: Some(0) });
         }
     }
 
@@ -142,6 +146,7 @@ impl Handler for Terminal {
     }
 
     fn prompt_marker(&mut self, marker: PromptMarker) {
+        if self.pending_cr { self.flush_text(); }
         if matches!(marker, PromptMarker::EndPrompt)
             && let Some(directory) = self.prompt_directory.take()
         {
@@ -150,6 +155,7 @@ impl Handler for Terminal {
     }
 
     fn input(&mut self, character: char) {
+        if self.pending_cr { self.flush_text(); }
         if self.active && !self.alternate {
             if self.status.writing {
                 if self.status.text.len() < 4096 {
@@ -170,6 +176,9 @@ impl Handler for Terminal {
     }
 
     fn linefeed(&mut self) -> ScrollDelta {
+        // The grid already received the original bytes. LF completes the whole
+        // command-block line, so a preceding CR needs no separate edit.
+        self.pending_cr = false;
         if !self.status.writing {
             self.input('\n');
         }
@@ -224,6 +233,7 @@ impl Handler for Terminal {
     fn set_cursor_style(&mut self, _: Option<CursorStyle>) {}
     fn set_cursor_shape(&mut self, _shape: CursorShape) {}
     fn goto(&mut self, row: VisibleRow, column: usize) {
+        if self.pending_cr { self.flush_text(); }
         self.status.writing = self.status.row == Some(row.0);
         if self.status.writing && column == 0 {
             self.status.text.clear();
@@ -241,7 +251,10 @@ impl Handler for Terminal {
     fn move_backward(&mut self, _: usize) {}
     fn move_down_and_cr(&mut self, _: usize) {}
     fn move_up_and_cr(&mut self, _: usize) {}
-    fn carriage_return(&mut self) { self.line_edit("column", Some(0)); }
+    fn carriage_return(&mut self) {
+        if self.pending_cr { self.flush_text(); }
+        self.pending_cr = self.active && !self.alternate && !self.status.writing;
+    }
     fn bell(&mut self) {}
     fn substitute(&mut self) {}
     fn set_horizontal_tabstop(&mut self) {}
@@ -276,6 +289,7 @@ impl Handler for Terminal {
     fn pop_keyboard_enhancement_flags(&mut self, _count: u16) {}
     fn query_keyboard_enhancement_flags<W: io::Write>(&mut self, _writer: &mut W) {}
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
+        if self.pending_cr { self.flush_text(); }
         if self.active && !self.alternate {
             // APT reserves exactly the last row. Warp gives the bottom margin as a
             // one-based row number, which is also the next row's zero-based index.
@@ -317,5 +331,56 @@ fn palette(index: usize) -> Option<u32> {
         }
         232..=255 => Some(((index as u32 - 232) * 10 + 8) * 0x010101),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragmented_crlf_and_progress() {
+        let raw = b"a\r\nb\r\nc\rX\x1b[31mY\r\n";
+        for i in 0..=raw.len() {
+            let mut t = Terminal::new(SessionId::from(1u64), 24);
+            t.active = true;
+            let mut parser = Processor::new();
+            let mut result = String::new();
+            let mut edits = 0;
+            for part in [&raw[..i], &raw[i..]] {
+                parser.parse_bytes(&mut t, part, &mut io::sink());
+                t.flush_text();
+                for event in t.events.drain(..) {
+                    match event {
+                        Event::Output { text, foreground, .. } => {
+                            if text.contains('Y') { assert_eq!(foreground, palette(1)); }
+                            result.push_str(&text);
+                        }
+                        Event::LineEdit { operation: "column", column: Some(0) } => edits += 1,
+                        _ => panic!("unexpected event"),
+                    }
+                }
+            }
+            assert_eq!(result, "a\nb\ncXY\n");
+            assert_eq!(edits, 1 + usize::from(i > 0 && raw[i-1] == b'\r' && raw.get(i) == Some(&b'\n')));
+        }
+    }
+
+    #[test]
+    fn ordinary_lines_coalesce_per_read() {
+        let mut t = Terminal::new(SessionId::from(1u64), 24);
+        t.active = true;
+        let mut parser = Processor::new();
+        let raw: String = (1..=10000).map(|n| format!("{n}\r\n")).collect();
+        let mut frames = Vec::new();
+        let mut events = 0;
+        for part in raw.as_bytes().chunks(8192) {
+            protocol::write(&mut frames, protocol::TERMINAL, part).unwrap();
+            parser.parse_bytes(&mut t, part, &mut io::sink());
+            t.flush_text();
+            events += t.events.len();
+            t.send_events(&mut frames).unwrap();
+        }
+        assert_eq!((events, frames.len()), (11, 118503));
     }
 }

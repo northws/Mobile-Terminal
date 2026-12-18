@@ -32,13 +32,14 @@ struct ext_alloc {
 };
 #define UML_COPY_BIT (1u << 28)
 #define UML_RESOURCE_BIT (1u << 29)
+#define UML_MAP_RANGE_BIT (1u << 31)
 #define UML_MAP_DELTA_BIT (1u << 30)
 #define UML_MAP_CHUNK (8u << 20)
 #define UML_MAP_LIMIT (128u << 20)
 #define UML_SHADOW_BUDGET (256u << 20)
 #define UML_MAP_PAGE 4096u
 enum { COPY_CAPS = 820, COPY_FORMAT, COPY_FROM_HOST, COPY_TO_HOST, ADDRESS_ALLOC };
-enum { MAP_DELTA = 810, UPLOAD_DELTA, DOWNLOAD_DELTA };
+enum { MAP_DELTA = 810, UPLOAD_DELTA, DOWNLOAD_DELTA, UPLOAD_RANGE, DOWNLOAD_RANGE };
 #define MAX_OBJECTS 65536u
 /* Additive opcodes keep the original 1.0 stream usable on existing disks. */
 enum { QUERY_11 = 800, DEDICATED_ALLOC, IMAGE_FORMAT_2, NEGOTIATE_API, PROPERTIES_14, FEATURES_14, ENABLE_REUSE };

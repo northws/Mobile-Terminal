@@ -181,7 +181,7 @@ static void query_11(void) {
         if (q.type == QUERY_NESTED && !interop_api) fail();
         VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;
         VkExtensionProperties props[512];
-        uint32_t count = 512, bits = UML_MAP_DELTA_BIT | UML_RESOURCE_BIT;
+        uint32_t count = 512, bits = UML_MAP_RANGE_BIT | UML_MAP_DELTA_BIT | UML_RESOURCE_BIT;
         VkResult r = DRIVER(vkEnumerateDeviceExtensionProperties)(gpu, NULL, &count, props);
         if (!r || r == VK_INCOMPLETE) for (uint32_t i=0; i<count; ++i) {
             if (interop_api && !strcmp(props[i].extensionName,VK_EXT_NESTED_COMMAND_BUFFER_EXTENSION_NAME)) bits |= UML_NESTED_EXT;

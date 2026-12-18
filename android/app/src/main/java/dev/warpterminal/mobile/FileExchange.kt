@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -67,13 +68,16 @@ internal class FileExchange(private val resolver: ContentResolver, private val h
                     continue
                 }
                 try {
-                    java.io.FileOutputStream(fd).use { target ->
-                        val source = open() ?: throw IOException("无法读取所选文件")
-                        source.use { copy(it, target) }
-                        target.fd.sync()
+                    // Android streams borrow the descriptor. use preserves copy exceptions.
+                    Closeable { Os.close(fd) }.use {
+                        java.io.FileOutputStream(fd).use { target ->
+                            val source = open() ?: throw IOException("无法读取所选文件")
+                            source.use { copy(it, target) }
+                            target.fd.sync()
+                        }
+                        currentCoroutineContext().ensureActive()
+                        return@inDirectory "~/Downloads/$destination"
                     }
-                    currentCoroutineContext().ensureActive()
-                    return@inDirectory "~/Downloads/$destination"
                 } catch (failure: Exception) {
                     File(path).delete()
                     throw failure
@@ -90,10 +94,13 @@ internal class FileExchange(private val resolver: ContentResolver, private val h
             inDirectory(path.dropLast(1)) { directory ->
                 val fd = Os.open("$directory/$name", OsConstants.O_RDONLY or
                     OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0)
-                java.io.FileInputStream(fd).use { source ->
-                    if (!OsConstants.S_ISREG(Os.fstat(fd).st_mode)) throw IOException("请选择普通文件")
-                    resolver.openOutputStream(uri, "wt")?.use { target -> copy(source, target) }
-                        ?: throw IOException("无法写入所选位置")
+                // Android streams borrow the descriptor. use preserves copy exceptions.
+                Closeable { Os.close(fd) }.use {
+                    java.io.FileInputStream(fd).use { source ->
+                        if (!OsConstants.S_ISREG(Os.fstat(fd).st_mode)) throw IOException("请选择普通文件")
+                        resolver.openOutputStream(uri, "wt")?.use { target -> copy(source, target) }
+                            ?: throw IOException("无法写入所选位置")
+                    }
                 }
             }
         } catch (failure: Exception) {

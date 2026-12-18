@@ -115,6 +115,12 @@ class LinuxSessionTest {
                 assertEquals(expected, output())
                 assertEquals(48, tab.blocks.last().lines.size)
                 assertTrue(!tab.blocks.last().truncated)
+                tab.draft = "printf '中AB\\033[3GX\\n'"
+                tab.submit()
+            }
+            await { tab.ready && tab.blocks.size == 4 }
+            withContext(Dispatchers.Main) {
+                assertEquals("中XB\n", output())
                 tab.draft = "x".repeat(TerminalWriter.MAX_INPUT + 1)
                 tab.submit()
                 assertTrue(tab.ready && tab.inputWarning != null && !tab.exited)
@@ -122,7 +128,7 @@ class LinuxSessionTest {
                 tab.draft = "echo alive"
                 tab.submit()
             }
-            await { tab.ready && tab.blocks.size == 4 }
+            await { tab.ready && tab.blocks.size == 5 }
             // Hold the slave idle long enough to saturate the old 128-frame
             // queue. Verify every UTF-8 byte, including the final Enter.
             val paste = "汉😀a".repeat(180_000)
@@ -141,7 +147,7 @@ class LinuxSessionTest {
                 tab.input(byteArrayOf(13))
                 assertEquals(null, tab.inputWarning)
             }
-            await { tab.ready && tab.blocks.size == 5 }
+            await { tab.ready && tab.blocks.size == 6 }
             withContext(Dispatchers.Main) {
                 assertTrue(output().contains(digest))
                 assertEquals(0, tab.blocks.last().code)

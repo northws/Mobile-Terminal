@@ -40,6 +40,8 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
     private val expired = AtomicInteger()
     @Volatile private var closing = false
 
+    private val peers = mutableSetOf<LocalSocket>()
+    private val acceptor: Thread
     private val connections = Semaphore(CAPACITY)
     private val forwarded = AtomicInteger()
     private val releases = AtomicInteger()
@@ -58,15 +60,21 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
             endpoint.close()
             throw e
         }
-        thread(isDaemon = true, name = "uml-video-import") {
+        acceptor = thread(isDaemon = true, name = "uml-video-import") {
             while (!closing) {
                 val peer = try { server.accept() } catch (_: java.io.IOException) { break }
-                if (!connections.tryAcquire()) { peer.close(); continue }
+                val accepted = synchronized(lock) {
+                    !closing && connections.tryAcquire() && peers.add(peer)
+                }
+                if (!accepted) { peer.close(); continue }
                 thread(isDaemon = true, name = "uml-video-peer") {
                     try {
                         peer.use { serve(it) }
                     } catch (_: java.io.IOException) { /* renderer disconnected */ }
-                    finally { connections.release() }
+                    finally {
+                        synchronized(lock) { peers.remove(peer) }
+                        connections.release()
+                    }
                 }
             }
         }
@@ -152,10 +160,18 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
             deleteReader(reader)
         }
         val drained = slots.tryAcquire(CAPACITY, 5000, TimeUnit.MILLISECONDS)
-        closing = true
+        // No new peer can escape this snapshot, including a concurrent accept.
+        // Shutdown wakes a blocked read even while the JNI duplicate is open.
+        val remaining = synchronized(lock) {
+            closing = true
+            peers.toList()
+        }
         runCatching { endpoint.shutdownInput() }
         runCatching { server.close() }
         runCatching { endpoint.close() }
+        remaining.forEach { runCatching { it.shutdownInput() } }
+        acceptor.join()
+        connections.acquireUninterruptibly(CAPACITY)
         path.delete()
         if (drained) abandonReader() else thread(isDaemon = true, name = "uml-video-drain") {
             slots.acquireUninterruptibly(CAPACITY)

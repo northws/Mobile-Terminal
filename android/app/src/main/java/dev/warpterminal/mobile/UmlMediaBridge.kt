@@ -116,7 +116,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                     throw IOException("Texture bridge unavailable", e)
                 }
             }
-            if (video != null) player.active = video
+            if (video != null) player.begin(video)
             val target = video?.awaitSurface()
             if (mode == 5 && android.os.Build.VERSION.SDK_INT >= 33) {
                 hardware = UmlHardwareVideo(checkNotNull(video), width, height)
@@ -134,7 +134,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
         } finally {
             try { codec.release() } finally {
                 try { hardware?.close(); textures?.close() } finally {
-                    if (video != null && player.active === video) player.active = null
+                    if (video != null) player.end(video)
                 }
             }
         }

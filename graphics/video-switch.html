@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>UML MediaCodec stream switches</title>
+<video muted playsinline style="height:51vh"></video>
+<pre></pre>
+<script>
+'use strict';
+const video = document.querySelector('video');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function report(message) {
+    document.querySelector('pre').textContent = message;
+    fetch('/report', {method: 'POST', body: message});
+}
+async function playFrame() {
+    let timer;
+    const frame = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(Error('first frame timeout')), 10000);
+        video.requestVideoFrameCallback((_, meta) => resolve(meta));
+    });
+    try {
+        const [meta] = await Promise.all([frame, video.play()]);
+        if (!meta.width || !meta.height || document.hidden) throw Error('invalid frame or hidden');
+    } finally { clearTimeout(timer); }
+}
+async function test() {
+    const sample = await (await fetch('/sample')).blob();
+    const sources = [URL.createObjectURL(sample), URL.createObjectURL(sample)];
+    for (let i = 0; i <= 100; i++) {
+        video.src = sources[i % 2];
+        await playFrame();
+        if (i % 10 === 2) {
+            video.currentTime = 0.25;
+            await playFrame();
+        }
+        if (i === 25 || i === 75) {
+            video.currentTime = video.duration - 0.1;
+            await new Promise(resolve => video.onended = resolve);
+            await playFrame();
+        }
+        if (i % 10 === 0) report(`switches=${i} firstFrames=${i+1}`);
+        video.removeAttribute('src');
+        video.load();
+        if (i === 49 || i === 89) await sleep(5500);
+    }
+    sources.forEach(url => URL.revokeObjectURL(url));
+    report('switches complete 100');
+}
+test().catch(error => report('switch error ' + error));
+</script>

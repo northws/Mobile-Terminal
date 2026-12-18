@@ -261,7 +261,14 @@ static void mapping(uint32_t op) {
         return;
     }
     if (!obj->ptr || obj->owner != r.device || r.offset > obj->mapped || r.size > obj->mapped-r.offset) fail();
-    if (op == UPLOAD_DELTA || op == DOWNLOAD_DELTA) {
+    if (op == UPLOAD_RANGE || op == DOWNLOAD_RANGE) {
+        if (!obj->shadow || !r.size || r.size > UML_MAP_CHUNK) fail();
+        if (op == UPLOAD_RANGE) get_range(obj->ptr+r.offset, obj->shadow+r.offset, r.size);
+        else {
+            output(obj->ptr+r.offset, r.size);
+            memcpy(obj->shadow+r.offset, obj->ptr+r.offset, r.size);
+        }
+    } else if (op == UPLOAD_DELTA || op == DOWNLOAD_DELTA) {
         if (!obj->shadow || !r.size || r.size > UML_MAP_CHUNK) fail();
         if (op == UPLOAD_DELTA) get_delta(obj->ptr+r.offset, obj->shadow+r.offset, r.size);
         else put_delta(obj->ptr+r.offset, obj->shadow+r.offset, r.size);
@@ -328,7 +335,7 @@ void uml_icd_serve(int fd, uint32_t driver) {
         else if (op >= SYNC_CAPS && op <= SYNC_IMPORT) sync_dispatch(op);
         else if (op >= EXT_IMAGE_CAPS && op <= EXT_IMAGE_ALLOC) shared_image_dispatch(op);
         else if (op >= SCAN_ALLOC) scanout(op);
-        else if (op >= MAP || (op >= MAP_DELTA && op <= DOWNLOAD_DELTA)) mapping(op);
+        else if (op >= MAP || (op >= MAP_DELTA && op <= DOWNLOAD_RANGE)) mapping(op);
         else if (op >= COPY_CAPS && op <= COPY_TO_HOST) image_transfer(op);
         else if (op == ENABLE_REUSE) { check_end(); recycle = true; }
         else if (op == NEGOTIATE_API) negotiate_api();

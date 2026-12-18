@@ -63,3 +63,5 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 `mesa-uml-video.patch` 与 `scripts/uml-video-render.c` 保留 7 字命令的状态回复。新客体以资源 0 和标记 `0x554d4131` 探测一次，收到相同标记后才可在原有序 vtest 连接发送带该尾字的 8 字命令。独立渲染进程先发布 GPU 栅栏再处理后续采样，导入失败时立即终止该进程。`UML_VIDEO_ASYNC=0` 可关闭探测。运行 `bash scripts/test-uml-video-sync` 检查协商、消息长度、错误退出和跨上下文等待。
 
 Android 私有扫描输出协议把尺寸、令牌、64 位缓冲区标识和可选文件描述符合并到一次 36 字节 `sendmsg`，首次 AHB 句柄另传。必须配套构建 `uml-send-frame.c` 和 `uml-present.rs`。客体 `uml_scanout_v1` 接口保持不变。Vulkan ICD 继续保留每条命令的回复语义，合并已预读的连续空回复。主机和设备结果见[验证记录](../docs/verification.md)。
+
+`chromium-uml-video-trace.patch` 为 ARM64 客体 Chromium 156.0.8078.149 增加逐帧跟踪，用来区分 GPU 任务排队、导入以及 Viz 提交后的延迟。仅在 `UML_VIDEO_TRACE=1` 时记录元数据。计时从客体收到 PTS 和 16 字节 UMV1 令牌后投递任务开始，关联 Viz 提交和 Chromium 呈现反馈，未包含 Android 解码器输出和物理面板时间。串行对照 `UML_VIDEO_SERIAL_IMPORT=1` 和每轮任务数受限的 `UML_VIDEO_BOUNDED_IMPORT=1` 默认关闭。详见[运行方法](../docs/uml-chromium.md#gpu-trace-分析)与[验证记录](../docs/verification.md)。

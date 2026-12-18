@@ -114,6 +114,7 @@ class TerminalService : Service() {
     private val preferences by lazy { getSharedPreferences("terminal", MODE_PRIVATE) }
 
     private lateinit var startup: kotlinx.coroutines.Job
+    internal suspend fun awaitInitialCheck() = startup.join()
 
     override fun onCreate() {
         super.onCreate()
@@ -292,6 +293,10 @@ class TerminalService : Service() {
             return
         }
         if (choice == LinuxBackendChoice.UML && !umlSupported()) return
+        if (choice == LinuxBackendChoice.TAWCROOT && !graphics.restoreTawcDisplay()) {
+            backendSwitchError = "请等待图形服务准备完成再切换环境。"
+            return
+        }
         tabs.clear()
         terminalAppTabs.clear()
         graphics.tabs.filter { it.error != null }.forEach(graphics::close)
@@ -801,7 +806,14 @@ internal class TerminalTab(
                                 directoryFallback = hello.json().optBoolean("directory_fallback")
                             }
                             source.readBatches { frames ->
-                                withContext(Dispatchers.Main.immediate) { frames.forEach(::receive) }
+                                withContext(Dispatchers.Main.immediate) {
+                                    var dirty = false
+                                    for (frame in frames) {
+                                        receive(frame)
+                                        if (frame.kind == TERMINAL_FRAME) dirty = true
+                                    }
+                                    if (dirty) redraw()
+                                }
                             }
                         }
                     }
@@ -833,7 +845,6 @@ internal class TerminalTab(
     private fun receive(frame: Frame) {
         if (frame.kind == TERMINAL_FRAME) {
             emulator.append(frame.data, frame.data.size)
-            redraw()
             return
         }
         val value = frame.json()

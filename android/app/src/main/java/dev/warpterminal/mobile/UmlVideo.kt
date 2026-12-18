@@ -37,43 +37,68 @@ internal class UmlVideo(val aspect: Float, private val interrupt: () -> Unit) {
         return checkNotNull(surface).also { check(it.isValid) }
     }
 
-    fun cancel() {
+    @Synchronized fun cancel() {
         if (cancelled) return
         cancelled = true
         ready.countDown()
         interrupt()
     }
 
-    val callback = object : SurfaceHolder.Callback {
-        override fun surfaceCreated(holder: SurfaceHolder) {
-            surface = holder.surface
+    // A replacement SurfaceView must not inherit callbacks from the old holder.
+    private var generation = 0L
+    fun callback(view: SurfaceView): SurfaceHolder.Callback {
+        val mine = ++generation
+        return object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (mine != generation || cancelled) return
+                parent = view.surfaceControl
+                surface = holder.surface
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (mine != generation || cancelled) return
+                bounds = width to height
+                ready.countDown()
+            }
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (mine == generation) cancel()
+            }
         }
-        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            bounds = width to height
-            ready.countDown()
-        }
-        override fun surfaceDestroyed(holder: SurfaceHolder) = cancel()
     }
 }
 
 internal class UmlVideoPlayer {
-    var active by mutableStateOf<UmlVideo?>(null)
+    private val visible = linkedSetOf<Any>()
+    private class Playback(val owner: Any, val video: UmlVideo)
+    private var active by mutableStateOf<Playback?>(null)
+
+    @Synchronized fun foreground(owner: Any) {
+        visible.remove(owner)
+        visible.add(owner)
+    }
+    @Synchronized fun background(owner: Any) { visible.remove(owner) }
+    @Synchronized fun begin(video: UmlVideo) {
+        check(active == null)
+        active = Playback(checkNotNull(visible.lastOrNull()), video)
+    }
+    @Synchronized fun end(video: UmlVideo) {
+        if (active?.video === video) active = null
+    }
+    fun ownedBy(owner: Any): UmlVideo? = active?.takeIf { it.owner === owner }?.video
+    fun destroy(owner: Any) {
+        background(owner)
+        ownedBy(owner)?.cancel()
+    }
 }
 
 @Composable
-internal fun UmlVideoDialog(player: UmlVideoPlayer) {
-    val video = player.active ?: return
+internal fun UmlVideoDialog(player: UmlVideoPlayer, owner: Any) {
+    val video = player.ownedBy(owner) ?: return
     key(video) {
-        DisposableEffect(video) { onDispose { video.cancel() } }
+        DisposableEffect(video) { onDispose { if (player.ownedBy(owner) === video) video.cancel() } }
         Dialog(onDismissRequest = video::cancel) {
             Column(Modifier.background(Color.Black)) {
                 AndroidView(factory = { context -> SurfaceView(context).apply {
-                    holder.addCallback(object : SurfaceHolder.Callback by video.callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            video.parent = surfaceControl
-                            video.callback.surfaceCreated(holder)
-                        }
-                    })
+                    holder.addCallback(video.callback(this))
                     keepScreenOn = true
                 } }, modifier = Modifier.fillMaxWidth().aspectRatio(video.aspect))
                 TextButton(onClick = video::cancel) { Text("停止播放", color = Color.White) }

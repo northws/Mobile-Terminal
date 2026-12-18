@@ -6,6 +6,20 @@
 
 先在「设置 → 图形与显示」选择原生 Wayland。需要 Vulkan 时，在关机状态同时启用「客体 Vulkan ICD」。启动「VirGL 加速」，保留控制台。旧盘请先[更新客体工具和启动脚本](uml-runtime.md#旧盘启用原生-wayland)。这些实验入口使用进程内 GPU，保留渲染进程沙箱，限可信客体。
 
+## GPU trace 分析
+
+先在客体设置 `url` 指向测试页。每次运行前退出浏览器，并为每次运行单独保存日志。执行以下命令后，将 `trace.log` 复制到主机的仓库根目录。
+
+```sh
+UML_VIDEO_TRACE=1 UML_MEDIACODEC_STATS=1 uml-wayland uml-gpu --chromium-uml "$url" 2>trace.log
+```
+
+在主机运行 `python3 scripts/analyze-uml-video.py trace.log`。`UML-Frame` 记录客体收到 PTS 和 16 字节 UMV1 令牌后投递任务、GPU 开始处理和导入提交的时刻。脚本按匿名 mailbox 哈希和 PTS 匹配 `UML-Viz`，再按提交进程 PID 和 `frame_token` 匹配 `UML-Present`。耗时使用客体 `TimeTicks`，以微秒为单位，按 PTS 分开统计起播十秒和稳态的 P50、P95、P99。`no_submit` 表示未观察到 Viz 提交。时间线不包括 Android 解码器输出和物理面板显示。
+
+默认由一个调度者合并处理队列。单独设置 `UML_VIDEO_SERIAL_IMPORT=1` 测串行调度，或设置 `UML_VIDEO_BOUNDED_IMPORT=1` 让每轮最多处理 4 个 FIFO 任务，包含回调。设置 `UML_VIDEO_ASYNC=0` 可独立测试旧版 ACK 路径。
+
+切流测试页 `graphics/video-switch.html` 需要同源服务通过 `GET /sample` 提供 H.264 MP4，并接收 `POST /report`。页面使用两个 Blob URL，覆盖快速切流、seek、EOS 重播和 5.5 秒间隔。`scripts/test-uml-video-trace.py` 覆盖匹配歧义、重复 token、缺失提交和乱序反馈。
+
 ## Bing 对照测试
 
 从系统选择器导入仓库的 `scripts/benchmark-uml-chromium.cjs`。用独立临时目录给 `desktop` 用户读取权限。脚本启动全新的 Chromium 用户目录，经私有 DevTools 管道获取 GPU 状态，不打开调试端口，不读取已有会话。两次测试间应等待浏览器正常退出。
@@ -140,7 +154,7 @@ uml-gpu env UML_GPU_PRESENT=wayland EGL_PLATFORM=surfaceless UML_VIDEO_NO_READBA
 
 检查 `UmlDisplay` 中的 `video VK pipeline`、`video vulkan frames` 和 `gpu_wait=1 fence=1 status=0`。EGL 导出前序命令的同步文件，Vulkan 提交后导出完成信号，一份交给 EGL 等待，另一份交给解码器异步释放。各在途槽分别持有图像与退休栅栏。已有视图引用或 Vulkan 导入失败时改用共享 GLES 上下文，日志为 `video texture frames`。在上述纹理测试中设置 `UML_VIDEO_PREATTACH=1` 可强制已有视图，复测 GLES 和纹理内容。Android 独立测试见 [多平面 YUV](uml-yuv.md)。
 
-每个独立 VirGL 渲染进程在切换 EGL 上下文后检查最近一次视频写入的完成信号，并按上下文和帧去重。若信号尚未完成，向新上下文提交 EGL 服务端等待，无需等 CPU 轮询结束。`video cross-context waits` 统计成功提交给其他上下文的等待。只有驱动拒绝导入或等待时才阻塞检查 native `sync_file`。未收到有效完成确认时会终止当前解码流，避免 MediaCodec 复用尚在宿主采样的图像。Chromium 每帧创建新的 SharedImage。复用同一输出纹理的诊断客户端须先等待前一帧的读取完成。
+每个独立 VirGL 渲染进程在切换 EGL 上下文后检查最近一次视频写入的完成信号，并按上下文和帧去重。若信号尚未完成，向新上下文提交 EGL 服务端等待，无需等 CPU 轮询结束。`video cross-context waits` 统计成功提交给其他上下文的等待。只有驱动拒绝导入或等待时才阻塞检查 native `sync_file`。未收到有效完成确认时会终止当前解码流，避免 MediaCodec 复用尚在宿主采样的图像。Chromium 在同一流内复用已获消费者释放确认的 SharedImage，复用前检查上下文、同步令牌和尺寸。复用同一输出纹理的诊断客户端须先等待前一帧的读取完成。
 
 纹理测试可设 `UML_VIDEO_CROSS_CONTEXT=1 UML_VIDEO_FRESH_TARGET=1`，用另一个共享 EGL 上下文在片元着色器中采样每帧，再核对渲染目标的像素。`scripts/test-uml-video-sync` 用模拟 EGL 验证同一批命令内切换、多次等待去重、上下文销毁和句柄复用及错误处理。
 

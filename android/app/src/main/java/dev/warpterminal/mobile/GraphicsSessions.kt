@@ -5,6 +5,7 @@ import android.graphics.PixelFormat
 import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.system.Os
 import android.system.OsConstants
@@ -101,6 +102,22 @@ internal class GraphicsSessions(
     // Socket activation can restart the compositor after the last client exits.
     // Keep the selected backend's X11 policy for those asynchronous callbacks.
     private var allowX11 = true
+
+    // Called on main before publishing a backend change or reserving a tab.
+    // Never change display policy under an in-flight prepare or a live window.
+    fun restoreTawcDisplay(): Boolean {
+        if (!preparation.tryLock()) return false
+        try {
+            if (prepared && !allowX11) {
+                if (activeCount != 0) return false
+                NativeBridge.nativeSetXwaylandEnabled(true)
+                allowX11 = true
+            }
+            return true
+        } finally {
+            preparation.unlock()
+        }
+    }
 
     suspend fun prepare(enableX11: Boolean = true) = preparation.withLock {
         if (prepared) {
@@ -304,22 +321,31 @@ internal class GraphicsSessions(
         // The browser toolbar and compatibility banner take part of the surface on high-density screens.
         val reader = ImageReader.newInstance(if (chromium) 1280 else 768, if (chromium) 960 else 512,
             PixelFormat.RGBA_8888, 3)
+        val scanner = HandlerThread("EglProbe").apply { start() }
+        val worker = Handler(scanner.looper)
+        val main = Handler(Looper.getMainLooper())
+        var sampled = 0 // confined to the scanner
         probe = window
         try {
             val token = withContext(Dispatchers.IO) { NativeBridge.nativeReserveLaunchHost(id, appId, -1) }
                 ?: return GpuResult(false, "合成器未响应")
             reader.setOnImageAvailableListener({ receiver ->
                 receiver.acquireLatestImage()?.use { frame ->
-                    if (chromium && (!window.webGlPixels || (gpuCompositing && window.visibleColors != 3))) {
+                    if (chromium && sampled != (if (gpuCompositing) 3 else 1)) {
                         val colors = canvasColors(frame, gpuCompositing)
-                        if (colors != 0) {
-                            window.webGlPixels = true
-                            window.visibleColors = window.visibleColors or colors
+                        if ((sampled or colors) != sampled) {
+                            sampled = sampled or colors
+                            val mask = sampled
+                            main.post {
+                                probe?.takeIf { it.id == id }?.let {
+                                    it.webGlPixels = true
+                                    it.visibleColors = mask
+                                }
+                            }
                         }
                     }
                 }
-            },
-                Handler(Looper.getMainLooper()))
+            }, worker)
             NativeBridge.nativeRegisterActivitySurface(id, reader.surface, reader.width, reader.height)
             NativeBridge.nativeOnActivityFocusChanged(id, true)
             val before = withContext(Dispatchers.IO) { hardwareImports() }
@@ -408,9 +434,12 @@ internal class GraphicsSessions(
             NativeBridge.nativeOnActivitySurfaceDestroyed(id)
             NativeBridge.nativeReleaseLaunchHost(id)
             NativeBridge.restoreFocusedView()
-            reader.setOnImageAvailableListener(null, null)
-            reader.close()
             probe = null
+            reader.setOnImageAvailableListener(null, null)
+            // Queue close behind any in-flight acquire/use, then discard stale callbacks.
+            worker.post {
+                try { reader.close() } finally { scanner.quit() }
+            }
         }
     }
 

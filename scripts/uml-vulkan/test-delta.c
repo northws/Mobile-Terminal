@@ -42,6 +42,21 @@ int main(void) {
     deliver();
     get_delta(host, host_last, n);
     assert(!memcmp(guest, host, n) && !put_delta(host, host_last, n));
+    for (int val=0; val<=2; val+=2) {
+        const unsigned off = UML_MAP_PAGE-128, bytes = UML_MAP_PAGE+256;
+        memset(host, 1, n);
+        memset(host_last, 0, n);
+        memset(guest+off, val, bytes);
+        push(guest+off, bytes);
+        deliver();
+        get_range(host+off, host_last+off, bytes);
+        assert(!memcmp(host+off, guest+off, bytes));
+        assert(!memcmp(host_last+off, guest+off, bytes));
+        assert(host[off-1]==1 && host[off+bytes]==1 && !host_last[off-1]);
+    }
+    push(guest, 3); deliver();
+    if (!setjmp(jump)) { get_range(host, host_last, 4); abort(); }
+    if (!setjmp(jump)) { get_range(host, host_last, 0); abort(); }
     uint32_t pos = 0;
     push(&pos, 4); push(guest, 15); reject(16);
     pos = 1;

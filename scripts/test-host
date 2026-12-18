@@ -18,6 +18,7 @@ if [[ "${1:-}" != --backend-only ]]; then
     fi
     bash "$root/scripts/test-uml-docker-hello"
     python3 "$root/scripts/test-uml-media.py"
+    python3 "$root/scripts/test-uml-video-trace.py"
     python3 "$root/scripts/test-uml-chromium-install.py"
     bash "$root/scripts/test-uml-vulkan"
     bash "$root/scripts/test-uml-sync"

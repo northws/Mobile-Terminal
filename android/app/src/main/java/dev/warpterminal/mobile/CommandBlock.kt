@@ -1,5 +1,6 @@
 package dev.warpterminal.mobile
 
+import com.termux.terminal.WcWidth
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -9,7 +10,9 @@ internal data class Output(val text: String, val foreground: Int?, val bold: Boo
 
 internal class CommandBlock(val id: Int, val command: String) {
     private data class Style(val foreground: Int?, val bold: Boolean)
-    private data class Cell(val character: Int, val style: Style)
+    private class Glyph(val start: Int, val width: Int, val cp: Int, val style: Style) {
+        var marks: MutableList<Pair<Int, Style>>? = null
+    }
 
     // Only the current line is editable. Cache rendered runs by code point,
     // including the live prefix, and invalidate only the suffix an edit touches.
@@ -18,10 +21,13 @@ internal class CommandBlock(val id: Int, val command: String) {
     private var tail: StringBuilder? = null
     private var tailStart = 0
     private var tailStyle = Style(null, false)
-    private var row = ArrayList<Cell>()
+    // A null row is the append-only fast path. Each occupied display column
+    // in an edited line references its lead glyph, including HT and wide tails.
+    private var row: ArrayList<Glyph?>? = null
+    private var marks = 0
     private var completedLength = 0
     private var rendered = 0
-    private var column = 0
+    private var column = -1
     private var sealed = false
     val lines: List<Output> get() {
         return buildList {
@@ -29,6 +35,43 @@ internal class CommandBlock(val id: Int, val command: String) {
             tail?.let { add(Output(it.toString(), tailStyle.foreground, tailStyle.bold)) }
         }
     }
+    class Section(val runs: List<Output>)
+    private val history = ArrayList<Section>()
+    private var frozen = 0
+
+    // Freeze at real line boundaries only. The last run may be reopened by
+    // prepareTail, so locate the first live code point on every snapshot.
+    fun sections(): List<Section> {
+        val live = ArrayList<Output>()
+        var length = 0
+        fun add(start: Int, value: Output) {
+            val text = value.text
+            var at = text.offsetByCodePoints(0, (frozen - start).coerceAtLeast(0))
+            if (at == text.length) return
+            val lf = if (length + text.length - at >= 2048 || live.size >= 256) text.lastIndexOf('\n') else -1
+            if (lf >= at) {
+                live.add(value.copy(text = text.substring(at, lf + 1)))
+                history.add(Section(live.toList()))
+                frozen = start + text.codePointCount(0, lf + 1)
+                live.clear()
+                length = 0
+                at = lf + 1
+            }
+            if (at < text.length) {
+                live.add(if (at == 0) value else value.copy(text = text.substring(at)))
+                length += text.length - at
+            }
+        }
+        val index = runs.binarySearchBy(frozen) { it.start }
+        val first = if (index >= 0) index else (-index - 2).coerceAtLeast(0)
+        for (i in first..runs.lastIndex) {
+            if (i == runs.lastIndex && tail != null && tailStart <= frozen) break
+            add(runs[i].start, runs[i].output)
+        }
+        tail?.let { add(tailStart, Output(it.toString(), tailStyle.foreground, tailStyle.bold)) }
+        return if (live.isEmpty()) history.toList() else history + Section(live)
+    }
+
     var outputRevision by mutableIntStateOf(0)
         private set
     var truncated by mutableStateOf(false)
@@ -43,10 +86,9 @@ internal class CommandBlock(val id: Int, val command: String) {
 
     fun seal() {
         if (sealed) return
-        renderThroughRow()
         commitTail()
         completedLength = rendered
-        row = ArrayList()
+        row = null
         column = 0
         sealed = true
     }
@@ -54,58 +96,52 @@ internal class CommandBlock(val id: Int, val command: String) {
     fun append(output: Output) {
         if (output.text.isEmpty() || sealed) return
         val style = Style(output.foreground, output.bold)
-        if (row.isEmpty() && rendered >= completedLength &&
-            (column == rendered - completedLength || output.text[0] == '\n')) {
-            appendRuns(output.text, style)
-            outputRevision++
-            return
-        }
-        expandRow()
-        var offset = 0
-        if (column < row.size && output.text[0] != '\n') invalidate(column)
-        while (offset < output.text.length) {
-            val character = output.text.codePointAt(offset)
-            offset += Character.charCount(character)
-            if (character == '\n'.code) {
-                if (completedLength + row.size < MAX_CHARACTERS) row.add(Cell(character, style))
-                else truncated = true
-                renderThroughRow()
-                completedLength += row.size
-                row.clear()
-                column = 0
-            } else if (column < MAX_CHARACTERS - completedLength) {
-                while (row.size <= column) row.add(blank)
-                row[column++] = Cell(character, style)
-            } else {
-                truncated = true
+        val value = output.text
+        if (row == null && (column < 0 || value[0] == '\n')) {
+            appendRuns(value, style)
+        } else {
+            val end = value.indexOf('\n').let { if (it < 0) value.length else it }
+            val cells = expandRow()
+            var offset = 0
+            while (offset < end) {
+                val cp = value.codePointAt(offset)
+                offset += Character.charCount(cp)
+                put(cells, cp, style)
+            }
+            render(cells)
+            if (column == cells.size && !truncated) {
+                row = null
+                marks = 0
+                column = -1
+            }
+            if (end < value.length) {
+                row = null
+                marks = 0
+                appendRuns(value.substring(end), style)
             }
         }
-        renderThroughRow()
         outputRevision++
     }
 
     fun editLine(operation: String, targetColumn: Int) {
         if (sealed) return
-        if (operation.startsWith("clear_")) expandRow()
         when (operation) {
-            "column" -> column = targetColumn.coerceIn(0, MAX_CHARACTERS)
-            "backspace" -> column = (column - 1).coerceAtLeast(0)
-            "clear_right" -> if (column < row.size) {
-                invalidate(column)
-                row.subList(column, row.size).clear()
-                renderThroughRow()
-                outputRevision++
+            "column" -> column = targetColumn.coerceIn(0, MAX_COLUMNS)
+            "backspace" -> {
+                if (column < 0) expandRow()
+                column = (column - 1).coerceAtLeast(0)
             }
-            "clear_left" -> {
-                invalidate(0)
-                for (index in 0 until minOf(row.size, column + 1)) row[index] = blank
-                renderThroughRow()
-                outputRevision++
-            }
-            "clear_all" -> {
-                invalidate(0)
-                row.clear()
-                renderThroughRow()
+            "clear_right", "clear_left", "clear_all" -> {
+                val cells = expandRow()
+                when (operation) {
+                    "clear_right" -> if (column < cells.size) {
+                        for (i in column until cells.size) erase(cells, i)
+                        cells.subList(column, cells.size).clear()
+                    }
+                    "clear_left" -> for (i in 0 until minOf(cells.size, column + 1)) erase(cells, i)
+                    else -> { cells.clear(); marks = 0 }
+                }
+                render(cells)
                 outputRevision++
             }
         }
@@ -177,38 +213,75 @@ internal class CommandBlock(val id: Int, val command: String) {
         }
         val newline = value.lastIndexOf('\n', offset - 1)
         if (newline >= 0) completedLength = rendered - value.codePointCount(newline + 1, offset)
-        column = rendered - completedLength
+        column = -1
     }
 
     // Materialize only the live line, and only on an actual destructive edit.
-    private fun expandRow() {
-        if (row.isNotEmpty() || rendered <= completedLength) return
+    private fun expandRow(): ArrayList<Glyph?> {
+        row?.let { return it }
+        val cells = ArrayList<Glyph?>()
+        row = cells
+        val cursor = column
+        column = 0
         commitTail()
         var first = runs.lastIndex
         while (first > 0 && runs[first].start > completedLength) first--
-        for (i in first..runs.lastIndex) {
+        for (i in first.coerceAtLeast(0)..runs.lastIndex) {
             val run = runs[i]
             val text = run.output.text
             val style = Style(run.output.foreground, run.output.bold)
             var offset = text.offsetByCodePoints(0, maxOf(0, completedLength - run.start))
             while (offset < text.length) {
                 val cp = text.codePointAt(offset)
-                row.add(Cell(cp, style))
+                put(cells, cp, style)
                 offset += Character.charCount(cp)
             }
         }
+        if (cursor >= 0) column = cursor
+        return cells
     }
 
-    private fun renderThroughRow() {
-        if (rendered < completedLength) return // a previous line reached the style cap
-        while (rendered < completedLength + row.size) {
-            val style = row[rendered - completedLength].style
-            if (!prepareTail(style)) return
-            val text = checkNotNull(tail)
-            do {
-                text.appendCodePoint(row[rendered++ - completedLength].character)
-            } while (rendered < completedLength + row.size && rendered - tailStart < RUN_LENGTH &&
-                row[rendered - completedLength].style == style)
+    private fun erase(cells: ArrayList<Glyph?>, index: Int) {
+        val glyph = cells[index] ?: return
+        marks -= glyph.marks?.size ?: 0
+        for (i in glyph.start until glyph.start + glyph.width) cells[i] = null
+    }
+
+    private fun put(cells: ArrayList<Glyph?>, cp: Int, style: Style) {
+        val width = if (cp == 9) 8 - column % 8 else WcWidth.width(cp).coerceAtLeast(0)
+        if (width == 0) {
+            if (column == 0 || column > cells.size) return
+            if (marks >= MAX_CHARACTERS) { truncated = true; return }
+            val glyph = cells[column - 1] ?: Glyph(column - 1, 1, 32, plain).also { cells[column - 1] = it }
+            (glyph.marks ?: ArrayList<Pair<Int, Style>>().also { glyph.marks = it }).add(cp to style)
+            marks++
+            return
+        }
+        if (column + width > MAX_COLUMNS) { truncated = true; return }
+        while (cells.size < column + width) cells.add(null)
+        val glyph = Glyph(column, width, cp, style)
+        repeat(width) {
+            erase(cells, column)
+            cells[column++] = glyph
+        }
+    }
+
+    private fun render(cells: ArrayList<Glyph?>) {
+        invalidate(0)
+        fun emit(cp: Int, style: Style): Boolean {
+            if (rendered >= MAX_CHARACTERS || !prepareTail(style)) { truncated = true; return false }
+            checkNotNull(tail).appendCodePoint(cp)
+            rendered++
+            return true
+        }
+        for (i in cells.indices) {
+            val glyph = cells[i]
+            if (glyph == null) {
+                if (!emit(32, plain)) return
+            } else if (glyph.start == i) {
+                if (!emit(glyph.cp, glyph.style)) return
+                glyph.marks?.forEach { (cp, style) -> if (!emit(cp, style)) return }
+            }
         }
     }
 
@@ -216,6 +289,7 @@ internal class CommandBlock(val id: Int, val command: String) {
         const val MAX_CHARACTERS = 64 * 1024
         const val RUN_LENGTH = 1024
         const val MAX_RUNS = 8_192
-        val blank = Cell(' '.code, Style(null, false))
+        const val MAX_COLUMNS = MAX_CHARACTERS * 8
+        val plain = Style(null, false)
     }
 }
