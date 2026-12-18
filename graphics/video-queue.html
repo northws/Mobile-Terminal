@@ -17,7 +17,8 @@
 const video = document.querySelector('video');
 const statusLine = document.querySelector('#status');
 const postResults = new URLSearchParams(location.search).has('report');
-const count = 30, seconds = 20, expected = count * seconds * 60;
+const mse = new URLSearchParams(location.search).has('mse');
+const count = mse ? 3 : 30, seconds = 20, expected = count * seconds * 60;
 let hidden = document.hidden, resized = false, waiting = 0, playing, requested;
 function report(message) {
     console.log(message);
@@ -46,6 +47,68 @@ function sample(event) {
         `time=${video.currentTime.toFixed(3)} expected=${expected} hidden=${hidden} ` +
         `resized=${resized} waits=${waiting} elapsedMs=${Math.round(performance.now()-playing)}`);
 }
+// The fixture has one ftyp/moov init and a run of moof/mdat pairs. Never
+// append the trailing random-access index or a second initialization box.
+function splitFragment(bytes) {
+    const view = new DataView(bytes);
+    const starts = [];
+    let end = 0;
+    for (let i = 0; i < bytes.byteLength;) {
+        const length = view.getUint32(i);
+        const type = view.getUint32(i + 4);
+        if (length < 8 || length > bytes.byteLength - i) throw Error('invalid MP4 box');
+        if (type === 0x6d6f6f66) starts.push(i); // moof
+        if (type === 0x6d646174) end = i + length; // mdat
+        i += length;
+    }
+    if (starts.length !== 10 || end <= starts[9]) throw Error('missing media fragment');
+    return [bytes.slice(0, starts[0]), starts.map((start, i) => bytes.slice(start, starts[i+1] ?? end))];
+}
+async function attachFragments() {
+    const response = await fetch('ms.mp4');
+    if (!response.ok) throw Error('missing ms.mp4');
+    const [init, media] = splitFragment(await response.arrayBuffer());
+    const source = new MediaSource();
+    const opened = new Promise(resolve => source.onsourceopen = resolve);
+    video.src = URL.createObjectURL(source);
+    await opened;
+    const buffer = source.addSourceBuffer('video/mp4; codecs="avc1.64002a"');
+    const update = action => new Promise((resolve, reject) => {
+        buffer.onupdateend = resolve;
+        buffer.onerror = () => reject(Error('SourceBuffer update failed'));
+        action();
+    });
+    await update(() => buffer.appendBuffer(init));
+    let next = 0, trimmed = 0, busy = false;
+    async function refill() {
+        if (busy || source.readyState !== 'open') return;
+        busy = true;
+        try {
+            while (next < count * media.length && next * 2 - video.currentTime < 8) {
+                if (video.currentTime - trimmed >= 6) {
+                    trimmed = Math.floor((video.currentTime - 2) / 2) * 2;
+                    await update(() => buffer.remove(0, trimmed));
+                }
+                const index = next % media.length;
+                if (!index) buffer.timestampOffset = Math.floor(next / media.length) * seconds;
+                await update(() => buffer.appendBuffer(media[index]));
+                ++next;
+                const ranges = buffer.buffered;
+                if (ranges.length !== 1 || Math.abs(ranges.end(0) - next*2) > 0.001)
+                    throw Error('unexpected MSE timeline at fragment ' + next);
+                if (index === media.length - 1) report(`fragment=${next} end=${ranges.end(0)}`);
+            }
+            if (next === count * media.length) source.endOfStream();
+        } finally {
+            busy = false;
+        }
+    }
+    await refill();
+    video.ontimeupdate = () => refill().catch(error => {
+        video.ontimeupdate = null;
+        report('error ' + error);
+    });
+}
 async function run() {
     report(`viewport=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`);
     probe('webgl');
@@ -61,7 +124,8 @@ async function run() {
         const timer = setInterval(() => sample('progress'), 10000);
         video.onended = () => { clearInterval(timer); sample('ended'); };
     };
-    video.src = 'continuous.mp4';
+    if (mse) await attachFragments();
+    else video.src = 'continuous.mp4';
     video.preload = 'auto';
     await new Promise(resolve => setTimeout(resolve, 2500));
     requested = performance.now();

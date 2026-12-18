@@ -1,5 +1,70 @@
 # Mobile Terminal 验证记录
 
+## beta · Chromium 分片硬解、GPU 导入队列和同步复验，2026-12-18
+
+**同一份 60 秒 MSE 样片，旧 Chromium 丢 640/3,600 帧，新版默认两轮丢 51 和 32 帧。连续 MP4 最后一轮丢 417/36,000 帧（1.16%），仍未实现 1080p60 零丢帧。**
+
+真机为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，API 37，Adreno 840，4 KiB 页）。使用隔离包 `dev.warpterminal.mobile.beta.preview` 的 4 核、2 GiB 内存、16 GiB 测试盘和普通用户 desktop。保留原预览盘备份和正式应用。软键盘关闭，窗口最大化，Wayland 直显尺寸 3200×2053，CSS 视口 1219×695，DPR 2.625，视频元素高度 51vh。WebGL 1 和 2 在 ANGLE、VirGL、Adreno 840 上通过像素验证。
+
+| 本机增量构建 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `queue-debug.apk` | 1,202,095,520 | `31a07d9b10ca81e07856f020019b1f022f6c78a82ca71ab453f802c2ee7f19eb` |
+| `debian-docker.imgz` | 1,078,084,680 | `574b1af65f9f1417d075231bc4dae6e49e3f21a6891b348ec1d51f6937bf4716` |
+
+本机 WSL 增量链接 Chromium ARM64 156.0.8078.149，复用上轮 Android 原生组件和离线镜像模板。构建机在 chroot 内无法直接执行 ARM64 程序，改用 ELF 头、V8 快照、文件摘要和 `e2fsck` 校验。真机运行 `chrome --version` 并核对 `chrome` SHA-256 为 `4aece4df0f93c66c082031f1abd9579479ff17d0894b4fbf6be56bc1f6eb0eb1`。APK 验过签名、9 个 UML 可执行文件和传输前后摘要。APK 升级保留已有磁盘，先单独更新测试盘内的 Chromium，跑完 MSE 和第一轮连续 MP4，正常关机后覆盖安装新预览 APK，再跑后三轮 MP4 和 CTS。未做全新盘安装测试。
+
+### 分片视频
+
+[复现方法](uml-chromium.md#mse-分片视频)使用本地 HTTP 服务与 ADB reverse，播放无音轨的 H.264 High 1080p60 测试图案。先复现整段追加的 `QuotaExceededError`。测试页改为仅发送一次初始化段、滚动追加 30 个两秒片段并回收已播放数据。旧版也能跨过 20 秒和 40 秒，但没有模式 6 导入。Chromium 将未声明时长的 fMP4 识别为低延迟流。新版允许此类请求使用模式 6，探测失败时交还 Chromium 选择其他解码器，保持原有低延迟缓冲策略。
+
+| 相同的滚动 MSE 页面 | 丢帧 / 3,600 | 丢帧率 | 开播后等待次数 | 排队 P95 中位数 ms |
+| --- | ---: | ---: | ---: | ---: |
+| `bbd27c1` | 640 | 17.78% | 4 | 无模式 6 记录 |
+| 新版默认，第一次 | 51 | 1.42% | 1 | 12.570 |
+| 新版关闭任务合并 | 61 | 1.69% | 1 | 12.605 |
+| 新版默认，第二次 | 32 | 0.89% | 0 | 10.532 |
+
+三轮新版均为 `live=1 mode=6`，每轮的 SharedImage、Vulkan、`published`、`retired` 和 `release_fds` 各为 3,600。`live` 表示 Chromium 的低延迟参数。未测在线直播、自适应码率、音视频同步或网络抖动。
+
+### 10 分钟连续播放
+
+[连续 MP4](uml-chromium.md#1080p60-连续播放)沿用上轮样片，服务支持字节范围请求。每轮均达到 `ended`，页面可见且视口稳定。浏览器丢帧计数含起播。每 600 帧分别计算令牌到 GPU 任务开始、SharedImage 导入提交及两段合计的 P95，表中是每轮 60 个窗口的中位数。超预算列统计合计超过 16,667 µs 的帧数。计时到导入提交为止，未包含后续 Viz 合成和面板呈现。
+
+| 条件 | 丢帧 / 36,000 | 前 10 秒丢帧 | 等待次数 | 排队 ms | 导入 ms | 合计 ms | 超预算 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 默认，起播有恢复页面浮窗 | 491 | 114 | 2 | 11.133 | 0.648 | 11.491 | 130 |
+| 默认，首次创建临时配置 | 454 | 101 | 5 | 10.354 | 0.622 | 10.750 | 171 |
+| 复用临时配置，关闭合并 | 593 | 36 | 2 | 11.863 | 0.615 | 12.167 | 187 |
+| 复用临时配置，开启合并 | 417 | 66 | 2 | 10.774 | 0.642 | 11.097 | 126 |
+
+第一轮前两分钟累计丢 244 帧，关闭浮窗后开始出现直显日志。第二轮首个窗口排队 P95 为 20.968 ms。最后两轮共用已初始化的 `--user-data-dir=/tmp/queue-profile`，关闭合并时使用 `UML_VIDEO_SERIAL_IMPORT=1`。最后一轮每分钟累计丢帧为 85、115、141、156、242、271、362、373、394、417。34 个导入统计窗口未超预算，按序号粗略对应的 10 秒页面采样仍累计丢 103 帧。两种统计的起点与帧边界不同，无法逐帧归因。单次合并对照表现较好，但上轮 `bbd27c1` 为 403 帧，尚未证实连续 MP4 稳定改善。
+
+每轮均完成 36,000 帧模式 6 SharedImage 导入与宿主 Vulkan 处理。最后一轮复用 SharedImage 35,269 次，Vulkan 输入、输出导入命中分别为 35,986 和 28,532，末次 `gpu_wait=1 fence=1 status=0`。四轮均为 `published=retired=release_fds=36000`，与三轮 MSE 一样，`failed=expired=forwarded=pixel_bytes=0`。MediaCodec 没有提供非空 acquire FD。宿主归还成功不代表 Chromium 按时显示。
+
+最后一轮约每 10 秒采样，59 组播放样本中应用 FD 为 407–435，渲染进程 FD 为 193–215。应用 RSS 从 295,652 增至 317,472 KiB。正常关闭 Chromium 后配置中的 `exit_type=Normal`，进程数为 0，应用 FD 降至 222，RSS 仍约 316,748 KiB。关闭合并那轮渲染进程 FD 一次达到 467，下次采样回到 207。需继续检查内存增长和瞬时 FD 峰值。
+
+### Android 原生同步文件
+
+[独立 EGL 测试](uml-yuv.md#独立真机测试)在同一台平板上使用真实的 AImageReader、JNI 转发和 Vulkan 转换代码。Adreno EGL 生成 120 帧，发送端和接收端逐帧匹配 120 个非空 acquire FD，合并 119 次前帧依赖，收到 120 个 release FD，校验 1,228,800 个像素全部通过。普通套接字被拒绝。测试使用独立接收线程和 RGBA 图案，不能代替 MediaCodec 生产者或完整 VirGL 的非空 acquire FD 测试。探针 SHA-256 为 `cd16f81402745ad9ca1df6a19e169b09a7c91b21f494c44f26441f59e7f5e2c7`。
+
+独立的 RGBA、YUV_420_888、P010 测试各链式转换 120 帧，共核对 41,292 个像素。三组都通过无效裁剪、注入导出失败和重启测试。客体以 `scripts/test-uml-media-pts.cjs` 校验带 B 帧的 352×288 样片，`c2.qti.avc.decoder` 的 24 帧时间戳顺序和 I420 摘要与 FFmpeg 一致。
+
+### Vulkan CTS 1.4.1.1 复验
+
+复用 `bbd27c1` 的 ARM64 `deqp-vk` 和客体 ICD，核对两者摘要。用 `scripts/uml-vulkan/cts.py --check-qpa … --against …` 检查 8 份 QPA 完整性和两边用例名称，均无重复、失败、警告或豁免。本轮只跑下列子集，没有修改 Vulkan 驱动，也没有跑完整 mustpass。
+
+| 分组 | 系统通过 | 系统不支持 | Turnip 通过 | Turnip 不支持 |
+| --- | ---: | ---: | ---: | ---: |
+| `sync` | 249 | 6 | 245 | 10 |
+| `order` | 170 | 0 | 102 | 68 |
+| `stages` | 3 | 0 | 3 | 0 |
+| `secondary` | 2 | 1,071 | 1,058 | 15 |
+| 各 1,501 项 | 424 | 1,077 | 1,408 | 93 |
+
+系统驱动 `secondary` 有 1,066 项缺少 `VK_EXT_dynamic_rendering_unused_attachments`，另 5 项受解析模式限制。Turnip 有 9 项超出附件数量限制，6 项受解析模式限制。Turnip `sync` 的计算和图形管线缓存压力测试分别耗时 320.8 和 410.4 秒，均在整组 1,800 秒时限内完成。
+
+主机执行 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host` 成功，含 PTY、Wayland WSI、外部内存、同步错误路径和 Android Debug JVM 单测。Lavapipe 不支持的外部二进制信号量和 Fence FD 模式跳过。WSL 缺少 Node.js，另在 Windows 运行 Chromium SharedImage、MSE 滚动追加和 Electron 退出回归，均通过。真机结束后正常关闭 UML，ext4 状态为 1，恢复位为 0。未跑模拟器、Android 插桩或 Release 构建。
+
 ## beta · Chromium GPU 帧队列、Fence 和 CTS，2026-12-18
 
 **1080p60 连续播放 600 秒，Chromium 统计丢帧 403/36,000（1.12%）。零丢帧目标未达成。** 真机为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，API 37，Adreno 840，4 KiB 页）。UML 使用 4 核、2 GiB 内存和 16 GiB 测试盘，普通用户 desktop。只安装隔离包 `dev.warpterminal.mobile.beta.preview`。升级保留测试盘，单独校验并更新了盘内的 Chromium、`uml-gpu` 和 ICD。原预览盘备份和正式包保留。

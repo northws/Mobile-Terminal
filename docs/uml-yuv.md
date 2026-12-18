@@ -54,7 +54,7 @@ UML ICD 现在将多平面 `vkCmdCopyImageToBuffer` 和 `vkCmdCopyImageToBuffer2
 
 若输入只提供 `externalFormat`，转换器把 `VkExternalFormatANDROID` 传给图像和 `VkSamplerYcbcrConversion`，按驱动推荐的颜色模型、范围和色度位置采样。若输入或输出有确定的 `VkFormat`，转换器按 `vkGetPhysicalDeviceFormatProperties` 获取其最优平铺能力。根据 [Khronos AHB 格式属性说明](https://docs.vulkan.org/spec/latest/chapters/memory.html#VkAndroidHardwareBufferFormatPropertiesANDROID)，AHB 的 `formatFeatures` 只描述使用外部格式时的能力。外部格式可以做视频采样时，按平面导入同一类 AHB 仍可能不受支持。
 
-每个渲染进程复用一个 Vulkan 1.1 设备。转换器按格式和色彩参数复用不可变采样器、描述符和图形管线，三个槽位各保留一条命令缓冲区和一组同步对象。每次提交从 `VK_QUEUE_FAMILY_FOREIGN_EXT` 取得两张图像的所有权，等待 GLES 完成的 `SYNC_FD`，绘制后还回所有权并导出新的 `SYNC_FD`。调用方可复制该 FD 用于 EGL 等待和解码器释放。复用槽位、切换格式或退出时按提交栅栏回收帧资源。提交后导出失败会先等待提交完成，以便 GLES 安全回退。
+每个渲染进程复用一个 Vulkan 1.1 设备。转换器按格式和色彩参数复用不可变采样器、描述符和图形管线。按分辨率使用 12 或 16 个槽位，每个槽位保留一条命令缓冲区和一组同步对象。每次提交从 `VK_QUEUE_FAMILY_FOREIGN_EXT` 取得两张图像的所有权，等待 GLES 的 `SYNC_FD`，存在解码器 acquire FD 时先合并两者，绘制后还回所有权并导出新的 `SYNC_FD`。调用方可复制该 FD 用于 EGL 等待和解码器释放。复用槽位、切换格式或退出时按提交栅栏回收帧资源。提交后导出失败会先等待提交完成，以便 GLES 安全回退。
 
 ### 独立真机测试
 
@@ -72,16 +72,24 @@ done
     -std=gnu11 -O2 -Wall -Wextra -Werror -fPIE -I"$tmp" \
     -Wl,--no-undefined,-z,max-page-size=16384 scripts/test-uml-video-vulkan.c \
     -lvulkan -landroid -o "$tmp/video-test"
+"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang" \
+    -std=gnu11 -O2 -Wall -Wextra -Werror -fPIE -I"$tmp" \
+    -Wl,--no-undefined,-z,max-page-size=16384 scripts/test-uml-video-fence.c \
+    -lvulkan -landroid -lmediandk -lEGL -lGLESv2 -ldl -o "$tmp/video-fence"
 remote=$(adb shell mktemp -d /data/local/tmp/uml-video.XXXXXXXX | tr -d '\r')
 test -n "$remote"
-trap 'adb shell "rm -f $remote/test && rmdir $remote"; rm -f "$tmp/video-test" "$tmp/uml-video.vert.inc" "$tmp/uml-video.frag.inc"; rmdir "$tmp"' EXIT
+trap 'adb shell "rm -f $remote/test $remote/fence && rmdir $remote"; rm -f "$tmp/video-test" "$tmp/video-fence" "$tmp/uml-video.vert.inc" "$tmp/uml-video.frag.inc"; rmdir "$tmp"' EXIT
 adb push "$tmp/video-test" "$remote/test"
-adb shell chmod 700 "$remote/test"
+adb push "$tmp/video-fence" "$remote/fence"
+adb shell chmod 700 "$remote/test" "$remote/fence"
 for format in rgba yuv p010; do
     adb shell "$remote/test" "$format"
 done
+adb shell "$remote/fence"
 ```
 
-测试使用 CPU 写入的合成图案，亮度随坐标变化，Cb 与 Cr 分别取 105 和 162。每种格式链式提交 120 帧，交替从 128 × 80 输入的 `(4, 1)` 和 `(13, 7)` 位置裁剪出 74 × 62 区域。测试还检查无效裁剪是否关闭传入的 FD，在 GPU 提交后注入一次导出错误，再重建转换器。日志中的一次 `export-release-fd VkResult=-10` 是预期的故障注入。测试读回链式提交的最后一帧、导出失败帧和重启帧，RGBA 对照的 RGB 通道容差为 1，YUV 转换容差为 4，Alpha 必须为 255。退出码 `77` 表示 gralloc 不支持测试所需的 CPU 与 GPU 联合用途，或测试没有对应的参考色彩模型。
+第二个程序 `test-uml-video-fence.c` 需要 Android 13 或更新系统。它以 EGL 交替绘制红蓝两色，在真实 AImageReader 上调用应用的 `acquireFrame`、`exchange` 和 `retireFrame`。独立接收线程从 Unix 套接字取得裁剪信息、AHB 和可选的 acquire FD，核对发送端和接收端每帧的 FD 是否一致。第一帧之后用 `SYNC_IOC_MERGE` 合并上一帧的 Vulkan release FD 与当前输入的 acquire FD。`video_vk_blit` 导入同步依赖并返回新的 release FD。测试在归还 AImage 后等待该 FD 的副本，逐帧校验全部像素，另检查普通套接字不能作为同步文件发送。若 EGL 从未提供 acquire FD，程序返回 77。此测试不经过 Chromium 或 MediaCodec，不能据此推断特定解码器会产生非空 FD。
+
+第一个程序 `test-uml-video-vulkan.c` 使用 CPU 写入的合成图案，亮度随坐标变化，Cb 与 Cr 分别取 105 和 162。每种格式链式提交 120 帧，交替从 128 × 80 输入的 `(4, 1)` 和 `(13, 7)` 位置裁剪出 74 × 62 区域。测试还检查无效裁剪是否关闭传入的 FD，在 GPU 提交后注入一次导出错误，再重建转换器。日志中的一次 `export-release-fd VkResult=-10` 是预期的故障注入。测试读回链式提交的最后一帧、导出失败帧和重启帧，RGBA 对照的 RGB 通道容差为 1，YUV 转换容差为 4，Alpha 必须为 255。退出码 `77` 表示 gralloc 不支持测试所需的 CPU 与 GPU 联合用途，或测试没有对应的参考色彩模型。
 
 2026-12-17 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 API 37，Adreno 840）上，RGBA8、YUV_420_888、P010 三组全部通过，共校验 41,292 个像素。RGBA8 使用 `VK_FORMAT_R8G8B8A8_UNORM`，两种 YUV 均使用 `VK_FORMAT_UNDEFINED` 加非零 `externalFormat`、BT.601 和窄范围。独立测试程序 SHA-256 为 `c5a48269585897ac4b18c6dc0bc1510842d12bacdb1634cc52ce5c493eb4eaab`。该测试覆盖宿主 Vulkan 转换和同步，Chromium、真实 MediaCodec 解码器与 EGL 等待仍需集成验证。

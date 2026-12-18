@@ -19,6 +19,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/single_thread_task_runner.h"
 #include "gpu/ipc/service/command_buffer_stub.h"
@@ -54,7 +55,8 @@ class UmlVideoDecoder final : public VideoDecoder {
       outputs_ = 0;
       pixel_bytes_ = 0;
     }
-    bool Open(VideoDecoderConfig config) {
+    bool Open(VideoDecoderConfig config, bool live) {
+      live_ = live;
       Close();
       config_ = std::move(config);
       diagnostics_ = Flag("UML_MEDIACODEC_STATS");
@@ -65,7 +67,7 @@ class UmlVideoDecoder final : public VideoDecoder {
         disable_ahb_ = true;
         if (diagnostics_) std::fprintf(stderr, "UML-MediaCodec AHB unavailable\n");
       }
-      return Connect(false);
+      return !live_ && Connect(false);
     }
     bool Connect(bool ahb) {
       ahb_ = ahb;
@@ -94,6 +96,8 @@ class UmlVideoDecoder final : public VideoDecoder {
         Close();
         return false;
       }
+      if (diagnostics_) std::fprintf(stderr, "UML-Decoder live=%d mode=%d batching=%d\n",
+                                     live_, ahb ? 6 : 4, coalesce_);
       return true;
     }
 
@@ -103,32 +107,58 @@ class UmlVideoDecoder final : public VideoDecoder {
     // by posting completion behind the last import on the same GPU sequence.
     void Decode(scoped_refptr<DecoderBuffer> buffer, Done done) {
       auto batch = base::MakeRefCounted<Batch>();
-      // Fold the last ticket and its completion into a single GPU task.
-      // Earlier tickets must still leave immediately during an EOS drain:
-      // the decoder cannot publish more than the ImageReader slot count.
-      base::OnceClosure last;
-      bool ok = ReadBatch(std::move(buffer), batch, last);
-      gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
-          [](base::OnceClosure last, Done done, scoped_refptr<Batch> batch, bool ok) {
-            if (last) std::move(last).Run();
+      bool ok = ReadBatch(std::move(buffer), batch);
+      Enqueue(base::BindOnce(
+          [](Done done, scoped_refptr<Batch> batch, bool ok) {
             if (!ok || batch->data.failed) std::move(done).Run(std::nullopt);
             else std::move(done).Run(std::move(batch->data.frames));
-          }, std::move(last), std::move(done), std::move(batch), ok));
+          }, std::move(done), std::move(batch), ok));
     }
     void Reset(base::OnceClosure cb) {
       Close();
-      gpu_runner_->PostTask(FROM_HERE, std::move(cb));
+      Enqueue(std::move(cb));
     }
 
    private:
+    // One outstanding wakeup per stream. Swap out a finite snapshot so a
+    // busy decoder cannot keep Viz off the GPU thread. All imports, decode
+    // completions and reset barriers share the same FIFO, including EOS.
+    struct PendingWork {
+      base::Lock lock;
+      std::vector<base::OnceClosure> tasks GUARDED_BY(lock);
+    };
+    using Queue = base::RefCountedData<PendingWork>;
+    const scoped_refptr<Queue> work_ = base::MakeRefCounted<Queue>();
+    const bool coalesce_ = !Flag("UML_VIDEO_SERIAL_IMPORT");
+    bool Enqueue(base::OnceClosure task) {
+      if (!coalesce_) return gpu_runner_->PostTask(FROM_HERE, std::move(task));
+      {
+        base::AutoLock guard(work_->data.lock);
+        work_->data.tasks.push_back(std::move(task));
+        if (work_->data.tasks.size() > 1) return true;
+      }
+      if (gpu_runner_->PostTask(FROM_HERE, base::BindOnce(
+              [](scoped_refptr<Queue> work) {
+                std::vector<base::OnceClosure> ready;
+                {
+                  base::AutoLock guard(work->data.lock);
+                  ready.swap(work->data.tasks);
+                }
+                for (auto& run : ready) std::move(run).Run();
+              }, work_))) return true;
+      // Only the codec sequence posts. Discard a rejected wakeup on shutdown.
+      std::vector<base::OnceClosure> rejected;
+      base::AutoLock guard(work_->data.lock);
+      rejected.swap(work_->data.tasks);
+      return false;
+    }
     struct Decoded { Frames frames; bool failed = false; };
     using Batch = base::RefCountedData<Decoded>;
-    bool ReadBatch(scoped_refptr<DecoderBuffer> buffer, scoped_refptr<Batch> batch,
-                   base::OnceClosure& last) {
+    bool ReadBatch(scoped_refptr<DecoderBuffer> buffer, scoped_refptr<Batch> batch) {
       bool eos = buffer->end_of_stream();
       if (!fd_.is_valid()) {
         if (eos) return true;
-        if (!buffer->is_key_frame() || !Open(config_)) return false;
+        if (!buffer->is_key_frame() || !Open(config_, live_)) return false;
       }
       size_t length = eos ? 0 : buffer->size();
       if (!eos && (!length || length > 4 * 1024 * 1024 || buffer->decrypt_config()))
@@ -171,13 +201,11 @@ class UmlVideoDecoder final : public VideoDecoder {
         if (ahb_) {
           Ticket ticket{};
           if (!Read(ticket)) return false;
-          if (last && !gpu_runner_->PostTask(FROM_HERE, std::move(last))) return false;
-          last = base::BindOnce(&Stream::ImportFrame, get_stub_, pool_, batch, size,
-                                config_.natural_size(), ticket, timestamp,
-                                diagnostics_ ? base::TimeTicks::Now() : base::TimeTicks());
-          // Do not hold the last slot while the producer drains EOS or
-          // while another frame may need it before sending its ticket.
-          if ((eos || count > 1) && !gpu_runner_->PostTask(FROM_HERE, std::move(last)))
+          // A producer can flush the ticket before the end-of-batch marker.
+          // Start import immediately, even when this is the only picture.
+          if (!Enqueue(base::BindOnce(&Stream::ImportFrame, get_stub_, pool_, batch, size,
+                                      config_.natural_size(), ticket, timestamp,
+                                      diagnostics_ ? base::TimeTicks::Now() : base::TimeTicks())))
             return false;
           ++outputs_;
           continue;
@@ -339,6 +367,7 @@ class UmlVideoDecoder final : public VideoDecoder {
     }
     scoped_refptr<base::SingleThreadTaskRunner> gpu_runner_;
     GetStub get_stub_;
+    bool live_ = false;
     bool ahb_ = false;
     bool disable_ahb_ = false;
     bool diagnostics_ = false;
@@ -369,14 +398,18 @@ class UmlVideoDecoder final : public VideoDecoder {
                   InitCB cb, const OutputCB& output, const WaitingCB&) override {
     stream_.AsyncCall(&Stream::Close);
     auto size = config.visible_rect().size();
-    if (low_delay || !config.IsValidConfig() || !Supported().Matches(config) ||
+    // MSE fMP4 without a declared duration is classified as live even
+    // for recorded clips. Only offer the texture path to such streams.
+    const char* ahb = std::getenv("UML_MEDIACODEC_AHB");
+    if ((low_delay && (!ahb || std::string_view(ahb) != "1")) ||
+        !config.IsValidConfig() || !Supported().Matches(config) ||
         config.profile() == H264PROFILE_EXTENDED || size.height() < 64 || size.width() < 64 ||
         size.height() > 1080 || ((size.width() | size.height()) & 1)) {
       std::move(cb).Run(DecoderStatus::Codes::kUnsupportedConfig);
       return;
     }
     output_ = output;
-    stream_.AsyncCall(&Stream::Open).WithArgs(config).Then(base::BindOnce(
+    stream_.AsyncCall(&Stream::Open).WithArgs(config, low_delay).Then(base::BindOnce(
         [](InitCB cb, bool ok) {
           std::move(cb).Run(ok ? DecoderStatus::Codes::kOk : DecoderStatus::Codes::kFailedToCreateDecoder);
         }, std::move(cb)));

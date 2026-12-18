@@ -160,6 +160,18 @@ python3 -m http.server 8875 --bind 127.0.0.1 --directory build/video-queue
 
 在已开启 VirGL 的 UML 控制台运行 `UML_MEDIACODEC_STATS=1 uml-wayland uml-gpu --chromium-uml http://10.0.2.3:8875/video-queue.html`。保持前台、窗口尺寸不变并关闭软键盘。页面每 10 秒显示累计计数。结束时要求 `ended`、`frames=36000`、`time=600.000`、`hidden=false`、`resized=false`。`dropped` 包括起播阶段，`waits` 只统计开始播放后的等待。另核对模式 6 和宿主日志。若测试服务器实现同源 `POST /report`，可加 `?report` 收集进度。完成后停止 HTTP 服务并运行 `adb reverse --remove tcp:8875`。
 
+### MSE 分片视频
+
+从上面 20 秒的 `clip.mp4` 无损重新封装分片文件。
+
+```sh
+ffmpeg -i build/video-queue/clip.mp4 -c copy -movflags +frag_keyframe+empty_moov+default_base_moof build/video-queue/ms.mp4
+```
+
+使用同一测试服务器，在网址末尾加 `?mse`。采集服务器可用 `?mse&report`。测试页只解析上述固定格式样片。它把 `ftyp` 和 `moov` 组成的初始化段提交一次，每轮按原顺序追加十个 2 秒的 `moof` 和 `mdat` 片段，共三轮。通过 `timestampOffset` 接续同一条时间线。提前缓冲约 8 秒，定期移除已播放片段，并验证连续的 `buffered` 时间范围，避免在小内存设备上重复追加整个文件触发 `QuotaExceededError`。
+
+没有声明时长的分片 MP4 会让 Chromium 以低延迟模式初始化解码器。`UML-Decoder live=1 mode=6 batching=1` 表示已接收这种初始化请求并启用 AHB 和任务合并。此处 `live` 来自 Chromium 参数，测试素材为录制视频。按 60 秒、3,600 帧核对 `ended`、丢帧和宿主归还数。这项测试不覆盖真实直播源、网络抖动和分辨率切换。
+
 ### 网页 SharedImage 实验入口
 
 此路径需要同时更新 Android 宿主、客体 Mesa 和包含 `chromium-uml-shared-image.patch` 的 Chromium ARM64。配套启动器在原生 Wayland 的 ANGLE GLES 路径检测到 `mediacodec-ahb-v1` 标记时，默认设置 `UML_MEDIACODEC_AHB=1`。Android 宿主另行检查版本，只有 Android 13（API 33）及以上才接受模式 6。使用带色条的 `testsrc2` 720p MP4 和最新 `scripts/benchmark-uml-chromium.cjs`，先关闭所有重编版窗口。下列命令按最终真机测试顺序执行两次默认播放，中间强制一次模式 4。
@@ -174,7 +186,7 @@ done
 - 各组使用同一浏览器、窗口、测试片段和 Wayland 缩放。若软键盘自动弹出，先收起。`680` 是荣耀平板最大化时的最低 CSS 视口高度，其他设备按实际高度调整。脚本记录完整尺寸，播放中视口改变或页面进入后台会使本轮失败。视频通过客体回环地址上的 `<video>` 播放。设 `UML_BENCH_TEST_PATTERN=1` 后，各组都在暂停和计时区间外用 32×18 画布确认测试画面有颜色。
 - `uml-default-video` 清除从外部继承的 `UML_MEDIACODEC_AHB`，让启动器自行选择并要求模式 6 成功。`uml-video` 显式关闭此开关。若需单独验证显式启用，用 `uml-ahb-video`。脚本检查 GPU 合成、光栅化和 MediaCodec 平台解码器。模式 6 还要求最后一条流的 SharedImage 数覆盖播放区间，且日志没有回退或像素回传。从最后一次跳转结束到播放完毕，`getVideoPlaybackQuality()` 的差值给出浏览器报告的帧数和丢帧数。`requestVideoFrameCallback()` 另记录合成器提交和浏览器回调间隔。仍需对照宿主 `UmlMedia` 和直显日志。解码数、回调数、合成器提交数和面板呈现时间属于不同指标。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 回归视口、视频范围请求和模式 6 计数。
 - Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。探测或握手失败时可在送入首个访问单元前重开模式 4。早期重编归档的 MediaCodec 网页解码沿用模式 4。流中导入失败时报告解码错误，当前实例下一次初始化禁用模式 6，避免在帧间切换后丢失参考图像。
-- UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。单帧回复把令牌导入和完成回调合成一次 GPU 任务。多帧和 EOS 逐个提交，避免耗尽解码器槽位。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，GPU 调度器等待 Mojo 消费者提供的已验证 `SyncToken`，再把同一视频流的同尺寸 SharedImage 放回池中。池中最多保留 6 幅空闲图像。没有可靠释放信号的图像直接销毁。
+- UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。收到令牌就投递导入，无需等待批次终止标记。每路解码流用同一条先进先出队列处理导入、完成回调和重置。GPU 线程每次只取出已到达的任务，执行时释放队列锁，随后到达的任务下一次再执行。`UML_VIDEO_SERIAL_IMPORT=1` 可关闭任务合并。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，GPU 调度器等待 Mojo 消费者提供的已验证 `SyncToken`，再把同一视频流的同尺寸 SharedImage 放回池中。池中最多保留 6 幅空闲图像。没有可靠释放信号的图像直接销毁。
 - 该路径让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，复用 SharedImage 时同时保留 GL 纹理、AHB 和 EGLImage。Vulkan 按 AHB ID 分别缓存输入和输出，720p 最多 12 槽，1080p 最多 16 槽。空闲两秒后由周期任务清理。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。
 - 模式 6 使用 NDK `AImageReader_acquireNextImageAsync` 领取解码图像。Android 侧校验原生 `sync_file`，通过同 UID 的 Unix 套接字把有效的 acquire FD 与 AHB 一同交给渲染器。无生产者 Fence 时不合成信号。渲染器返回完成 FD 后由 `AImage_deleteAsync` 把依赖交给 BufferQueue。`forwarded` 记录真实转发的 acquire FD，`release_fds` 记录渲染器返回的 release FD，`retired` 记录归还动作。它们均不能证明屏幕已经显示该帧。
 - 原生 Wayland 的专用 Chromium 在启用 AHB 时优先调度 SharedImage 服务。高帧率点播预缓冲至少六帧，可能增加起播等待。`UML_VIDEO_PREROLL=0` 单独关闭额外预缓冲。`UML_VIDEO_SCHEDULING=0` 取消启动器对预缓冲及 SharedImage 优先级的设置。对照时先退出原有浏览器进程。
@@ -198,7 +210,7 @@ bash scripts/build-uml-chromium
 - 构建使用 Debian 的 GN 配置、Clang 22、Rust、ARM64 交叉库及 `qemu-aarch64`。`chromium-uml-cross.patch` 让 libphonenumber 也使用 Debian 的 `HOST_EXEC_WRAPPER` 调用目标架构 Brotli。`--objects` 构建 ANGLE Vulkan 后端、Ozone Wayland、WebGPU 和 Mojo 媒体对象，并生成 `/src/uml-chromium-va`。该 ARM64 探针在 UML 中检验 V8 沙箱配置和无物理提交的地址预留。ANGLE 主要静态链接，不能仅替换 `libEGL.so`、`libGLESv2.so`。
 - `chromium-uml-v8-va.patch` 为该 Linux ARM64 构建选择 V8 已有的 39 位用户地址空间配置，沙箱 128 GiB，保留两侧保护区与 TypedArray 访问掩码。UML 客体的 `TASK_SIZE` 小于普通 Linux ARM64 的 1 TiB 沙箱。WebGPU 共享传输缓冲区使用 `gin::GetSharedMemoryMapperForArrayBuffers()`，部分预留时可能找不到可映射的地址。本版在新的浏览器配置目录实测通过 WebGPU 计算与画布测试，尚未覆盖所有进程布局。
 - `chromium-uml-dawn.patch` 在 `UML_DAWN_STAGING=1` 下允许 GL 合成器尝试 Vulkan 适配器，在 Linux 的 ANGLE GL 路径允许不含 storage 用途的 WebGPU 交换链使用 GL 纹理，通过 Skia 拷贝交换图像。保留 Dawn 适配器检查，未声明跨内核 dma-buf 或同步 FD 共享。这条路径会复制像素。
-- `chromium-uml-mediacodec.patch` 和 `uml_video_decoder.h` 在专用 ARM64 V4L2 构建中默认开启 `AcceleratedVideoDecoder`，使渲染进程可以请求硬件解码。在 `UML_MEDIACODEC=1` 下给 Linux GPU 媒体服务增加 H.264 解码器，使用独立序列连接 UMV1 模式 4 或 6。范围为未加密、非低延迟的 Baseline、Main、High，偶数可见尺寸，最高 1920×1080。720p MP4 已在真机验证解码器选择、跳转、暂停继续和 EOS。错误回退仍需单独验证。`--chromium-video` 单独播放成功不能说明网页已使用硬件解码。
+- `chromium-uml-mediacodec.patch` 和 `uml_video_decoder.h` 在专用 ARM64 V4L2 构建中默认开启 `AcceleratedVideoDecoder`，使渲染进程可以请求硬件解码。在 `UML_MEDIACODEC=1` 下给 Linux GPU 媒体服务增加 H.264 解码器，使用独立序列连接 UMV1 模式 4 或 6。支持未加密的 Baseline、Main、High，偶数可见尺寸，最高 1920×1080。低延迟请求只接受模式 6。AHB 不可用时把选择权交还 Chromium。720p MP4 已在真机验证解码器选择、跳转、暂停继续和 EOS。错误回退仍需单独验证。`--chromium-video` 单独播放成功不能说明网页已使用硬件解码。
 
 `--objects` 包含 ANGLE 私有导入函数、GPU 共享图像服务和 GPU 媒体服务三个目标。ARM64 对象编译只验证这些源文件与目标头文件、编译选项相容。自行构建完整浏览器时，还需链接、打包并运行上面的 `uml-default-video` 和 `uml-video` 对照。升级前请核对实际归档摘要。
 

@@ -58,7 +58,7 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 
 `chromium-uml-video-preroll.patch` 限定在专用浏览器启用 `UML_VIDEO_PREROLL=1` 时生效。对使用硬件 ABGR SharedImage、平均帧间隔不超过 20 ms 的点播流，首次启动时至少准备六帧。保留低延迟模式、显式延迟提示和欠载后的原有策略。用 `scripts/build-uml-chromium` 重编，源文件缓存键包含补丁摘要。用 `UML_VIDEO_PREROLL=0` 对照测试，保留原始帧丢弃算法和浏览器计数器。
 
-`chromium-uml-shared-image.patch` 和 `scripts/uml_video_decoder.h` 让已获消费者释放确认的纹理在同一视频流内复用。ANGLE 缓存 Mesa 导入入口。解码器合并发送并按 GPU 序列交付最多四个在途请求。失效的上下文、未验证的同步令牌和尺寸不符的图像不能复用。视频纹理通过 SharedImage 保留原始 AHB 与 EGLImage，独立于按显示释放信号回收的窗口池。
+`chromium-uml-shared-image.patch` 和 `scripts/uml_video_decoder.h` 让已获消费者释放确认的纹理在同一视频流内复用。ANGLE 缓存 Mesa 导入入口。解码器合并发送并按 GPU 序列交付最多四个在途请求。收到 UMV1 令牌后即可投递，解码完成回调和重置也使用同一队列。对于 Chromium 识别为低延迟的分片 H.264，只允许模式 6，保留低延迟缓冲策略。失效的上下文、未验证的同步令牌和尺寸不符的图像不能复用。视频纹理通过 SharedImage 保留原始 AHB 与 EGLImage，独立于按显示释放信号回收的窗口池。
 
 `mesa-uml-video.patch` 与 `scripts/uml-video-render.c` 保留 7 字命令的状态回复。新客体以资源 0 和标记 `0x554d4131` 探测一次，收到相同标记后才可在原有序 vtest 连接发送带该尾字的 8 字命令。独立渲染进程先发布 GPU 栅栏再处理后续采样，导入失败时立即终止该进程。`UML_VIDEO_ASYNC=0` 可关闭探测。运行 `bash scripts/test-uml-video-sync` 检查协商、消息长度、错误退出和跨上下文等待。
 

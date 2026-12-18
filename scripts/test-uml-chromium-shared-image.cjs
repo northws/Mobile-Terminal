@@ -51,7 +51,62 @@ for (const line of [
     report.add(complete);
     assert(!report.covers(92), line);
 }
+// Exercise the same fragment splitter and rolling queue as the device page.
+// A small fake quota rejects attempts to append a whole 20-second clip twice.
+async function checkFragments() {
+    const html = await fs.readFile(path.join(__dirname, '../graphics/video-queue.html'), 'utf8');
+    const script = html.split('<script>')[1].split('</script>')[0];
+    const box = type => Buffer.concat([Buffer.from([0,0,0,8]), Buffer.from(type)]);
+    const bytes = Buffer.concat([box('ftyp'), box('moov'),
+        ...Array.from({length:10}, () => [box('moof'), box('mdat')]).flat(), box('mfra')]);
+    const data = Uint8Array.from(bytes).buffer;
+    const video = {currentTime:0};
+    const offsets = [];
+    let opened, end = 0, first = 0, appends = 0, finished = false;
+    const buffer = {
+        get buffered() { return {length:1, end:() => end}; },
+        set timestampOffset(t) { offsets.push(t); },
+        appendBuffer(chunk) {
+            const type = Buffer.from(chunk).toString('ascii', 4, 8);
+            assert.equal(chunk.byteLength, 16);
+            assert.equal(type, appends++ ? 'moof' : 'ftyp');
+            if (type === 'moof') end += 2;
+            assert(end - first <= 16, 'unbounded SourceBuffer');
+            queueMicrotask(this.onupdateend);
+        },
+        remove(zero, until) {
+            assert.equal(zero, 0);
+            assert(until > first && until <= video.currentTime - 2);
+            first = until;
+            queueMicrotask(this.onupdateend);
+        }
+    };
+    class MediaSource {
+        readyState = 'open';
+        set onsourceopen(callback) { opened = callback; }
+        addSourceBuffer() { return buffer; }
+        endOfStream() { this.readyState = 'ended'; finished = true; }
+    }
+    const context = {MediaSource, URLSearchParams, location:{search:'?mse'},
+        URL:{createObjectURL() { queueMicrotask(opened); return 'blob:test'; }},
+        fetch:async () => ({ok:true, arrayBuffer:async () => data}),
+        document:{hidden:false, querySelector:() => video}, console:{log() {}}};
+    const api = require('node:vm').runInNewContext(script.slice(0, script.indexOf('run().catch(')) +
+        '({attachFragments, splitFragment})', context);
+    assert.throws(() => api.splitFragment(new ArrayBuffer(8)), /invalid MP4/);
+    assert.throws(() => api.splitFragment(data.slice(0, 16)), /missing media/);
+    await api.attachFragments();
+    assert.equal(end, 8);
+    for (video.currentTime = 1; video.currentTime <= 60; ++video.currentTime) {
+        await Promise.all([video.ontimeupdate(), video.ontimeupdate()]);
+    }
+    assert.deepEqual(offsets, [0, 20, 40]);
+    assert.equal(appends, 31);
+    assert.equal(end, 60);
+    assert(finished);
+}
 async function checkVideoPage() {
+    await checkFragments();
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uml-video-test-'));
     let server;
     try {
