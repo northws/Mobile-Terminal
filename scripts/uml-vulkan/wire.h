@@ -149,7 +149,9 @@ static inline void get_range(uint8_t *dst, uint8_t *last, uint32_t size) {
  * blocks from each end when supported. Dense pages still cost exactly
  * eight bytes of metadata. Offsets are relative to the requested range. */
 struct map_span { uint32_t start, bytes; };
-static bool put_changes(const uint8_t *src, uint8_t *last, uint32_t size, bool compact) {
+struct map_profile { uint64_t pages, changed, span, gaps; };
+static inline bool put_profiled(const uint8_t *src, uint8_t *last, uint32_t size, bool compact,
+                                struct map_profile *profile) {
     if (!size || size > UML_MAP_CHUNK) fail();
     uint32_t before = outgoing.len;
     for (uint32_t pos = 0; pos < size; pos += UML_MAP_PAGE) {
@@ -161,10 +163,22 @@ static bool put_changes(const uint8_t *src, uint8_t *last, uint32_t size, bool c
             while (n > 64 && !memcmp(src + start + n - 64, last + start + n - 64, 64)) n -= 64;
             push(&(struct map_span){start,n}, sizeof(struct map_span));
         } else push(&pos, sizeof(pos));
+        // Opt-in diagnostics only. A second page scan is never on the normal path.
+        if (profile) {
+            uint32_t changed = 0;
+            for (uint32_t i = start; i < start+n; ++i) changed += src[i] != last[i];
+            profile->pages++;
+            profile->changed += changed;
+            profile->span += n;
+            if (n >= 256 && !memcmp(src+start+n/2-64, last+start+n/2-64, 128)) profile->gaps++;
+        }
         const void *sent = push(src + start, n);
         memcpy(last + start, sent, n);
     }
     return outgoing.len != before;
+}
+static inline bool put_changes(const uint8_t *src, uint8_t *last, uint32_t size, bool compact) {
+    return put_profiled(src, last, size, compact, NULL);
 }
 static void get_changes(uint8_t *dst, uint8_t *last, uint32_t size, bool compact) {
     if (!size || size > UML_MAP_CHUNK) fail();

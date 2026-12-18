@@ -217,7 +217,14 @@ struct mapping {
 };
 static struct mapping *maps;
 static bool use_delta, use_spans, resources;
-static uint64_t uploaded, downloaded;
+static uint64_t uploaded, downloaded, encode_ns;
+static bool profile_maps;
+static struct map_profile map_stats;
+static uint64_t map_clock(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
 static uint32_t extension_bits(VkPhysicalDevice gpu) {
     struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
     input(&q, sizeof(q));
@@ -234,6 +241,7 @@ static uint32_t probe_mapping(VkPhysicalDevice gpu) {
         resources = true;
     }
     recording.enabled = !getenv("UML_VK_SERIAL_CMDS");
+    profile_maps = getenv("UML_VK_MAP_PROFILE") != NULL;
     use_delta = (bits & UML_MAP_DELTA_BIT) && (bits & UML_MAP_RANGE_BIT) && !getenv("UML_VK_LEGACY_MAP");
     use_spans = use_delta && (bits & UML_MAP_SPANS_BIT) && !getenv("UML_VK_PAGE_DELTA");
     return bits;
@@ -245,7 +253,13 @@ static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool 
         r.size = bytes < UML_MAP_CHUNK ? bytes : UML_MAP_CHUNK;
         input(&r, sizeof(r));
         if (upload) {
-            if (put_changes(m->data + offset, m->last + offset, r.size, use_spans)) {
+            bool dirty;
+            if (profile_maps) {
+                uint64_t start = map_clock();
+                dirty = put_profiled(m->data + offset, m->last + offset, r.size, use_spans, &map_stats);
+                encode_ns += map_clock() - start;
+            } else dirty = put_changes(m->data + offset, m->last + offset, r.size, use_spans);
+            if (dirty) {
                 uploaded += outgoing.len - sizeof(r);
                 call_host(use_spans ? UPLOAD_SPANS : UPLOAD_DELTA);
             } else outgoing.len = 0;
@@ -771,6 +785,10 @@ __attribute__((destructor)) static void disconnect_renderer(void) {
     if (getenv("UML_VK_COMMAND_STATS"))
         fprintf(stderr, "uml-vk recorded=%llu batches=%llu\n",
                 (unsigned long long)recording.sent, (unsigned long long)recording.batches);
+    if (profile_maps)
+        fprintf(stderr, "uml-vk upload pages=%llu changed=%llu span=%llu central_gaps=%llu profiled_ns=%llu\n",
+                (unsigned long long)map_stats.pages, (unsigned long long)map_stats.changed,
+                (unsigned long long)map_stats.span, (unsigned long long)map_stats.gaps, (unsigned long long)encode_ns);
     if (getenv("UML_VK_MAP_STATS"))
         fprintf(stderr, "uml-vk delta=%d upload=%llu download=%llu\n", use_delta,
                 (unsigned long long)uploaded, (unsigned long long)downloaded);

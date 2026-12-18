@@ -81,6 +81,83 @@ static void transport(struct decoder *d,struct surface *s) {
     assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
     for (unsigned i=0;i<320*240*3/2;++i) assert(s->map[i]==(i<320*240 ? 1 : 2+(i&1)));
 }
+static void image_copy(CTX,VASurfaceID sid) {
+    VAImageFormat f=nv12;
+    VAImage img;
+    for (int rotate=0;rotate<=1;rotate++) {
+        assert(!create_image(ctx,&f,rotate?240:320,rotate?320:240,&img));
+        uint8_t *dst=D->buffers[img.buf].data;
+        memset(dst,0xa5,img.data_size);
+        assert(get_image(ctx,sid,0,0,320,240,img.image_id)==(rotate?INVALID:VA_STATUS_SUCCESS));
+        if (!rotate) assert(!memcmp(dst,D->surfaces[sid].map,img.data_size));
+        else for (unsigned i=0;i<img.data_size;i++) assert(dst[i]==0xa5);
+        assert(!drop_buffer(ctx,img.buf));
+    }
+    VASurfaceID other;
+    assert(!make_surfaces(ctx,VA_RT_FORMAT_YUV420,320,240,&other,1,NULL,0));
+    assert(!derive(ctx,other,&img));
+    assert(!get_image(ctx,sid,0,0,320,240,img.image_id));
+    assert(!memcmp(D->surfaces[sid].map,D->surfaces[other].map,img.data_size));
+    D->buffers[img.buf].layout.offsets[1]++;
+    assert(get_image(ctx,sid,0,0,320,240,img.image_id)==INVALID);
+    assert(!drop_buffer(ctx,img.buf));
+}
+static int connections;
+static pid_t responder;
+static bool reconnect(struct decoder *d) {
+    int pair[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    ++connections;
+    responder=fork();
+    assert(responder>=0);
+    if (!responder) {
+        close(pair[0]);
+        unsigned n;
+        uint8_t data[320*240*3/2];
+        assert(read_word(pair[1],&n) && n==d->bytes && n<=sizeof(data));
+        assert(transfer(pair[1],data,n,false) && !memcmp(data,d->packet,n));
+        memset(data,42,sizeof(data));
+        n=htonl(sizeof(data));
+        assert(transfer(pair[1],&n,4,true) && transfer(pair[1],data,sizeof(data),true));
+        n=0;
+        assert(transfer(pair[1],&n,4,true));
+        _exit(0);
+    }
+    close(pair[1]);
+    d->socket=pair[0];
+    return true;
+}
+static void resume_stream(struct decoder *d,struct surface *s) {
+    d->bytes=0;
+    d->nslice=1;
+    assert(slices(d,(uint8_t[]){0x65,0xb8},2) && d->idr);
+    for (int partial=0;partial<2;partial++) {
+        int pair[2],status;
+        assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+        d->socket=pair[0];
+        if (partial) {
+            pid_t pid=fork();
+            assert(pid>=0);
+            if (!pid) {
+                close(pair[0]);
+                unsigned n;
+                uint8_t packet[4096];
+                assert(read_word(pair[1],&n) && n<=sizeof(packet) && transfer(pair[1],packet,n,false));
+                n=htonl(320*240*3/2);
+                assert(transfer(pair[1],&n,4,true) && transfer(pair[1],packet,8,true));
+                _exit(0);
+            }
+        }
+        close(pair[1]);
+        s->ready=false;
+        assert(send_picture(d,s,reconnect) && s->ready && s->map[0]==42 && connections==partial+1);
+        assert(waitpid(responder,&status,0)==responder && WIFEXITED(status) && !WEXITSTATUS(status));
+        if (partial) assert(wait(&status)>0 && WIFEXITED(status) && !WEXITSTATUS(status));
+        close(d->socket); d->socket=-1;
+    }
+    d->idr=false;
+    assert(!send_picture(d,s,reconnect) && connections==2);
+}
 int main(void) {
     layouts();
     struct VADriverVTable v={0};
@@ -92,6 +169,7 @@ int main(void) {
     assert(make_surfaces(ctx,VA_RT_FORMAT_YUV420,319,240,&sid,1,NULL,0)==INVALID);
     assert(!make_surfaces(ctx,VA_RT_FORMAT_YUV420,320,240,&sid,1,NULL,0));
     transport(D,&D->surfaces[sid]);
+    image_copy(ctx,sid);
     VAImage img;
     assert(!v.vaDeriveImage(ctx,sid,&img));
     uint8_t *data;
@@ -101,6 +179,8 @@ int main(void) {
     assert(!begin(ctx,1,sid));
     D->bytes=2;
     assert(end(ctx,1)==VA_STATUS_ERROR_DECODING_ERROR && D->socket==-1 && !D->have_idr);
+    D->have_pic=true;
+    resume_stream(D,&D->surfaces[sid]);
     assert(!v.vaTerminate(ctx));
     puts("VA-API: AVC bounds, NV12 planes, fragmented response, disconnection and DMA-BUF checks passed");
 }

@@ -129,13 +129,38 @@ desktop_app() {
         "${session[@]}" "$@" >/dev/null 2>&1 || echo "$1 exited with status $?. If no window opened, check the selected display mode."
 }
 
+# The user manager has no DISPLAY. A GTK portal activated over D-Bus
+# otherwise waits 25 seconds for a display on every GTK application start.
+# Give the stock Debian service its own Waypipe connection on demand. Keep
+# custom units and X11 sessions intact and never export an app's socket.
+wayland_portal() {
+    [[ $runtime == /run/user/1000 && -x /usr/libexec/xdg-desktop-portal-gtk ]] || return 0
+    runuser -u desktop -- env XDG_RUNTIME_DIR="$runtime" "${session[@]}" /bin/bash <<'PORTAL'
+set -eC
+unit=xdg-desktop-portal-gtk.service
+vendor=/usr/lib/systemd/user/$unit
+[[ $(systemctl --user show -p FragmentPath --value "$unit") == "$vendor" ]] || exit 0
+[[ -z $(systemctl --user show -p DropInPaths --value "$unit") ]] || exit 0
+grep -qxF 'ExecStart=/usr/libexec/xdg-desktop-portal-gtk' "$vendor" || exit 0
+folder=$XDG_RUNTIME_DIR/systemd/user/$unit.d
+mkdir -p "$folder"
+cat >"$folder/50-uml-wayland.conf" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/uml-wayland /usr/libexec/xdg-desktop-portal-gtk
+UNIT
+systemctl --user daemon-reload
+PORTAL
+}
+
 publish_apps() {
     # Only the init process sees the control mount. Parse desktop files and
     # render icons without privileges, and publish only complete snapshots.
     cd /home/desktop || return 1
     runuser -u desktop -- env XDG_DATA_DIRS="$desktop_dirs" /usr/local/bin/uml-desktop watch | while read -r change; do
+        rm -f "$control/apps-render-v1"
         if timeout 45 runuser -u desktop -- env XDG_DATA_DIRS="$desktop_dirs" /usr/local/bin/uml-desktop scan >"$control/apps.next"; then
-            mv -f "$control/apps.next" "$control/apps.json"
+            mv -f "$control/apps.next" "$control/apps.json" && touch "$control/apps-render-v1"
         fi
     done
 }
@@ -253,6 +278,7 @@ if [[ -f $control/native-wayland ]]; then
     bridge=(uml-wayland)
     ozone=wayland
     if [[ -x /usr/local/bin/uml-waypipe && -x /usr/local/bin/uml-wayland ]]; then
+        wayland_portal || echo "GTK portal setup unavailable"
         if [[ -x /usr/local/bin/uml-gpu && -f /usr/local/lib/uml-gpu/libwayland-client.so.0 ]]; then
             touch "$control/wayland-gpu-v7"
             if [[ -x /usr/local/bin/uml-media && -s /usr/local/lib/uml-gpu/libvulkan_uml.so ]]; then

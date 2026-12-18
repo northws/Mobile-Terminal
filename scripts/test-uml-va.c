@@ -6,6 +6,7 @@
 #include <libavutil/hwcontext_vaapi.h>
 #include <va/va_drmcommon.h>
 #include <spawn.h>
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "uml-prime.h"
@@ -47,11 +48,22 @@ int main(int argc, char **argv) {
     AVFrame *f=av_frame_alloc();
     AVPacket *pkt=av_packet_alloc();
     REQUIRE(f && pkt);
+    // With UML_VA_PAUSE pass two concatenated copies of both fixtures.
+    // Pause before a dependent frame, then again before the second IDR.
+    unsigned pause=getenv("UML_VA_PAUSE") ? (unsigned)atoi(getenv("UML_VA_PAUSE")) : 0;
+    int idr_only=getenv("UML_VA_IDR_ONLY")!=NULL;
+    REQUIRE(pause<=90);
     unsigned frames=0;
     if (argc==4) REQUIRE(!setenv("UML_TEST_VA_PRIME","1",1));
     for (;;) {
         int rc=av_read_frame(fmt,pkt);
         REQUIRE(rc==0 || rc==AVERROR_EOF);
+        if (pause && !rc && ((!idr_only && frames==1) || frames==12)) {
+            REQUIRE(!!(pkt->flags & AV_PKT_FLAG_KEY)==(frames==12));
+            printf("pausing %u s before %s at frame %u\n",pause,frames==1 ? "P" : "IDR",frames);
+            fflush(stdout);
+            sleep(pause);
+        }
         REQUIRE(!avcodec_send_packet(ctx,rc ? NULL : pkt));
         av_packet_unref(pkt);
         int status;
@@ -92,7 +104,7 @@ int main(int argc, char **argv) {
         REQUIRE(status==(rc ? AVERROR_EOF : AVERROR(EAGAIN)));
         if (rc) break;
     }
-    REQUIRE(frames==12 && fgetc(ref)==EOF);
+    REQUIRE(frames==(pause ? 24u : 12u) && fgetc(ref)==EOF);
     printf("VA-API: %u NV12 PRIME frames verified%s\n",frames,argc==4 ? " with external Vulkan images" : "");
     av_frame_free(&f);
     av_packet_free(&pkt);

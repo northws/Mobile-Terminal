@@ -25,7 +25,7 @@
 #define CTX VADriverContextP ctx
 #define D ((struct decoder *)ctx->pDriverData)
 struct surface { unsigned w,h,bytes; int fd; uint8_t *map; bool ready; };
-struct buffer { VABufferType type; unsigned unit,count,capacity; void *data; bool mapped; };
+struct buffer { VABufferType type; unsigned unit,count,capacity; void *data; bool mapped; VAImage layout; };
 struct decoder {
     struct surface surfaces[SURFACES];
     struct buffer buffers[BUFFERS];
@@ -203,7 +203,7 @@ static VAStatus alloc_buffer(CTX,VAContextID id,VABufferType type,unsigned unit,
         void *mem=calloc(n,unit);
         if (!mem) break;
         if (data) memcpy(mem,data,n*unit);
-        *b=(struct buffer){type,unit,n,n,mem,false};
+        *b=(struct buffer){.type=type,.unit=unit,.count=n,.capacity=n,.data=mem};
         *out=i;
         return VA_STATUS_SUCCESS;
     }
@@ -281,6 +281,26 @@ static VAStatus render(CTX,VAContextID id,VABufferID *ids,int n) {
     D->invalid=false;
     return VA_STATUS_SUCCESS;
 }
+/* Mode 7 has exactly one reply per request. EOF, an error, or unexpected
+ * leftover bytes all require discarding the old stream before the next IDR. */
+static bool send_picture(struct decoder *d,struct surface *s,bool (*connect_codec)(struct decoder *)) {
+    if (d->socket>=0) {
+        uint8_t byte;
+        ssize_t n;
+        do { n=recv(d->socket,&byte,1,MSG_PEEK|MSG_DONTWAIT); } while (n<0 && errno==EINTR);
+        if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK) && decode(d,s)) return true;
+        close(d->socket);
+        d->socket=-1;
+    }
+    d->have_idr=false;
+    // slices() prepends SPS/PPS only to an IDR. Never replay a dependent
+    // picture or retry a second time on the replacement decoder.
+    if (!d->idr || !d->have_pic || !connect_codec(d)) return false;
+    if (decode(d,s)) return true;
+    close(d->socket);
+    d->socket=-1;
+    return false;
+}
 static VAStatus end(CTX,VAContextID id) {
     if (id!=1 || !D->target) return VA_STATUS_ERROR_INVALID_CONTEXT;
     struct surface *s=&D->surfaces[D->target];
@@ -289,13 +309,7 @@ static VAStatus end(CTX,VAContextID id) {
         D->have_idr=false;
         return VA_STATUS_ERROR_DECODING_ERROR;
     }
-    if ((D->socket<0 && !open_codec(D)) || !decode(D,s)) {
-        // A short response can leave the byte stream out of frame. Reconnect at the next IDR.
-        if (D->socket>=0) close(D->socket);
-        D->socket=-1;
-        D->have_idr=false;
-        return VA_STATUS_ERROR_DECODING_ERROR;
-    }
+    if (!send_picture(D,s,open_codec)) return VA_STATUS_ERROR_DECODING_ERROR;
     D->have_idr=true;
     return VA_STATUS_SUCCESS;
 }
@@ -325,14 +339,20 @@ static VAStatus create_image(CTX,VAImageFormat *f,int w,int h,VAImage *img) {
     if (rc) return rc;
     *img=(VAImage){.image_id=id,.format=nv12,.buf=id,.width=w,.height=h,.data_size=bytes,.num_planes=2,
                    .pitches={w,w},.offsets={0,w*h}};
+    D->buffers[id].layout=*img;
     return VA_STATUS_SUCCESS;
 }
 static VAStatus get_image(CTX,VASurfaceID sid,int x,int y,unsigned w,unsigned h,VAImageID id) {
     if (id>=BUFFERS || D->buffers[id].type!=VAImageBufferType) return VA_STATUS_ERROR_INVALID_IMAGE;
     if (sync_surface(ctx,sid)) return VA_STATUS_ERROR_INVALID_SURFACE;
     struct surface *s=&D->surfaces[sid];
-    if (x || y || w!=s->w || h!=s->h || D->buffers[id].unit!=w*h*3/2) return INVALID;
-    memcpy(D->buffers[id].data,s->map,w*h*3/2);
+    struct buffer *b=&D->buffers[id];
+    const VAImage *layout=&b->layout;
+    if (x || y || w!=s->w || h!=s->h || layout->width!=w || layout->height!=h ||
+        layout->format.fourcc!=VA_FOURCC_NV12 || layout->num_planes!=2 ||
+        layout->pitches[0]!=w || layout->pitches[1]!=w || layout->offsets[0] || layout->offsets[1]!=w*h ||
+        layout->data_size!=w*h*3/2 || b->unit!=layout->data_size) return INVALID;
+    memcpy(b->data,s->map,layout->data_size);
     return VA_STATUS_SUCCESS;
 }
 static VAStatus export_surface(CTX,VASurfaceID sid,uint32_t type,uint32_t flags,void *output) {
@@ -378,9 +398,11 @@ static VAStatus derive(CTX,VASurfaceID sid,VAImage *img) {
         void *ptr=mmap(NULL,s->bytes,PROT_READ|PROT_WRITE,MAP_SHARED,s->fd,0);
         if (ptr==MAP_FAILED) return VA_STATUS_ERROR_ALLOCATION_FAILED;
         unsigned w=s->w,h=s->h;
-        D->buffers[id]=(struct buffer){VAImageBufferType,w*h*3/2,1,1,ptr,true};
+        D->buffers[id]=(struct buffer){.type=VAImageBufferType,.unit=w*h*3/2,.count=1,
+                                       .capacity=1,.data=ptr,.mapped=true};
         *img=(VAImage){.image_id=id,.format=nv12,.buf=id,.width=w,.height=h,.data_size=w*h*3/2,
                        .num_planes=2,.pitches={w,w},.offsets={0,w*h}};
+        D->buffers[id].layout=*img;
         return VA_STATUS_SUCCESS;
     }
     return VA_STATUS_ERROR_ALLOCATION_FAILED;

@@ -67,7 +67,18 @@ UML_VK_IMAGE_SYNC_FD=1 uml-gpu --vaapi uml-gpu --turnip14 \
   ./test-uml-va test.h264 cpu.nv12 ./image-test
 ```
 
-测试固定检查 12 帧和 320×240。它交替导出分层和组合的 NV12 描述符，核验 DMA-BUF 与软件参考。传入 `image-test` 后，每帧在子进程中复制到带行填充的 Vulkan 暂存区，写入外部 NV12 图像，交给第二个 Vulkan 进程校验。反向传输使用不同图案并核对行尾填充。两次传输分别使用同步文件，未将 Linux DMA-BUF 数字用作 Android 句柄。只在实际支持该格式的驱动上运行第二步。720p 多切片另用 `1280x720`、30 帧和 `keyint=15:ref=1:scenecut=0:bframes=0:slices=4` 生成视频，用[运行时命令](uml-runtime.md#实验性-va-api-解码)输出 NV12，与同一输入的软件输出比较。
+暂停恢复用例将两个相同的 12 帧夹具拼接，分别在第一个 P 帧和第二段的首个 IDR 前等待。最后一组只暂停 IDR，超过 60 秒空闲期限后应能重新建立解码会话。每次都要与参考 NV12 逐字节一致。
+
+```sh
+cat test.h264 test.h264 > twice.h264
+cat cpu.nv12 cpu.nv12 > twice.nv12
+for sec in 14 16 30; do
+    UML_VA_PAUSE=$sec uml-gpu --vaapi ./test-uml-va twice.h264 twice.nv12
+done
+UML_VA_PAUSE=65 UML_VA_IDR_ONLY=1 uml-gpu --vaapi ./test-uml-va twice.h264 twice.nv12
+```
+
+默认用例固定检查 12 帧和 320×240。它交替导出分层和组合的 NV12 描述符，核验 DMA-BUF 与软件参考。传入 `image-test` 后，每帧在子进程中复制到带行填充的 Vulkan 暂存区，写入外部 NV12 图像，交给第二个 Vulkan 进程校验。反向传输使用不同图案并核对行尾填充。两次传输分别使用同步文件，未将 Linux DMA-BUF 数字用作 Android 句柄。只在实际支持该格式的驱动上运行第二步。720p 多切片另用 `1280x720`、30 帧和 `keyint=15:ref=1:scenecut=0:bframes=0:slices=4` 生成视频，用[运行时命令](uml-runtime.md#实验性-va-api-解码)输出 NV12，与同一输入的软件输出比较。
 
 本轮结果与剩余用例见[验证记录](verification.md)。这些是指定版本的子集，不能用于宣称 OpenGL、GLES 或 Vulkan 完整一致性认证。
 

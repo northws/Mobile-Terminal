@@ -24,6 +24,8 @@ internal class CommandBlock(val id: Int, val command: String) {
     // A null row is the append-only fast path. Each occupied display column
     // in an edited line references its lead glyph, including HT and wide tails.
     private var row: ArrayList<Glyph?>? = null
+    // When each code point spans one column we can invalidate by column.
+    private var simpleRow = true
     private var marks = 0
     private var completedLength = 0
     private var rendered = 0
@@ -97,23 +99,25 @@ internal class CommandBlock(val id: Int, val command: String) {
         if (output.text.isEmpty() || sealed) return
         val style = Style(output.foreground, output.bold)
         val value = output.text
-        if (row == null && (column < 0 || value[0] == '\n')) {
+        if (value[0] == '\n' || column < 0 || (column == row?.size && !truncated &&
+                WcWidth.width(value.codePointAt(0)) > 0)) {
+            row = null
+            marks = 0
             appendRuns(value, style)
         } else {
             val end = value.indexOf('\n').let { if (it < 0) value.length else it }
             val cells = expandRow()
+            val from = minOf(column, cells.size)
             var offset = 0
             while (offset < end) {
                 val cp = value.codePointAt(offset)
                 offset += Character.charCount(cp)
-                put(cells, cp, style)
+                if (cp == 9) {
+                    // HT moves the cursor. Only materialize the gap when text follows.
+                    column = minOf(MAX_COLUMNS, column + 8 - column % 8)
+                } else put(cells, cp, style)
             }
-            render(cells)
-            if (column == cells.size && !truncated) {
-                row = null
-                marks = 0
-                column = -1
-            }
+            render(cells, from)
             if (end < value.length) {
                 row = null
                 marks = 0
@@ -141,7 +145,7 @@ internal class CommandBlock(val id: Int, val command: String) {
                     "clear_left" -> for (i in 0 until minOf(cells.size, column + 1)) erase(cells, i)
                     else -> { cells.clear(); marks = 0 }
                 }
-                render(cells)
+                render(cells, if (operation == "clear_right") minOf(column, cells.size) else 0)
                 outputRevision++
             }
         }
@@ -221,6 +225,7 @@ internal class CommandBlock(val id: Int, val command: String) {
         row?.let { return it }
         val cells = ArrayList<Glyph?>()
         row = cells
+        simpleRow = true
         val cursor = column
         column = 0
         commitTail()
@@ -249,6 +254,7 @@ internal class CommandBlock(val id: Int, val command: String) {
 
     private fun put(cells: ArrayList<Glyph?>, cp: Int, style: Style) {
         val width = if (cp == 9) 8 - column % 8 else WcWidth.width(cp).coerceAtLeast(0)
+        if (width != 1 || cp == 9) simpleRow = false
         if (width == 0) {
             if (column == 0 || column > cells.size) return
             if (marks >= MAX_CHARACTERS) { truncated = true; return }
@@ -266,15 +272,16 @@ internal class CommandBlock(val id: Int, val command: String) {
         }
     }
 
-    private fun render(cells: ArrayList<Glyph?>) {
-        invalidate(0)
+    private fun render(cells: ArrayList<Glyph?>, from: Int) {
+        val first = if (simpleRow && !truncated) from else 0
+        invalidate(first)
         fun emit(cp: Int, style: Style): Boolean {
             if (rendered >= MAX_CHARACTERS || !prepareTail(style)) { truncated = true; return false }
             checkNotNull(tail).appendCodePoint(cp)
             rendered++
             return true
         }
-        for (i in cells.indices) {
+        for (i in first until cells.size) {
             val glyph = cells[i]
             if (glyph == null) {
                 if (!emit(32, plain)) return

@@ -50,7 +50,7 @@ internal class UmlDesktop(private val file: File) {
                         else -> null
                     }
                     add(LinuxApp(id, name, null, umlPng = row.optString("icon").takeIf { it.length <= 110000 }
-                        .orEmpty(), umlBuiltin = builtin))
+                        .orEmpty(), umlBuiltin = builtin, desktopRendering = DesktopRendering.parse(row.optString("rendering"))))
                 }
             }
             previous = stamp

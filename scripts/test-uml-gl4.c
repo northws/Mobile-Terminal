@@ -78,6 +78,28 @@ static void indirect(void) {
     glDeleteTextures(1,&tex);
     glDeleteProgram(p);
 }
+/* A repeatable Zink upload profile. Each tight RGBA row occupies one page.
+ * Check the entire texture after every upload, including unmodified columns. */
+static void upload(void) {
+    enum { W=1024, H=1024 };
+    static GLuint data[H][W], result[H][W];
+    GLuint texture;
+    glGenTextures(1,&texture);
+    glBindTexture(GL_TEXTURE_2D,texture);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,W,H);
+    for (unsigned i=0;i<8;i++) {
+        unsigned x=i ? 128*i-64 : 0, width=i ? 64 : W;
+        for (unsigned y=0;y<H;y++) for (unsigned j=x;j<x+width;j++)
+            data[y][j]=0xff000000u | ((j+i*33u)&255) | ((y&255)<<8) | ((19+i)<<16);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,W);
+        glTexSubImage2D(GL_TEXTURE_2D,0,x,0,width,H,GL_RGBA,GL_UNSIGNED_BYTE,&data[0][x]);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,result);
+        REQUIRE(glGetError()==GL_NO_ERROR && !memcmp(data,result,sizeof(data)));
+    }
+    glDeleteTextures(1,&texture);
+    puts("Zink texture: one full and seven partial uploads verified");
+}
 static void readback(void) {
     /* Alternate byte values, including returning to zero. Repeating the
      * first color would let a stale coherent shadow pass this test. */
@@ -95,7 +117,8 @@ static void readback(void) {
            1000.0*(end.tv_sec-start.tv_sec)+1e-6*(end.tv_nsec-start.tv_nsec));
 }
 int main(int argc,char **argv) {
-    int measure=argc==2 && !strcmp(argv[1],"readback");
+    int profile=argc==2 && !strcmp(argv[1],"upload");
+    int measure=profile || (argc==2 && !strcmp(argv[1],"readback"));
     REQUIRE(argc==1 || measure || (argc==2 && !strcmp(argv[1],"4.6")));
     if (argc==2 && !measure) version = "#version 460 core\n";
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -115,7 +138,7 @@ int main(int argc,char **argv) {
     printf("%s / %s / GLSL %s\n", renderer, glGetString(GL_VERSION), glGetString(GL_SHADING_LANGUAGE_VERSION));
     REQUIRE(!getenv("UML_REQUIRE_ADRENO") || (strstr(renderer,"Adreno") && strstr(renderer,"zink")));
     if (measure) {
-        readback();
+        if (profile) upload(); else readback();
         goto done;
     }
     GLuint p = glCreateProgram(), buffer, data[256] = {0};

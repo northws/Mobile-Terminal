@@ -14,6 +14,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef UML_STDIN_GRACE_MS
+#define UML_STDIN_GRACE_MS 30000
+#endif
+
 static volatile sig_atomic_t child_pid;
 static volatile sig_atomic_t received_signal;
 
@@ -147,7 +151,8 @@ int main(int argc, char **argv) {
         int pending = length && used == length;
         struct pollfd fds[] = {
             { .fd = hung_up ? -1 : master, .events = POLLIN | (pending ? POLLOUT : 0) },
-            { .fd = (hung_up || input_closed || pending) ? -1 : STDIN_FILENO, .events = POLLIN },
+            // Even with a partially sent frame, keep observing pipe HUP after PTY loss.
+            { .fd = (input_closed || (pending && !hung_up)) ? -1 : STDIN_FILENO, .events = hung_up ? 0 : POLLIN },
             { .fd = wake_pipe[0], .events = POLLIN },
         };
         int timeout = deadline ? (int)(deadline - now) : -1;
@@ -158,10 +163,15 @@ int main(int argc, char **argv) {
         }
         if (fds[2].revents & POLLIN) (void)read(wake_pipe[0], buffer, sizeof(buffer));
         now = monotonic_milliseconds();
+        if (hung_up && (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))) {
+            input_closed = 1;
+            if (!deadline) deadline = now + UML_STDIN_GRACE_MS;
+            continue;
+        }
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(master, buffer, sizeof(buffer));
             // This relay owns one slave for the lifetime of the session.
-            // Keep draining its tail, then wait only on the child wake pipe.
+            // Keep draining its tail, then monitor the child and parent pipe.
             if (!n || (n < 0 && (errno == EIO || (errno == EAGAIN &&
                 (fds[0].revents & (POLLHUP | POLLERR)))))) {
                 hung_up = 1;
@@ -190,7 +200,7 @@ int main(int argc, char **argv) {
             input_closed = 1;
             input[0] = 4;
             length = used = 1;
-            if (!deadline) deadline = now + 30000;
+            if (!deadline) deadline = now + UML_STDIN_GRACE_MS;
             continue;
         }
         if (reading_header) {

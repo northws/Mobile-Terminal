@@ -79,7 +79,9 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
         .imageExtent = {WIDTH, HEIGHT}, .imageArrayLayers = 1, .imageUsage = TARGET_USAGE,
         .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         .presentMode = mode, .clipped = VK_TRUE};
-    if (getenv("UML_WSI_MAILBOX")) sc.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    const char *alpha = getenv("UML_WSI_ALPHA");
+    if (alpha ? atoi(alpha) : mode == VK_PRESENT_MODE_MAILBOX_KHR)
+        sc.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
     VkSwapchainKHR swap;
     CHECK(vkCreateSwapchainKHR(device, &sc, NULL, &swap));
     VkImage images[4];
@@ -126,7 +128,8 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, NULL, 0, NULL, 1, &barrier);
         VkClearColorValue color = {.float32 = {0,0,0,1}};
-        color.float32[(frame/4)%3] = 1;
+        if (alpha && atoi(alpha)) color.float32[3] = 0.5f;
+        color.float32[(frame/4)%3] = color.float32[3];
         vkCmdClearColorImage(cmd, images[i], barrier.newLayout, &color, 1, &barrier.subresourceRange);
         barrier.oldLayout = barrier.newLayout;
         barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;

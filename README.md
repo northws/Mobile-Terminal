@@ -2,6 +2,12 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta 软键盘和桌面应用
+
+UML 原生 Wayland 现在支持 Qt 5 的 `text-input-v2`。打开 Konsole，点窗口操作里的「显示软键盘」，可以切换中英文、选择拼音候选并用回车执行命令。KDE 系统设置搜索框和 GTK Mousepad 也已在荣耀平板上验证。更新 APK 即可使用合成器的输入修复，无需重装 Qt 或 Debian。
+
+已有盘要使用 GTK 门户启动修复、程序坞入口识别、Turnip 大窗口回退和 VA-API 恢复，请[更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)并重启 UML。Chromium 的切流重试需要[新版 ARM64 浏览器](docs/uml-chromium.md#在已有测试盘上试用)。新离线镜像已包含这些组件。完整测试条件与边界见[验证记录](docs/verification.md)。
+
 ## beta 桌面 GPU 兼容性
 
 在 UML 原生 Wayland 下，从程序坞启动新安装的普通桌面应用会按需启动 VirGL。启动器可识别带标准资源目录的 ARM64 Electron 包。荣耀 MagicPad3 Pro 上的原版 VS Code 1.151.0 已通过窗口直显测试，Electron 45.7.0 探针通过 WebGL 1/2 像素校验。第三方应用仍受自身启动器、沙箱和运行库限制。
@@ -16,7 +22,7 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 ## beta 性能更新
 
-本轮修复视频切流、文件交换描述符泄漏、Vulkan 非一致映射、PTY 挂断空转、后端切换、快捷方式和独立播放窗口。终端按显示列编辑中文，合并普通 CRLF 事件并复用历史输出排版。荣耀 MagicPad3 Pro 上，异步和 ACK 各通过 100 次切流。10 分钟 1080p60 播放丢 539/36,000 帧（1.50%）。[逐项验证记录](docs/verification.md)包含测试限制和调度对照。
+此前的 beta 修复了视频切流、文件交换描述符泄漏、Vulkan 非一致映射、PTY 挂断空转、后端切换、快捷方式和独立播放窗口。终端按显示列编辑中文，合并普通 CRLF 事件并复用历史输出排版。荣耀 MagicPad3 Pro 上，异步和 ACK 各通过 100 次切流。两轮 10 分钟 1080p60 MP4 历史测试分别丢了 539/36,000 帧（第一轮，1.50%）和 232/36,000 帧（第二轮，0.64%）。构建和运行条件不同，不能从这两组数值推断某一项优化的收益。本轮复测了切流。[逐项验证记录](docs/verification.md)包含测试限制和调度对照。
 
 可用 `bash scripts/build-uml-chromium` 构建带可选跟踪的客体浏览器，按[跟踪说明](docs/uml-chromium.md#gpu-trace-分析)分析 GPU 排队与 Viz 反馈。新旧端通过能力位协商 Vulkan 映射范围，旧盘需同步升级客体 ICD 和宿主 APK 才能使用新协议。
 
@@ -152,6 +158,8 @@ adb install -r build/preview/mobile-terminal-arm64-debug.apk
 若标准 beta 和预览包都在使用，改传 `-PwarpGpuTest=true`（或 `ORG_GRADLE_PROJECT_warpGpuTest=true`）可生成 **Mobile Terminal (GPU)**，包名为 `dev.warpterminal.mobile.beta.gpuqa`。也可用 `-PwarpGpu5Test=true` 生成独立的 **Mobile Terminal (GPU 5)**，包名为 `dev.warpterminal.mobile.beta.gpu5`。使用 `-PwarpWaylandTest=true` 生成 **Mobile Terminal (Wayland)**，包名为 `dev.warpterminal.mobile.beta.wayqa`。`-PwarpWaylandGpuTest=true` 生成 **Mobile Terminal (Wayland GPU)**，包名为 `dev.warpterminal.mobile.beta.wgpu`。各应用的数据互相独立。运行 `scripts/test-device` 前请先正常关闭对应测试包内的会话，仪器测试会重启该应用。
 
 ### 正式包构建
+
+若完整离线镜像在 `compressDebugAssets` 报 `Java heap space`，可在本机构建用户的 `~/.gradle/gradle.properties` 把 `org.gradle.jvmargs` 的最大堆调整为 `-Xmx6144m` 并设置 `org.gradle.workers.max=2`。本轮打包在 6 GiB 堆与两个 worker 下通过。避免同时对同一 Android 构建目录执行清理、测试和打包。
 
 按 [Chromium 构建说明](docs/uml-chromium.md) 准备 ARM64 浏览器归档并设置 `WARP_UML_CHROMIUM_TAR` 和 `WARP_UML_CHROMIUM_SHA256`，执行 `bash scripts/build-debug` 生成原生库及离线模板。通过受保护的环境变量提供 `WARP_RELEASE_KEYSTORE`、`WARP_RELEASE_ALIAS`、`WARP_RELEASE_STORE_PASS` 和 `WARP_RELEASE_KEY_PASS`，再执行 `bash scripts/build-release`。不要将密钥和密码放入仓库。
 

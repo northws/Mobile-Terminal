@@ -199,7 +199,7 @@ done
 
 - 各组使用同一浏览器、窗口、测试片段和 Wayland 缩放。若软键盘自动弹出，先收起。`680` 是荣耀平板最大化时的最低 CSS 视口高度，其他设备按实际高度调整。脚本记录完整尺寸，播放中视口改变或页面进入后台会使本轮失败。视频通过客体回环地址上的 `<video>` 播放。设 `UML_BENCH_TEST_PATTERN=1` 后，各组都在暂停和计时区间外用 32×18 画布确认测试画面有颜色。
 - `uml-default-video` 清除从外部继承的 `UML_MEDIACODEC_AHB`，让启动器自行选择并要求模式 6 成功。`uml-video` 显式关闭此开关。若需单独验证显式启用，用 `uml-ahb-video`。脚本检查 GPU 合成、光栅化和 MediaCodec 平台解码器。模式 6 还要求最后一条流的 SharedImage 数覆盖播放区间，且日志没有回退或像素回传。从最后一次跳转结束到播放完毕，`getVideoPlaybackQuality()` 的差值给出浏览器报告的帧数和丢帧数。`requestVideoFrameCallback()` 另记录合成器提交和浏览器回调间隔。仍需对照宿主 `UmlMedia` 和直显日志。解码数、回调数、合成器提交数和面板呈现时间属于不同指标。主机可用 `node scripts/test-uml-chromium-shared-image.cjs` 回归视口、视频范围请求和模式 6 计数。
-- Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。探测或握手失败时可在送入首个访问单元前重开模式 4。早期重编归档的 MediaCodec 网页解码沿用模式 4。流中导入失败时报告解码错误，当前实例下一次初始化禁用模式 6，避免在帧间切换后丢失参考图像。
+- Linux GPU 媒体服务在当前 ANGLE GL 上下文中先探测已加载的 `swrast_dri.so` 及 `uml_virgl_import_video`。普通流探测或能力握手失败时可在送入首个访问单元前重开模式 4。低延迟流不回退到模式 4。解码器正在释放时可[重试一次](protocol.md#uml-视频会话交接)，遇到正在播放的第二个视频则明确返回忙碌。流中导入失败时报告解码错误，下次初始化重新探测模式 6。
 - UMV1 模式 6 的输入、空回复和 EOS 与模式 4 相同。每幅解码图像的响应为大端长度 16、大端有符号 64 位微秒 PTS 和原样 16 字节一次性令牌。收到令牌就投递导入，无需等待批次终止标记。每路解码流用同一条先进先出队列处理导入、完成回调和重置。GPU 线程每次只取出已到达的任务，执行时释放队列锁，随后到达的任务下一次再执行。`UML_VIDEO_SERIAL_IMPORT=1` 可关闭任务合并。超时由宿主回收未领取的图像。GPU 线程通过 `GpuChannelSharedImageInterface` 创建 RGBA8 SharedImage 并取得写访问。ANGLE 在当前 GL 上下文中解析 2D 纹理对应的 Mesa 名称，交给 VirGL 使用该令牌采样 Android 的硬件缓冲区。成功后通过 `VideoFrame::WrapSharedImage` 发布，GPU 调度器等待 Mojo 消费者提供的已验证 `SyncToken`，再把同一视频流的同尺寸 SharedImage 放回池中。池中最多保留 6 幅空闲图像。没有可靠释放信号的图像直接销毁。
 - 该路径让解码像素不经过 CPU 跨内核回传。Android GPU 仍需把外部纹理采样到 RGBA8 纹理，复用 SharedImage 时同时保留 GL 纹理、AHB 和 EGLImage。Vulkan 按 AHB ID 分别缓存输入和输出，720p 最多 12 槽，1080p 最多 16 槽。空闲两秒后由周期任务清理。当前不支持 ANGLE Vulkan、受保护内容和 HDR。客体的 `libEGL.so`、`libGLESv2.so` 不含静态链接在 Chromium 内的完整 ANGLE 实现，需重编浏览器。
 - 模式 6 使用 NDK `AImageReader_acquireNextImageAsync` 领取解码图像。Android 侧校验原生 `sync_file`，通过同 UID 的 Unix 套接字把有效的 acquire FD 与 AHB 一同交给渲染器。无生产者 Fence 时不合成信号。渲染器返回完成 FD 后由 `AImage_deleteAsync` 把依赖交给 BufferQueue。`forwarded` 记录真实转发的 acquire FD，`release_fds` 记录渲染器返回的 release FD，`retired` 记录归还动作。它们均不能证明屏幕已经显示该帧。
@@ -242,7 +242,7 @@ bash scripts/build-debug
 
 ### 在已有测试盘上试用
 
-APK 更新保留已有磁盘和浏览器配置。若要在旧盘启用这版浏览器，先备份原盘，按[旧盘升级说明](uml-runtime.md#旧盘启用原生-wayland)更新 `/umarm-init`、客体 Mesa 和 Vulkan ICD。再用系统选择器导入 `scripts/install-uml-chromium.py` 和可信构建的 `chromium-uml.tar`。下列 SHA-256 对应最终 Beta17 的 401,745,920 字节归档及配套安装器。自行构建请独立核对后替换。
+APK 更新保留已有磁盘和浏览器配置。若要在旧盘启用这版浏览器，先备份原盘，按[旧盘升级说明](uml-runtime.md#旧盘启用原生-wayland)更新 `/umarm-init`、客体 Mesa 和 Vulkan ICD。再用系统选择器导入 `scripts/install-uml-chromium.py` 和可信构建的 `chromium-uml.tar`。下列 SHA-256 对应本轮 beta 的 401,807,360 字节归档及配套安装器。自行构建请独立核对后替换。
 
 关闭所有重编版 Chromium 窗口，确认进程已退出。临时归档与新安装合计需要约 800 MiB 可用空间。以下命令先在 `/opt` 下暂存和检查新版本，再切换生效。已有 `/opt/chromium-uml` 会保留在独立备份目录。用户配置和 Debian Chromium 保持原样。从 `desktop` 控制台执行，检查命令成功后再启动浏览器。
 
@@ -256,7 +256,7 @@ cd "$stage"
 cp /host/Downloads/{install-uml-chromium.py,chromium-uml.tar} .
 echo '2a434cca397f68162080941d5b9f38bf657b778e70fbe6430d3ab10d12999184  install-uml-chromium.py' | sha256sum -c -
 mkdir opt
-/usr/bin/python3 -I ./install-uml-chromium.py "$stage" ./chromium-uml.tar d15acb6296f8c9b670080687f83be4bfd0f757de0dcb045114573b3ebcf8c209
+/usr/bin/python3 -I ./install-uml-chromium.py "$stage" ./chromium-uml.tar 4ac75bc84942d98ed786abc1a9e0531ebae5c67b71c1442d9e5ad3aef414917d
 candidate=$stage/opt/chromium-uml
 /lib/ld-linux-aarch64.so.1 --library-path /usr/local/lib/uml-gpu:/usr/local/lib/uml-vk14 --list "$candidate/chrome"
 target=/opt/chromium-uml

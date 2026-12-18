@@ -191,7 +191,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
             UmlAction.entries.map { "req-${it.request}" } +
             listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13", "wayland-gpu-v16", "wayland-gpu-v17", "wayland-gpu-v17r2", "wayland-gpu-v17r3", "wayland-gpu-v17r4", "wayland-gpu-v17r5", "wayland-gpu-v17r6", "wayland-gpu-v17r7", "wayland-gpu-v17r8", "wayland-gpu-gl43-va1",
-                "desktop-gpu-v1", "dock-render-v1", "desktop-vulkan", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
+                "desktop-gpu-v1", "dock-render-v1", "apps-render-v1", "desktop-vulkan", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
@@ -285,6 +285,18 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     // Empty, fixed-name markers coalesce duplicate requests. No shell input crosses this boundary.
     fun desktop() = UmlDesktop(File(control, "apps.json"))
+
+    suspend fun renderingHint(key: String?): DesktopRendering = withContext(Dispatchers.IO) {
+        val current = File(control, "apps-render-v1")
+        if (key == null || !hasDesktopGpu() || !current.isFile) return@withContext DesktopRendering.DEFAULT
+        try {
+            desktop().changes()?.firstOrNull { it.id == key }?.desktopRendering
+                ?.takeIf { current.isFile } ?: DesktopRendering.DEFAULT
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            DesktopRendering.DEFAULT
+        }
+    }
 
     fun liveGuest() = guest?.takeIf { it.isAlive }
 

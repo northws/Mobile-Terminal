@@ -1,0 +1,82 @@
+--- a/compositor/src/compositor.rs
++++ b/compositor/src/compositor.rs
+@@ -412,4 +412,5 @@
+         dh.create_global::<Self, crate::uml_present::UmlScanoutV1, ()>(1, ());
+         dh.create_global::<Self, ZwpTextInputManagerV3, ()>(1, ());
++        crate::text_input::v2::register(&dh);
+         // gfxstream-bridge custom Vulkan WSI. Disabled builds do not
+         // advertise the protocol or link the gfxstream backend.
+--- a/compositor/src/text_input.rs
++++ b/compositor/src/text_input.rs
+@@ -34,4 +34,7 @@
+ use crate::compositor::TawcState;
+ use crate::host::ActivityId;
++
++#[path = "text_input_v2.rs"]
++pub(crate) mod v2;
+ 
+ // ---------------------------------------------------------------------------
+@@ -195,4 +198,5 @@
+     /// All active text input instances.
+     instances: Vec<ZwpTextInputV3>,
++    legacy: Vec<v2::Input>,
+     /// Per-instance mutable state, keyed by resource ObjectId.
+     instance_state: HashMap<ObjectId, InstanceState>,
+@@ -213,4 +217,5 @@
+         Self {
+             instances: Vec::new(),
++            legacy: Vec::new(),
+             instance_state: HashMap::new(),
+             focused_surface: None,
+@@ -464,5 +469,5 @@
+     /// Android tasks retarget the IME even when text-input remains enabled.
+     fn sync_keyboard_target(&mut self, focused_activity_id: Option<&ActivityId>) {
+-        let desired = if self.focused_instance_enabled() {
++        let desired = if self.focused_instance_enabled() || self.v2_active().is_some() {
+             focused_activity_id.cloned()
+         } else {
+@@ -486,4 +491,5 @@
+     fn enter(&mut self, surface: &WlSurface) {
+         self.focused_surface = Some(surface.clone());
++        for input in &mut self.legacy { input.enter(surface); }
+         for ti in &self.instances {
+             if ti.id().same_client_as(&surface.id()) {
+@@ -498,4 +504,5 @@
+ 
+     fn leave(&mut self, surface: &WlSurface) {
++        for input in &mut self.legacy { input.leave(surface); }
+         for ti in &self.instances {
+             if !ti.id().same_client_as(&surface.id()) {
+@@ -549,4 +556,8 @@
+     /// events to the focused Wayland client.
+     pub fn handle_android_event(&mut self, event: TextInputEvent) {
++        if !self.focused_instance_enabled() {
++            if let Some(i) = self.v2_active() { self.legacy[i].send(event); }
++            return;
++        }
+         let surface = match &self.focused_surface {
+             Some(s) => s,
+@@ -655,4 +666,7 @@
+     /// Clean up instances for dead resources.
+     pub fn cleanup(&mut self, focused_activity_id: Option<&ActivityId>) {
++        let n = self.legacy.len();
++        self.legacy.retain_mut(|input| input.alive());
++        if n != self.legacy.len() { self.sync_keyboard_target(focused_activity_id); }
+         let dead_ids: Vec<_> = self.instances.iter()
+             .filter(|ti| !ti.is_alive())
+--- a/compositor/Cargo.lock
++++ b/compositor/Cargo.lock
+@@ -464,4 +464,5 @@
+ dependencies = [
+  "android_logger",
++ "bitflags",
+  "cc",
+  "freedesktop-desktop-entry",
+--- a/compositor/Cargo.toml
++++ b/compositor/Cargo.toml
+@@ -14,4 +14,5 @@
+ 
+ [dependencies]
++bitflags = "2"
+ smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "renderer_gl", "desktop", "xwayland"] }
+ jni = "0.21"

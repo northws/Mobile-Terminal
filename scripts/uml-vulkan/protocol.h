@@ -7,7 +7,7 @@
 #define UML_ICD_VERSION 1u
 #define MAX_PACKET (16u << 20)
 #define MAX_MAPPING (MAX_PACKET - 4096)
-/* Negotiated separately from the Vulkan API. Legacy MAP and WSI sizes stay fixed. */
+/* Negotiated separately from the Vulkan API. Legacy MAP packet size stays fixed. */
 #define UML_FRESH_HANDLE (UINT64_C(1) << 63)
 /* A guest OPAQUE_FD is an independent connection. Its peer owns only the
  * native object and a random name, never a driver instance or device. */

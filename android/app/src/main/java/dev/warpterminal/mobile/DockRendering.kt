@@ -1,5 +1,16 @@
 package dev.warpterminal.mobile
 
+/** Advisory, refreshed by the current guest. Never used as launch arguments. */
+internal enum class DesktopRendering { DEFAULT, SOFTWARE, BLOCKED;
+    companion object {
+        fun parse(wire: String) = when (wire) {
+            "software" -> SOFTWARE
+            "blocked" -> BLOCKED
+            else -> DEFAULT
+        }
+    }
+}
+
 /** Only these wire values can be included in a launch marker. */
 internal enum class DockRendering(val wire: String, val label: String, val needsIcd: Boolean = false) {
     DEFAULT("", "默认"),

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -104,7 +105,7 @@ def scan():
             icon = ''
         budget -= len(icon)
         builtin = {'chromium.desktop': 'Chromium', 'org.xfce.mousepad.desktop': 'Mousepad'}.get(app.get_id(), '')
-        rows.append(dict(key=key, name=name, icon=icon, builtin=builtin))
+        rows.append(dict(key=key, name=name, icon=icon, builtin=builtin, rendering=render_hint(app)))
         if len(rows) == 512:
             break
     print(json.dumps(rows, ensure_ascii=False, separators=(',', ':')))
@@ -206,17 +207,53 @@ def electron_entry(app, argv, binary, software=False):
     return Gio.DesktopAppInfo.new_from_keyfile(entry) or app
 
 
+def render_target(app):
+    # Inspect the publisher's command only. Leave quoting, field expansion,
+    # environment assignments and the working directory to GIO.
+    if app.get_boolean('DBusActivatable'):
+        return None
+    try:
+        _, argv = GLib.shell_parse_argv(app.get_commandline())
+        binary = Path(shutil.which(argv[0]) or argv[0]).resolve()
+        if binary == Path('/usr/bin/env').resolve():
+            argv = argv[1:]
+            while argv and '=' in argv[0]:
+                key, _, value = argv[0].partition('=')
+                if (not re.fullmatch('[A-Za-z_][A-Za-z0-9_]*', key) or '%' in value or
+                        key in ('PATH', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_SESSION_TYPE') or
+                        key.startswith(('LD_', 'VK_', 'UML_', 'MESA_', 'GALLIUM_', 'LIBGL_', 'EGL_', '__GL'))):
+                    return None
+                argv = argv[1:]
+            if not argv or not os.path.isabs(argv[0]) or '%' in argv[0]:
+                return None
+            binary = Path(argv[0]).resolve()
+        if (binary.name in ('flatpak', 'snap', 'env', 'sh', 'bash', 'dash', 'zsh', 'fish', 'busybox') or
+                any(a.partition('=')[0] == '--disable-gpu' for a in argv)):
+            return None
+        return argv, binary
+    except (GLib.Error, OSError, RuntimeError, ValueError, IndexError, TypeError):
+        return None
+
+
+def render_hint(app):
+    if not render_target(app):
+        return 'blocked'
+    return 'software' if app.get_string('X-UML-GPU') == 'software' else 'default'
+
+
 def desktop_gpu(app):
     mode = os.environ.pop('UML_DESKTOP_GPU', 'off')
     override = os.environ.pop('UML_DOCK_GPU', '')
     if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
         return app
+    target = render_target(app)
+    if not target:
+        return app
+    argv, binary = target
     if override == 'software':
         # Never inherit the shared renderer from another desktop launch.
         os.environ.update(LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe')
         try:
-            _, argv = GLib.shell_parse_argv(app.get_commandline())
-            binary = Path(shutil.which(argv[0]) or argv[0]).resolve()
             return electron_entry(app, argv, binary, software=True)
         except (GLib.Error, OSError, RuntimeError, ValueError):
             return app
@@ -232,11 +269,6 @@ def desktop_gpu(app):
     if zink and not use_icd:
         return app
     try:
-        _, argv = GLib.shell_parse_argv(app.get_commandline())
-        binary = Path(shutil.which(argv[0]) or argv[0]).resolve()
-        if binary.name in ('flatpak', 'snap', 'env', 'sh', 'bash') or any(
-                a.partition('=')[0] == '--disable-gpu' for a in argv):
-            return app
         original = app
         if not zink:
             app = electron_entry(app, argv, binary)
@@ -273,6 +305,8 @@ def launch(key):
     for identity, app in entries():
         if identity != key:
             continue
+        if not os.environ.get('SHELL'):
+            os.environ['SHELL'] = '/bin/bash'
         app = desktop_gpu(app)
         children = []
         flags = GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.DO_NOT_REAP_CHILD

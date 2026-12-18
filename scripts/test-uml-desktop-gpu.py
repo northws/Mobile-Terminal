@@ -28,16 +28,19 @@ print(json.dumps([os.getcwd(), sys.argv[1:], dict(os.environ)]))
     entry = root / 'applications/test.desktop'
     key = hashlib.sha256(entry.name.encode()).hexdigest()
 
-    def launch(options='', mode='virgl', choice='auto', name='editor', session='wayland', dock=''):
+    def launch(options='', mode='virgl', choice='auto', name='editor', session='wayland', dock='', prefix='', hint=None):
         entry.write_text(f"""[Desktop Entry]
 Name=Test
 Type=Application
 Path={root}
-Exec={root}/{name} "two words" {options} %U
+Exec={prefix}{root}/{name} "two words" {options} %U
 X-UML-GPU={choice}
 """)
         env = dict(PATH='/usr/bin:/bin', HOME=tmp, XDG_DATA_HOME=tmp, XDG_DATA_DIRS=tmp,
                    XDG_SESSION_TYPE=session, UML_DESKTOP_GPU=mode, UML_DOCK_GPU=dock, LIBGL_ALWAYS_SOFTWARE='1')
+        if hint:
+            rows = json.loads(subprocess.check_output(['/usr/bin/python3', '-I', launcher, 'scan'], env=env, timeout=10))
+            assert next(row for row in rows if row['key'] == key)['rendering'] == hint
         data = subprocess.check_output(['/usr/bin/python3', '-I', launcher, 'launch', key], env=env, timeout=10)
         cwd, args, child = json.loads(data)
         assert cwd == tmp and args[0] == 'two words' and '%U' not in args
@@ -72,6 +75,21 @@ X-UML-GPU={choice}
         flags, child = launch(mode='vulkan', choice='software', dock=dock)
         assert child['MESA_LOADER_DRIVER_OVERRIDE'] == 'zink' and child['UML_VK_DRIVER'] == driver
         assert not flags and 'X-UML-GPU=software' in entry.read_text()
+    prefix = '/usr/bin/env CHECK=1 SECOND=ok '
+    for dock in ('virgl', 'zink', 'zink-turnip', 'software'):
+        flags, child = launch(mode='vulkan', choice='software', prefix=prefix, dock=dock, hint='software')
+        assert child['CHECK'] == '1' and child['SECOND'] == 'ok' and child['SHELL'] == '/bin/bash'
+        if dock.startswith('zink'):
+            assert child['MESA_LOADER_DRIVER_OVERRIDE'] == 'zink'
+            assert child['UML_VK_DRIVER'] == ('turnip' if dock == 'zink-turnip' else 'vulkan')
+        else:
+            assert child['GALLIUM_DRIVER'] == ('virpipe' if dock == 'virgl' else 'llvmpipe')
+            assert ('--use-angle=gles-egl' if dock == 'virgl' else '--disable-gpu') in flags
+    for prefix in ('/usr/bin/env -i ', '/usr/bin/env CHECK=1 /usr/bin/env ',
+                   '/usr/bin/env PATH=/usr/bin ', '/usr/bin/env MESA_LOADER_DRIVER_OVERRIDE=other '):
+        flags, child = launch(mode='vulkan', prefix=prefix, dock='virgl', hint='blocked')
+        assert not flags and 'GALLIUM_DRIVER' not in child
+    assert 'GALLIUM_DRIVER' not in launch('--disable-gpu', dock='virgl', hint='blocked')[1]
     (app / 'resources/app.asar').unlink()
     args, child = launch(mode='vulkan')
     assert not args and 'UML_ANGLE_WAYLAND' not in child and child['VK_DRIVER_FILES'].endswith('/uml14.json')

@@ -14,6 +14,7 @@
 #include <deque>
 #include "base/hash/hash.h"
 #include "base/time/time.h"
+#include "base/threading/platform_thread.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
@@ -67,16 +68,26 @@ class UmlVideoDecoder final : public VideoDecoder {
       Close();
       config_ = std::move(config);
       diagnostics_ = Flag("UML_MEDIACODEC_STATS");
-      if (Flag("UML_MEDIACODEC_AHB") && !disable_ahb_) {
-        if (Probe() && Connect(true)) { pool_ = base::MakeRefCounted<Pool>(); return true; }
-        // No input queued yet. A missing ANGLE hook or an older host can
-        // safely retry the same stream with the established I420 protocol.
-        disable_ahb_ = true;
-        if (diagnostics_) std::fprintf(stderr, "UML-MediaCodec AHB unavailable\n");
+      if (Flag("UML_MEDIACODEC_AHB") && Probe()) {
+        if (Connect(true)) { pool_ = base::MakeRefCounted<Pool>(); return true; }
+        // Both modes need the same hardware slot. Busy is not a missing
+        // AHB capability, and a failed handshake must never poison a reset.
+        if (busy_) return false;
+        if (diagnostics_) std::fprintf(stderr, "UML-MediaCodec AHB unavailable for this stream\n");
       }
       return !live_ && Connect(false);
     }
     bool Connect(bool ahb) {
+      busy_ = false;
+      if (Handshake(ahb)) return true;
+      if (!retiring_) return false;
+      // A closing decoder may still be retiring the last texture lease.
+      // Retry once on this blocking worker, never on the GPU sequence.
+      base::PlatformThread::Sleep(base::Milliseconds(30));
+      return Handshake(ahb);
+    }
+    bool Handshake(bool ahb) {
+      retiring_ = false;
       ahb_ = ahb;
       fd_.reset(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
       if (!fd_.is_valid()) return false;
@@ -100,6 +111,10 @@ class UmlVideoDecoder final : public VideoDecoder {
       uint8_t name[256];
       if (!Write(base::as_bytes(base::span(header))) || !ReadInt(len) ||
           !len || len > sizeof(name) || !Read(base::span(name).first(len))) {
+        retiring_ = len == 0xfffffffeu;
+        busy_ = retiring_ || len == 0xffffffffu;
+        if (diagnostics_ && busy_)
+          std::fprintf(stderr, "UML-Decoder busy retiring=%d\n", retiring_);
         Close();
         return false;
       }
@@ -412,7 +427,8 @@ class UmlVideoDecoder final : public VideoDecoder {
     GetStub get_stub_;
     bool live_ = false;
     bool ahb_ = false;
-    bool disable_ahb_ = false;
+    bool busy_ = false;
+    bool retiring_ = false;
     bool diagnostics_ = false;
     unsigned outputs_ = 0;
     uint64_t pixel_bytes_ = 0;

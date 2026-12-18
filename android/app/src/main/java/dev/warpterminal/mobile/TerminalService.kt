@@ -333,6 +333,12 @@ class TerminalService : Service() {
                 val gpuBrowser = action == UmlAction.CHROMIUMGPU
                 val session = awaitGuest(id) ?: return@launch
                 if (native) uml.startWayland()
+                val hint = if (native && action == UmlAction.DESKTOP) uml.renderingHint(desktopKey)
+                    else DesktopRendering.DEFAULT
+                if (hint == DesktopRendering.BLOCKED && rendering != DockRendering.DEFAULT) {
+                    umlNotice = "此启动项不支持覆盖渲染方式，请长按图标恢复默认。"
+                    return@launch
+                }
                 // An ordinary desktop launch must still work on older disks
                 // and on devices where the optional renderer cannot start.
                 if (rendering != DockRendering.DEFAULT) {
@@ -342,7 +348,8 @@ class TerminalService : Service() {
                         return@launch
                     }
                     if (rendering != DockRendering.SOFTWARE) uml.startVirgl()
-                } else if (action == UmlAction.DESKTOP && withContext(Dispatchers.IO) { uml.hasDesktopGpu() }) {
+                } else if (action == UmlAction.DESKTOP && hint == DesktopRendering.DEFAULT &&
+                    withContext(Dispatchers.IO) { uml.hasDesktopGpu() }) {
                     try {
                         uml.startVirgl()
                     } catch (cancel: CancellationException) {

@@ -10,7 +10,7 @@ import time
 
 with tempfile.TemporaryDirectory() as out:
     binary = os.path.join(out, 'console')
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+    subprocess.run(['cc', '-std=c11', '-DUML_STDIN_GRACE_MS=700', '-Wall', '-Wextra', '-Werror',
                     str(Path(__file__).with_name('uml-console.c')), '-o', binary], check=True)
     child = '''import os, tty
 tty.setraw(0)
@@ -61,6 +61,26 @@ os._exit(37)
         seconds = cpu() - start
         print(f'PTY hangup CPU {seconds:.3f}s over 0.5s')
         assert seconds < .1 and p.wait(timeout=2) == 37
+    # stdin closes after the PTY, with the child ignoring SIGHUP. Ordinary
+    # unread pipe data must neither spin the relay nor mask the later hangup.
+    for close_pty in (0, 1):
+        sleeper = """import os, signal, sys, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+os.write(1, b'R')
+if int(sys.argv[1]): os.close(0); os.close(1)
+time.sleep(10)
+"""
+        with subprocess.Popen([binary, sys.executable, '-c', sleeper, str(close_pty)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as p:
+            try:
+                assert p.stdout.read(1) == b'R'
+                time.sleep(.2)
+                if close_pty: p.stdin.write(b'pending')
+                start = time.monotonic()
+                p.stdin.close()
+                assert p.wait(timeout=3) == 143 and time.monotonic() - start >= .6
+            finally:
+                if p.poll() is None: p.terminate()
     # A grandchild keeps both PTY descriptors open without producing data.
     # Waiting for POLLHUP alone would strand the relay.
     held = """import os, signal, time

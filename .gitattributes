@@ -20,3 +20,6 @@ graphics/warp-x11-egl text eol=lf
 upstream/revisions.env text eol=lf
 upstream/uml-debs.sha256 text eol=lf
 upstream/uml-gpu-debs.sha256 text eol=lf
+upstream/tawc-text-input-v2.patch whitespace=-blank-at-eol
+upstream/text-input-unstable-v2.xml text eol=lf whitespace=-blank-at-eol
+upstream/text-input-v2-LICENSE.txt text eol=lf

@@ -117,10 +117,11 @@ private fun DisplayMenuHeader(title: String, hint: String?) {
 
 @Composable
 private fun UmlDisplayMenu(title: String, action: UmlAction, key: String?, uml: UmlEnvironment,
-    prefs: LaunchPreferences, dismiss: () -> Unit) {
+    prefs: LaunchPreferences, dismiss: () -> Unit, hint: DesktopRendering = DesktopRendering.DEFAULT) {
     val current = prefs.dockMode(action, key)
     val browser = action == UmlAction.CHROMIUM || action == UmlAction.CHROMIUMGPU
     DisplayMenuHeader(title, when {
+        hint == DesktopRendering.BLOCKED -> "启动项使用包装器、D-Bus 或已禁用 GPU，仅支持默认方式"
         !uml.nativeWayland -> "请在图形与显示中选择 Wayland"
         !uml.vulkanIcd -> "Vulkan 需先开启客体 Vulkan ICD"
         browser -> "Vulkan 仅加速 WebGL"
@@ -131,9 +132,11 @@ private fun UmlDisplayMenu(title: String, action: UmlAction, key: String?, uml: 
             browser && mode == DockRendering.VIRGL -> "ANGLE · VirGL"
             mode == DockRendering.DEFAULT && action == UmlAction.CHROMIUMGPU -> "默认（GPU 加速）"
             mode == DockRendering.DEFAULT && action == UmlAction.CHROMIUM -> "默认（软件渲染）"
+            mode == DockRendering.DEFAULT && hint == DesktopRendering.SOFTWARE -> "默认（软件渲染）"
             else -> mode.label
         }
-        DisplayChoice(label, mode == current, mode.available(uml.nativeWayland, uml.vulkanIcd)) {
+        val supported = mode == DockRendering.DEFAULT || hint != DesktopRendering.BLOCKED
+        DisplayChoice(label, mode == current, supported && mode.available(uml.nativeWayland, uml.vulkanIcd)) {
             prefs.setDockMode(action, key, mode)
             dismiss()
         }
@@ -240,7 +243,7 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
                 }
             }
             AppTile(app.displayName, open = { open(app) }, menu = if (dockGraphics == null) null else { dismiss ->
-                if (uml != null) UmlDisplayMenu(app.displayName, UmlAction.DESKTOP, app.id, uml, dockGraphics.launchPreferences, dismiss)
+                if (uml != null) UmlDisplayMenu(app.displayName, UmlAction.DESKTOP, app.id, uml, dockGraphics.launchPreferences, dismiss, app.desktopRendering)
                 else TawcDisplayMenu(app, dockGraphics, dismiss)
             }) {
                 val icon = bitmap

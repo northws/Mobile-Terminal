@@ -6,6 +6,7 @@
 |---|---|---|
 | [Warp](https://github.com/warpdotdev/warp) | `warp_terminal`、终端依赖和 Bash 资源 | AGPL-3.0，`warpui_core` 与 `warpui` 使用 MIT |
 | [TAWC](https://github.com/wmww/tawc) | `tawcroot`、Wayland 合成器、输入法桥接、Android XWayland 构建 | TAWC 自有代码使用 MIT，原生依赖按上游 `deps/deps.list` 锁定 |
+| [KDE plasma-wayland-protocols v1.3.0](https://invent.kde.org/libraries/plasma-wayland-protocols/-/tree/0b07950714b3a36c9b9f71fc025fc7783e82926e) | `src/protocols/text-input-unstable-v2.xml`，以原文件和 SHA-256 固定 Qt 5 使用的 Wayland 协议 | MIT-CMU，随包附 `text-input-v2-LICENSE.txt` |
 | [TAWC 的 libhybris 分支](https://github.com/wmww/libhybris) | ARM64 Debian EGL、GLES 和图形平台桥接，提交 `ac17d9e228788f7da745609b7a6362d6242bbd71` 由 TAWC 清单锁定 | 随包附上游 Apache、BSD、GPL、ISC、LGPL 和 MIT 许可证 |
 | [Termux](https://github.com/termux/termux-app) | `terminal-emulator` 与 `TerminalRenderer` | Apache-2.0 |
 | [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) | Debian tar 归档读取 | Apache-2.0 |
@@ -28,6 +29,7 @@ tawcroot 首次安装下载的 Debian 镜像必须与锁定的 SHA-256 一致。
 
 Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scripts/build-uml` 从固定提交构建 UML 与 umnetx，检查 AArch64 ELF、静态链接及 16 KiB load segment 对齐，并验证 Docker 所需 Kconfig。构建过程保留实际 `.config`、源提交、工具链版本和构建日志。
 
+- `tawc-text-input-v2.patch` 注册 v2 管理器，`scripts/text-input-v2.rs` 复用 TAWC 的 Android 输入法桥接。QtWayland 5.15.8 只绑定 v2。合成器按焦点和 surface 选择资源，v3 已启用时优先用 v3。`scripts/build-graphics` 校验协议原文并在锁定的 Cargo 依赖下编译。真机回归覆盖 Konsole、KDE 系统设置和 GTK Mousepad，见[验证记录](../docs/verification.md)。
 - `mesa-demos-close.patch` 为单窗口客户端 `glxgears` 和 `es2gears_x11` 注册 X11 `WM_DELETE_WINDOW`，收到请求后分别走原有 EXIT 和 Esc 清理路径。原版退出时可能出现 XPutImage 对已销毁窗口返回 BadDrawable，或 EGL 循环留在后台。补丁只用于启动器的私有示例。回归时通过 TAWC 窗口菜单关闭，检查进程退出码和渲染器子进程。
 - `mesa-virpipe-xlib.patch` 修复 Xlib 前端探测未知核心配置和提交交换缓冲时的两个崩溃。创建核心上下文前查询驱动支持的版本，Xlib 已经 flush 且未传入 pipe context 时跳过重复 flush。`scripts/build-uml-glx` 生成客体程序专用的 libGL 与独立 EGL 构建，交叉编译时使用 Debian 12 可用的 strtol 和 scanf 符号。使用未修改的 `glxinfo -B` 和 `glxgears` 验证。`XLIB_NO_SHM=true` 避免向 Android 传递客体的 SysV 共享内存 ID。
 - `scripts/build-uml-gpu` 校验 Debian Bookworm `libva-dev` 2.17.0-1 ARM64 包，版本和 SHA-256 固定在 `revisions.env`。仅用头文件编译项目自己的 `uml_drv_video.so`，将上游 MIT 等许可原文 `usr/share/doc/libva-dev/copyright` 作为 `libva-COPYING` 装入工具包和 `/usr/local/lib/uml-va/`。未修改或捆绑 libva 运行库。FFmpeg、Piglit 和 CTS 仅作外部验证，详见[测试说明](../docs/uml-cts.md)。

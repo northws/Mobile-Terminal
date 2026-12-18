@@ -187,6 +187,16 @@ if [[ ${WARP_TEST_WAYLAND_WSI:-0} == 1 ]]; then
         env -u DISPLAY VK_DRIVER_FILES="$work/uml.json" VK_ICD_FILENAMES="$work/uml.json" timeout 15 "./$test" 12
         wait "$worker"
     done
+    # Force SHM via Lavapipe, across the legacy single-mapping boundary.
+    # Exercise multiple frames, RGBA conversion, BGRA and a short final chunk.
+    for variant in delta legacy; do
+        params=(UML_WSI_ALPHA=1)
+        if [[ $variant == legacy ]]; then params+=(UML_VK_LEGACY_MAP=1 UML_WSI_MAILBOX=1 UML_VK_BGRA=1); fi
+        start
+        env -u DISPLAY "${params[@]}" VK_DRIVER_FILES="$work/uml.json" VK_ICD_FILENAMES="$work/uml.json" \
+            timeout 30 ./window 3 2560 1640
+        wait "$worker"
+    done
 fi
 for case in oversized bad_id truncated bad_query bad_dedicated unnegotiated; do
     start

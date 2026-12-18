@@ -48,7 +48,27 @@ static void spans(void) {
     memset(guest, 0, sizeof(guest)); memset(host, 0, sizeof(host));
     memset(guest_last, 0, sizeof(guest_last)); memset(host_last, 0, sizeof(host_last));
 }
+static void workloads(void) {
+    const uint32_t n=UML_MAP_CHUNK, pages=n/UML_MAP_PAGE;
+    for (int compact=0;compact<=1;compact++) for (int pattern=0;pattern<3;pattern++) {
+        struct map_profile stats={0};
+        memset(guest,0,n); memset(host,0,n); memset(guest_last,0,n); memset(host_last,0,n);
+        for (uint32_t i=0;i<n;i+=UML_MAP_PAGE) {
+            if (pattern==0) guest[i+1234]=1;
+            else if (pattern==1) guest[i]=guest[i+UML_MAP_PAGE-1]=1;
+            else memset(guest+i,1,UML_MAP_PAGE);
+        }
+        assert(put_profiled(guest,guest_last,n,compact,&stats));
+        assert(stats.pages==pages && stats.changed==(pattern==2?n:pages*(pattern+1)));
+        assert(stats.gaps==((pattern==1 || (!compact && !pattern))?pages:0));
+        assert(outgoing.len==pages*(8+((compact && !pattern)?64:UML_MAP_PAGE)));
+        deliver(); get_changes(host,host_last,n,compact); check_end();
+        assert(!memcmp(host,guest,n) && !memcmp(host_last,guest_last,n));
+    }
+    memset(guest,0,n); memset(host,0,n); memset(guest_last,0,n); memset(host_last,0,n);
+}
 int main(void) {
+    workloads();
     spans();
     uint32_t n = UML_MAP_CHUNK;
     assert(!put_changes(guest, guest_last, n, false));

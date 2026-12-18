@@ -113,6 +113,35 @@ class ReviewRegressionTest {
         }
     }
 
+    @Test fun busyVideoDoesNotConsumeVaOrBlockReset() = isolatedTest { service ->
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        val path = File(context.cacheDir, "handoff-${UUID.randomUUID().toString().take(8)}.sock")
+        fun checkBusy(mode: Int) {
+            LocalSocket().use { peer ->
+                peer.connect(LocalSocketAddress(path.path, LocalSocketAddress.Namespace.FILESYSTEM))
+                peer.soTimeout = 2000
+                val writer = DataOutputStream(peer.outputStream.buffered())
+                for (word in intArrayOf(0x554d5631, mode, 320, 240, 30, 800000)) writer.writeInt(word)
+                writer.flush()
+                assertEquals(-1, DataInputStream(peer.inputStream).readInt())
+            }
+        }
+        try {
+            UmlMediaBridge(path, service.uml.videoPlayer).use {
+                videoStream(path, 4) {
+                    videoStream(path, 7) {
+                        checkBusy(4)
+                        checkBusy(6)
+                        checkBusy(7)
+                    }
+                }
+                // A reset is peer EOF with no EOS notification.
+                videoStream(path, 6) { }
+                videoStream(path, 4) { }
+            }
+        } finally { path.delete() }
+    }
+
     // Exercise both standalone display paths with a fresh, local AVC stream.
     // No network, guest disk writes or user media are involved.
     @Test fun standaloneVideoSurvivesClosingMain() = isolatedTest { service ->

@@ -261,8 +261,10 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
             if (r) goto error;
         }
     }
-    // SHM uses a single bounded mapping. Larger surfaces require scanout.
-    if (c->bytes > MAX_MAPPING) { r = VK_ERROR_FORMAT_NOT_SUPPORTED; goto error; }
+    // A delta mapping downloads in 8 MiB messages. Older hosts map
+    // successive windows of the same transfer buffer after the copy fence.
+    _Static_assert(4096u*4096u*4u <= UML_MAP_LIMIT && UML_MAP_CHUNK <= MAX_MAPPING,
+                   "WSI fallback must cover the advertised extent");
     VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     r = wrap_vkCreateFence(device, &fence, NULL, &c->copied);
     if (r) goto error;
@@ -395,16 +397,25 @@ static VkResult wsi_copy(struct wsi_chain *c, struct wsi_slot *s, VkQueue queue,
         (r = wrap_vkResetFences(c->device, 1, &c->copied))) return r;
     /* wsi_memory requires HOST_COHERENT. Fence completion synchronizes
      * subsequent frames. The initial map downloads the first copy. */
-    if (!c->mapped) {
-        r = wrap_vkMapMemory(c->device, c->staging, 0, c->bytes, 0, &c->mapped);
-        if (r) return r;
+    const bool windowed = !use_delta && c->bytes > MAX_MAPPING;
+    for (uint32_t off = 0; off < c->bytes;) {
+        uint32_t bytes = c->bytes - off;
+        if (windowed && bytes > UML_MAP_CHUNK) bytes = UML_MAP_CHUNK;
+        void *data = c->mapped;
+        if (!data) {
+            r = wrap_vkMapMemory(c->device, c->staging, off, bytes, 0, &data);
+            if (r) return r;
+            if (!windowed) c->mapped = data;
+        }
+        uint32_t *dst = (uint32_t *)s->pixels + off/4;
+        if (c->rgba) {
+            const uint32_t *src = data;
+            for (uint32_t i = 0; i < bytes/4; ++i)
+                dst[i] = (src[i] & 0xff00ff00u) | ((src[i] & 255u) << 16) | ((src[i] >> 16) & 255u);
+        } else memcpy(dst, data, bytes);
+        if (windowed) wrap_vkUnmapMemory(c->device, c->staging);
+        off += bytes;
     }
-    void *data = c->mapped;
-    if (c->rgba) {
-        uint32_t *dst = s->pixels, *src = data;
-        for (uint32_t i = 0; i < c->bytes/4; ++i)
-            dst[i] = (src[i] & 0xff00ff00u) | ((src[i] & 255u) << 16) | ((src[i] >> 16) & 255u);
-    } else memcpy(s->pixels, data, c->bytes);
     return VK_SUCCESS;
 }
 static VkResult wsi_commit(struct wsi_chain *c, struct wsi_slot *s) {

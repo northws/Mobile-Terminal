@@ -1,5 +1,32 @@
 # Mobile Terminal 验证记录
 
+## Qt 软键盘和增量审查，2026-12-19
+
+基线为 `cec37518b70eb060f891a800001c362024241636`。荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17/API 37，Adreno 840，4 KiB 页），`dev.warpterminal.mobile.beta.preview`，UML 4 核、2 GiB、16 GiB、systemd、原生 Wayland、客体 Vulkan ICD。复用已有隔离盘，核对旧文件和待安装文件摘要后原子更新 `/umarm-init`、`uml-desktop`、ICD、VA 驱动、Chromium 主程序与归档摘要。保留 Konsole、KDE 和用户目录。没有复测模拟器、新盘首次安装、X11 输入法、其他机型或 Qt 6。
+
+**软键盘复现与修复**
+
+- Debian Konsole `4:22.12.3-1+deb12u1`、QtWayland `5.15.8-2`。旧包可以用按键事件执行命令，百度浮动软键盘选中中文候选后终端无文字。Qt 5 请求 `zwp_text_input_manager_v2`，合成器此前只提供 v3。新实现按客户端、焦点和启用的 surface 派发，支持预编辑、提交和 surrounding text，沿用 Android 的 UTF-16 和 Wayland 的 UTF-8 换算。
+- 在原生 Wayland 的主窗口打开 Konsole，点「窗口操作 → 显示软键盘」。实际点击软键盘中英文切换、字母、拼音候选、退格与回车。执行 `echo hello` 和 `echo 你好` 均返回预期文本。最终包又测了一次 `echo 你好`。未设置 `SHELL` 时启动器补充 `/bin/bash`，空 shell 警告消失。Qt 5 的 KDE 系统设置搜索框可选词输入「你好」，退格留下「你」。GTK Mousepad 提交与退格也正常。输入法在候选区显示拼音，未单独验证其他 IME 的行内预编辑样式、跨窗口切换中的组合串或独立 Android 窗口。测试后收起软键盘并正常关机，ext4 clean。
+
+**审查项实测**
+
+| 项目 | 方法与观察 |
+| --- | --- |
+| N1 视频交接 | JVM 延迟 0、50、500、4,900 ms，覆盖忙碌、超时重试、停止唤醒。真机同时占用模式 4 与 7，额外请求 4、6、7 都收到 BUSY，断开后可依次重开 6 和 4。Chromium ARM64 在 `graphics/video-switch.html` 跑异步和 ACK 各 100 次切换，含 seek、重置、EOS 后重播。各 101 次首帧检查完成，各 115 次模式 6 握手，每组各一个 GPU PID。异步发布并归还 2,319 张纹理，ACK 为 2,275 张，两组 `failed=expired=pixel_bytes=0`，无模式 4。第一组同时运行暂停恢复 VA 用例。4.9 秒租约延迟只在 JVM 注入，浏览器使用普通流，未覆盖实时低延迟网页直播。 |
+| N2、O1 命令块 | HT 跳过原有文字，包含跨分片、颜色、宽字符、组合符、擦行和复制结果。单个 JVM 预写 ASCII 行，末列交替改写 128 次，12 组丢前 5 组。完整包构建时 80、256、8,192、32,768、65,536 列中位累计用时依次为 717、192、698、760、3,381 微秒。较早一次的 32,768 列为 498 微秒。此微基准没有测排版或屏幕延迟。真机 plain、colors、progress、multi 四组均无回显丢失，plain 的回显 P95 为 6.41 ms。长行首列编辑仍重建整行。 |
+| N3 控制台 | 缩短测试构建 stdin 截止时间至 700 ms，保留 PTY 或先挂断再关父管道均返回 143，挂断后 0.5 秒内 CPU 计时为 0。正常构建保留 30 秒。 |
+| N4 Turnip | `uml-wayland uml-gpu --turnip14` 运行新编的 `uml-vk-window 2 W H`。2560 宽测 1637–1641 行，3200 宽测 2047–2049 和 2051–2053 行。各交叉 FIFO、MAILBOX、`UML_WSI_ALPHA=1/0`，另用 `UML_VK_LEGACY_MAP=1` 测 2560×1640 的 RGBA 和 BGRA，共 46 次均完成两帧并返回 0。未对齐的透明窗口可见暂存下载，对齐或不透明的直显对照下载为零。21 次短命令结束附近出现 socat Broken pipe，未导致窗口用例失败。独立窗口反复创建，未覆盖连续手动缩放及屏幕透明边缘逐像素核对。 |
+| N5、N6 VA-API | 主机核对等面积旋转拒绝后内容不变、派生图像、错误偏移、断开和半包，ASan/UBSan 通过。真机 12 帧 PRIME 与外部 Vulkan NV12 两个方向逐字节通过。每次在 P 帧、IDR 前各暂停 14、16 或 30 秒，另一次在 IDR 前暂停 65 秒超过空闲上限。四轮各 24 帧与软件参考一致。[复测方法](uml-cts.md) |
+| N7、O3 程序坞 | `test-uml-desktop.py` 与 `test-uml-desktop-gpu.py` 在客体 desktop 下通过。实际长按 shell 包装条目可见限制提示。用两个 `env CHECK=1` 启动的 Mousepad 条目对照。目录发布后，软件条目没有产生 `libvirgl.so`，普通条目产生一个。原生 Wayland 下另查到 systemd GTK 门户缺少显示，用户日志出现 `cannot open display` 和 D-Bus 超时。修复前点击至 SurfaceFlinger 首次列出对应 SurfaceView 约 25.89 和 26.02 秒，临时用户服务配置生效并重启后为 1.53 和 0.85 秒，两服务均 active。每组仅一轮，按软件、普通顺序运行，约 100 ms 轮询，不能等同于首帧呈现延迟。冷开机时目录尚未发布，曾观察到软件条目按兼容路径启动 VirGL。 |
+| O2 差量传输 | 主机 8 MiB 区域单点、首尾、稠密三种写入各验证两种编码，单点紧凑载荷 147,456 B，首尾和稠密各 8,404,992 B。真机 `UML_VK_MAP_PROFILE=1` 运行 `test-uml-gl4 upload`，每条 Zink 路径完成一次 1024² RGBA 整图和七次局部上传并核对全图。各累计 1,472 个脏页、6,018,304 个变化字节、6,029,312 字节跨度、6,041,088 字节上传，中央连续 128 字节未变的页数为 0。含诊断扫描的累计序列化时间 Turnip 37.00 ms、系统 Vulkan 39.90 ms。GL 4.6 计算、曲面细分、间接绘制及镜像采样通过。此负载不支持增加多段编码，保留单段协议。 |
+
+**构建与覆盖**
+
+- `build/fps/rev19-debug.apk` 共 1,202,814,032 字节，SHA-256 为 `57b76960adac315a0bd27aa4be977c3e9d6621afef868a91304724f50b6611a1`。核对平板上实际安装的 APK 一致。离线镜像 `08ba862b62d4697eb8fc38656a46d6b4f53df01c2580e3494ae5c948eae6abfa`。重编 Chromium ARM64 归档 `4ac75bc84942d98ed786abc1a9e0531ebae5c67b71c1442d9e5ad3aef414917d`。离线 `e2fsck -fn`、签名、`verify-uml-apk.py` 通过。复用已锁定的内核及未改动运行库。切流和 VA 使用同一批解码、ICD 与浏览器组件，后续只更新 GTK 门户启动脚本、测试和镜像空闲块。未重跑 600 秒连续视频或完整 Vulkan CTS。
+- 主机运行 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`，`WARP_TEST_VA_SDK` 指向固定版本 libva-dev。首次与镜像并行时 Bash 中断等待超时，独立复跑通过。Node.js 两项及隔离挂载命名空间中的 Xvfb 像素测试另行通过。Gradle 43 项通过，设备 `GraphicsAccelerationTest` 与 `ReviewRegressionTest` 11 项通过。打包与测试串行执行，完整镜像压缩在 3 GiB Java 堆下曾内存不足，使用 `--max-workers=2 -Dorg.gradle.jvmargs=-Xmx6144m` 成功。
+- Lavapipe 通过普通及超限 WSI，新旧映射各 3 帧。Khronos 1.4.363 在普通 WSI 通过，联合外部时间线信号量出现四次导出能力报错。对照验证层源码，旧版查询没有携带 `VkSemaphoreTypeCreateInfo`，把时间线能力按二进制信号量检查。1.4.370 正确传递类型，启用 WSI、外部句柄及同步验证后通过，保留原 ICD 能力报告。
+
 ## 程序坞长按选择图形显示方式，2026-12-18
 
 - 基于 `aedf296` 构建 `build/fps/dock-debug.apk`，共 1,202,896,244 字节，SHA-256 为 `1f108f4d4bea55b959e1f1d95b33d21a87ea0584e21be001e35d9315915246e9`。复用上一轮原生库与镜像副本，更新 `uml-desktop`、`uml-gpu` 和 `/umarm-init`。压缩镜像 SHA-256 为 `f37722817673c462d3f36467ce7cd6900489d6fb90beb68e505a9f9599fdb711`。通过离线 `e2fsck -fn`、APK 签名、`verify-uml-apk.py` 和设备端传输校验。

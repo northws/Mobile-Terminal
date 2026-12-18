@@ -5,6 +5,54 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommandBlockTest {
+    @Test fun tabsMoveAcrossWrittenCellsAndKeepColorAndWideCharacters() {
+        for (prefix in listOf("abcdefghi", "中cdefghi", "a\u0301bcdefghi")) {
+            for (after in listOf("\t", "\tX", "ab\tX")) {
+                val b = CommandBlock(1, "tab")
+                b.append(Output(prefix, 42, true))
+                b.editLine("column", 0)
+                after.forEach { b.append(Output(it.toString(), 9, false)) }
+                val expected = (if (after.startsWith("ab")) "abcdefgh" else prefix.dropLast(1)) +
+                    if (after.endsWith('X')) "X" else "i"
+                assertEquals(expected, b.lines.joinToString("") { it.text })
+                assertEquals(expected, b.sections().flatMap { it.runs }.joinToString("") { it.text })
+                if (!after.startsWith("ab")) assertEquals(42, b.lines.first().foreground)
+                b.editLine("column", 0)
+                b.append(Output("\t", null, false))
+                b.editLine("clear_right", 0)
+                assertEquals(expected.dropLast(1), b.lines.joinToString("") { it.text })
+            }
+        }
+        val b = CommandBlock(2, "tab")
+        b.append(Output("a\tb\nabc", null, false))
+        b.editLine("column", 0)
+        b.append(Output("\t", null, false))
+        assertEquals("a\tb\nabc", b.lines.joinToString("") { it.text })
+        b.append(Output("z", null, false))
+        assertEquals("a\tb\nabc     z", b.lines.joinToString("") { it.text })
+    }
+
+    @Test fun repeatedLongLineOverwritesPreserveHistoryAndSuffix() {
+        for (n in listOf(80, 256, 8192, 32768, 65536)) {
+            val line = "a".repeat(n)
+            val times = List(12) {
+                val b = CommandBlock(1, "long row")
+                b.append(Output(line, null, false))
+                val cost = kotlin.system.measureNanoTime {
+                    repeat(128) { i ->
+                        b.editLine("column", n - 1)
+                        b.append(Output(if (i % 2 == 0) "b" else "c", null, false))
+                    }
+                }
+                b.editLine("column", 0)
+                b.append(Output("X", 2, true))
+                assertEquals("X" + line.drop(2) + "c", b.lines.joinToString("") { it.text })
+                cost
+            }
+            println("columns=$n median_us=${times.drop(5).sorted()[3] / 1000}")
+        }
+    }
+
     @Test fun progressReplacesOnlyTheLiveLineAcrossFrames() {
         val block = CommandBlock(1, "apt")
         block.append(Output("前一行\nReading 0%", null, false))
