@@ -191,7 +191,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
             UmlAction.entries.map { "req-${it.request}" } +
             listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13", "wayland-gpu-v16", "wayland-gpu-v17", "wayland-gpu-v17r2", "wayland-gpu-v17r3", "wayland-gpu-v17r4", "wayland-gpu-v17r5", "wayland-gpu-v17r6", "wayland-gpu-v17r7", "wayland-gpu-v17r8", "wayland-gpu-gl43-va1",
-                "desktop-gpu-v1", "desktop-vulkan", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
+                "desktop-gpu-v1", "dock-render-v1", "desktop-vulkan", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
@@ -288,12 +288,10 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     fun liveGuest() = guest?.takeIf { it.isAlive }
 
-    @Synchronized fun request(action: UmlAction, desktopKey: String? = null, session: Process? = guest) {
+    @Synchronized fun request(action: UmlAction, desktopKey: String? = null, session: Process? = guest,
+        rendering: DockRendering = DockRendering.DEFAULT) {
         check(session != null && guest === session && session.isAlive) { "UML 客体尚未启动" }
-        val marker = if (action == UmlAction.DESKTOP) {
-            require(desktopKey != null && umlDesktopKey.matches(desktopKey))
-            "req-app-$desktopKey"
-        } else "req-${action.request}"
+        val marker = action.launchMarker(desktopKey, rendering)
         if (File(control, marker).createNewFile()) {
             if (BuildConfig.DEBUG) android.util.Log.d("UmlLaunch", "requested")
             wake?.signal()
@@ -419,7 +417,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     fun booted() = guest?.isAlive == true
-    fun hasCurrentGpuTools() = hasDesktopGpu() && File(control, "wayland-gpu-gl43-va1").isFile
+    fun hasDockRendering() = File(control, "dock-render-v1").isFile
+    fun hasCurrentGpuTools() = hasDockRendering() && hasDesktopGpu() && File(control, "wayland-gpu-gl43-va1").isFile
     fun hasDesktopGpu() = File(control, "desktop-gpu-v1").isFile
     fun hasWaylandGpu() = File(control, "wayland-gpu-v7").isFile
 

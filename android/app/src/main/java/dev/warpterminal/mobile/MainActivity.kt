@@ -353,7 +353,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 if (dock) {
                     if (service.interrupted) Text("上次会话已结束", Modifier.padding(horizontal = 16.dp))
                     service.sudoInstallError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-                    Dock(apps, scanError, { refresh++ }, graphics,
+                    Dock(apps, scanError, { refresh++ }, graphics, if (tawcBackend) null else service.uml,
                         service.tabs.size < TerminalService.MAX_TABS || service.backendChoice == LinuxBackendChoice.UML,
                         builtin = { item ->
                             when (item) {
@@ -380,7 +380,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                             when {
                                 existing != null -> activateTab(existing)
                                 app.confirmLaunch -> confirmApp = app
-                                else -> openGraphics(app, ChromiumRendering.AUTOMATIC)
+                                else -> openGraphics(app, graphics.launchPreferences.tawcMode(app))
                             }
                         }, modifier = Modifier.weight(1f).fillMaxWidth())
                 } else if (selected != null) {

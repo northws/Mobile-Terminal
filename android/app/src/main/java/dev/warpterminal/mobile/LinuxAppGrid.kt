@@ -17,7 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,13 +75,88 @@ private fun BuiltinIcon(entry: Builtin) {
 }
 
 @Composable
-private fun AppTile(title: String, enabled: Boolean = true, open: () -> Unit, icon: @Composable () -> Unit) {
-    Column(Modifier.clip(MaterialTheme.shapes.large).clickable(enabled = enabled, role = Role.Button, onClick = open)
+private fun AppTile(title: String, enabled: Boolean = true, open: () -> Unit,
+    menu: (@Composable (dismiss: () -> Unit) -> Unit)? = null, icon: @Composable () -> Unit) {
+    if (menu == null) TileButton(title, enabled, open, null, icon)
+    else ToolbarMenuButton(button = { show ->
+        val keyboard = LocalSoftwareKeyboardController.current
+        TileButton(title, enabled, open, { keyboard?.hide(); show() }, icon)
+    }, items = menu)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TileButton(title: String, enabled: Boolean, open: () -> Unit, hold: (() -> Unit)?, icon: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).combinedClickable(enabled = enabled,
+        role = Role.Button, onClick = open, onLongClick = hold, onLongClickLabel = hold?.let { "图形显示方式" })
         .padding(horizontal = 3.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         icon()
         Spacer(Modifier.height(8.dp))
         Text(title, textAlign = TextAlign.Center, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
             color = LocalContentColor.current.copy(alpha = if (enabled) 1f else .45f), style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun DisplayChoice(label: String, active: Boolean, enabled: Boolean = true, select: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = select,
+        modifier = Modifier.semantics { selected = active },
+        trailingIcon = { if (active) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) })
+}
+
+@Composable
+private fun DisplayMenuHeader(title: String, hint: String?) {
+    Column(Modifier.widthIn(min = 220.dp, max = 280.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("图形显示方式 · 下次启动生效", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun UmlDisplayMenu(title: String, action: UmlAction, key: String?, uml: UmlEnvironment,
+    prefs: LaunchPreferences, dismiss: () -> Unit) {
+    val current = prefs.dockMode(action, key)
+    val browser = action == UmlAction.CHROMIUM || action == UmlAction.CHROMIUMGPU
+    DisplayMenuHeader(title, when {
+        !uml.nativeWayland -> "请在图形与显示中选择 Wayland"
+        !uml.vulkanIcd -> "Vulkan 需先开启客体 Vulkan ICD"
+        browser -> "Vulkan 仅加速 WebGL"
+        else -> null
+    })
+    for (mode in action.dockModes) {
+        val label = when {
+            browser && mode == DockRendering.VIRGL -> "ANGLE · VirGL"
+            mode == DockRendering.DEFAULT && action == UmlAction.CHROMIUMGPU -> "默认（GPU 加速）"
+            mode == DockRendering.DEFAULT && action == UmlAction.CHROMIUM -> "默认（软件渲染）"
+            else -> mode.label
+        }
+        DisplayChoice(label, mode == current, mode.available(uml.nativeWayland, uml.vulkanIcd)) {
+            prefs.setDockMode(action, key, mode)
+            dismiss()
+        }
+    }
+}
+
+@Composable
+private fun TawcDisplayMenu(app: LinuxApp, graphics: GraphicsSessions, dismiss: () -> Unit) {
+    val prefs = graphics.launchPreferences
+    val modes = when {
+        app.electron != null -> listOf(ChromiumRendering.SOFTWARE)
+        app.isDebianChromium -> graphics.acceleration.renderingChoices()
+        else -> listOf(ChromiumRendering.AUTOMATIC, ChromiumRendering.SOFTWARE)
+    }
+    DisplayMenuHeader(app.displayName, when {
+        app.electron != null -> "此兼容入口仅支持软件渲染"
+        !graphics.acceleration.automatic -> "全局硬件加速已关闭"
+        else -> null
+    })
+    val current = prefs.tawcMode(app)
+    for (mode in modes) DisplayChoice(mode.label, mode == current) {
+        prefs.setTawcMode(app, mode)
+        dismiss()
     }
 }
 
@@ -88,7 +166,7 @@ internal fun List<LinuxApp>.distinctLaunchers(): List<LinuxApp> {
 }
 
 @Composable
-internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit, graphics: GraphicsSessions,
+internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit, graphics: GraphicsSessions, uml: UmlEnvironment?,
     terminalAvailable: Boolean, builtin: (Builtin) -> Unit, open: (LinuxApp) -> Unit, modifier: Modifier,
     builtins: List<Builtin> = Builtin.entries) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -113,14 +191,15 @@ internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
         else if (apps == null) LinearProgressIndicator(Modifier.fillMaxWidth(.45f))
         if (apps != null && matching.isEmpty() && entries.isEmpty()) Text("未找到匹配的应用", Modifier.padding(16.dp))
         LinuxAppGrid(matching, graphics.appIcons, Modifier.widthIn(max = 1120.dp).fillMaxWidth().weight(1f),
-            open, entries, terminalAvailable, builtin, bundled)
+            open, entries, terminalAvailable, builtin, bundled, graphics, uml)
     }
 }
 
 @Composable
 internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: Modifier,
     open: (LinuxApp) -> Unit, builtins: List<Builtin> = emptyList(), terminalAvailable: Boolean = true,
-    builtin: (Builtin) -> Unit = {}, builtinApps: List<LinuxApp> = emptyList()) {
+    builtin: (Builtin) -> Unit = {}, builtinApps: List<LinuxApp> = emptyList(),
+    dockGraphics: GraphicsSessions? = null, uml: UmlEnvironment? = null) {
     val pixels = with(LocalDensity.current) { 56.dp.roundToPx().coerceAtMost(256) }
     val cache = remember(icons, pixels) { LruCache<LinuxApp, Bitmap>(64) }
     val builtinCache = remember { LruCache<String, Bitmap>(12) }
@@ -138,7 +217,16 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
                     decodeUmlIcon(key)?.also { builtinCache.put(key, it) }
                 } }
             }
-            AppTile(entry.title, terminalAvailable || entry !in listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command), { builtin(entry) }) {
+            val action = when (entry) {
+                Builtin.Chromium -> UmlAction.CHROMIUM
+                Builtin.ChromiumGpu -> UmlAction.CHROMIUMGPU
+                Builtin.Mousepad -> UmlAction.MOUSEPAD
+                else -> null
+            }
+            AppTile(entry.title, terminalAvailable || entry !in listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command),
+                open = { builtin(entry) }, menu = if (uml == null || action == null || dockGraphics == null) null else { dismiss ->
+                    UmlDisplayMenu(entry.title, action, null, uml, dockGraphics.launchPreferences, dismiss)
+                }) {
                 val icon = bitmap
                 if (icon == null) BuiltinIcon(entry)
                 else Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null, modifier = Modifier.size(56.dp))
@@ -151,7 +239,10 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
                     icon?.also { cache.put(app, it) }
                 }
             }
-            AppTile(app.displayName, open = { open(app) }) {
+            AppTile(app.displayName, open = { open(app) }, menu = if (dockGraphics == null) null else { dismiss ->
+                if (uml != null) UmlDisplayMenu(app.displayName, UmlAction.DESKTOP, app.id, uml, dockGraphics.launchPreferences, dismiss)
+                else TawcDisplayMenu(app, dockGraphics, dismiss)
+            }) {
                 val icon = bitmap
                 if (icon != null) Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null, modifier = Modifier.size(56.dp))
                 else Surface(Modifier.size(56.dp), MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {

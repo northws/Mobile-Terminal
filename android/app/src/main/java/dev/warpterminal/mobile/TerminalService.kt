@@ -315,6 +315,13 @@ class TerminalService : Service() {
         if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready) return
         val window = action != UmlAction.DOCKER
         val native = uml.nativeWayland && window
+        val rendering = if (action.dockModes.isEmpty()) DockRendering.DEFAULT
+            else graphics.launchPreferences.dockMode(action, desktopKey)
+        if (!rendering.available(native, uml.vulkanIcd)) {
+            umlNotice = if (!native) "请在图形与显示中选择 Wayland，或长按图标恢复默认。"
+                else "请开启客体 Vulkan ICD，或长按图标选择其他渲染方式。"
+            return
+        }
         val id = addTab() ?: return
         scope.launch {
             try {
@@ -328,7 +335,14 @@ class TerminalService : Service() {
                 if (native) uml.startWayland()
                 // An ordinary desktop launch must still work on older disks
                 // and on devices where the optional renderer cannot start.
-                if (action == UmlAction.DESKTOP && withContext(Dispatchers.IO) { uml.hasDesktopGpu() }) {
+                if (rendering != DockRendering.DEFAULT) {
+                    if (!withContext(Dispatchers.IO) { uml.hasDockRendering() }) {
+                        uml.offerWaylandGpu()
+                        umlNotice = "请离线更新 Wayland 和 GPU 工具并重启 UML，或长按图标恢复默认。"
+                        return@launch
+                    }
+                    if (rendering != DockRendering.SOFTWARE) uml.startVirgl()
+                } else if (action == UmlAction.DESKTOP && withContext(Dispatchers.IO) { uml.hasDesktopGpu() }) {
                     try {
                         uml.startVirgl()
                     } catch (cancel: CancellationException) {
@@ -337,7 +351,7 @@ class TerminalService : Service() {
                         umlNotice = "GPU 服务不可用，将使用软件渲染。"
                     }
                 }
-                if (action == UmlAction.VIRGL || gpuBrowser) {
+                if (action == UmlAction.VIRGL || (gpuBrowser && rendering == DockRendering.DEFAULT)) {
                     if (native && !withContext(Dispatchers.IO) { uml.hasWaylandGpu() }) {
                         uml.offerWaylandGpu()
                         umlNotice = "请按构建说明离线更新 Wayland 和 GPU 工具，关机后重试。"
@@ -367,7 +381,7 @@ class TerminalService : Service() {
                     }
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
-                withContext(Dispatchers.IO) { uml.request(action, desktopKey, session) }
+                withContext(Dispatchers.IO) { uml.request(action, desktopKey, session, rendering) }
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
             } catch (cancel: CancellationException) {
                 throw cancel

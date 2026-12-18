@@ -27,6 +27,28 @@ internal class LaunchPreferences(context: Context) {
         prefs.edit().putString("rendering", mode.name).apply()
     }
 
+    fun dockMode(action: UmlAction, key: String?): DockRendering {
+        val wire = prefs.getString("uml:${action.dockId(key)}", null)
+        return action.dockModes.firstOrNull { it.wire == wire } ?: DockRendering.DEFAULT
+    }
+
+    fun setDockMode(action: UmlAction, key: String?, mode: DockRendering) {
+        require(mode in action.dockModes)
+        prefs.edit().putString("uml:${action.dockId(key)}", mode.wire.ifEmpty { null }).apply()
+    }
+
+    fun tawcMode(app: LinuxApp) = when {
+        app.isDebianChromium -> chromium
+        app.electron != null || prefs.getBoolean("software:${app.id}", false) -> ChromiumRendering.SOFTWARE
+        else -> ChromiumRendering.AUTOMATIC
+    }
+
+    fun setTawcMode(app: LinuxApp, mode: ChromiumRendering) {
+        if (app.isDebianChromium) setRendering(mode)
+        else if (mode == ChromiumRendering.SOFTWARE) prefs.edit().putBoolean("software:${app.id}", true).apply()
+        else prefs.edit().remove("software:${app.id}").apply()
+    }
+
     fun approved(app: LinuxApp) = app.launchIdentity != null && approvals["allow:${app.desktopFile}"] == app.launchIdentity
 
     fun rememberChoice(app: LinuxApp, allow: Boolean) {

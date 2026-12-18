@@ -140,6 +140,49 @@ publish_apps() {
     done
 }
 
+# Modes travel in the same atomic marker as the application ID. Never parse
+# command lines from the control directory or modify installed desktop files.
+dock_launch() {
+    local key=$1 choice=$2 gpu=off
+    if [[ -f $control/virgl-ready && -f $control/desktop-gpu-v1 ]]; then
+        gpu=virgl
+        if [[ -f $control/desktop-vulkan ]]; then gpu=vulkan; fi
+    fi
+    case $choice in
+        '') ;;
+        software) gpu=off ;;
+        virgl) [[ $gpu != off ]] || return 1 ;;
+        zink|zink-turnip|vulkan|turnip) [[ $gpu == vulkan ]] || return 1 ;;
+        *) return 1 ;;
+    esac
+    case $key in
+        chromium|chromium-gpu)
+            local browser=chromium profile=() option=--chromium
+            if [[ $key == chromium-gpu ]]; then
+                local dir=/home/desktop/.config/uml-gpu-chromium
+                if [[ -x /opt/chromium-uml/chrome ]]; then
+                    browser=/opt/chromium-uml/chrome
+                    dir+=-uml
+                    option=--chromium-uml
+                fi
+                profile=(--user-data-dir="$dir")
+            fi
+            case $choice in
+                software) desktop_app "${bridge[@]}" "$browser" "${profile[@]}" "${flags[@]}" --no-first-run about:blank ;;
+                virgl) desktop_app "${bridge[@]}" env UML_DOCK_BROWSER="$key" uml-gpu "$option" ;;
+                vulkan|turnip) desktop_app "${bridge[@]}" env UML_DOCK_BROWSER="$key" uml-gpu --chromium-vulkan "$choice" ;;
+            esac ;;
+        mousepad)
+            case $choice in
+                software) desktop_app "${bridge[@]}" mousepad ;;
+                virgl) desktop_app "${bridge[@]}" uml-gpu mousepad ;;
+                zink) desktop_app "${bridge[@]}" uml-gpu --zink vulkan mousepad ;;
+                zink-turnip) desktop_app "${bridge[@]}" uml-gpu --zink turnip mousepad ;;
+            esac ;;
+        *) desktop_app "${bridge[@]}" env UML_DESKTOP_GPU="$gpu" UML_DOCK_GPU="$choice" /usr/local/bin/uml-desktop launch "$key" ;;
+    esac
+}
+
 watch_requests() {
     local wake_fd="" status
     while :; do
@@ -163,14 +206,16 @@ watch_requests() {
             esac
         done
         for marker in "$control"/req-app-*; do
-            key=${marker##*/req-app-}
-            [[ $key =~ ^[0-9a-f]{64}$ && -f $marker ]] && rm "$marker" || continue
-            local gpu=off
-            if [[ -f $control/virgl-ready && -f $control/desktop-gpu-v1 ]]; then
-                gpu=virgl
-                if [[ -f $control/desktop-vulkan ]]; then gpu=vulkan; fi
+            local key=${marker##*/req-app-} choice=''
+            if [[ $key =~ ^(mousepad|chromium|chromium-gpu|[0-9a-f]{64})-(virgl|software|zink|zink-turnip|vulkan|turnip)$ ]]; then
+                key=${BASH_REMATCH[1]}
+                choice=${BASH_REMATCH[2]}
+                [[ -f $control/dock-render-v1 ]] || continue
+            elif [[ ! $key =~ ^[0-9a-f]{64}$ ]]; then
+                continue
             fi
-            desktop_app "${bridge[@]}" env UML_DESKTOP_GPU="$gpu" /usr/local/bin/uml-desktop launch "$key" &
+            [[ -f $marker ]] && rm "$marker" || continue
+            dock_launch "$key" "$choice" &
         done
         IFS= read -r -N1 -t 5 -u "$wake_fd" wake
         status=$?
@@ -217,7 +262,6 @@ if [[ -f $control/native-wayland ]]; then
                 fi
             fi
         fi
-        touch "$control/wayland-v6"
     fi
 fi
 # The default 15 s IPC deadline expired during slow ARM64 UML boots.
@@ -227,6 +271,13 @@ if [[ $ozone == x11 ]]; then flags+=(--in-process-gpu); fi
 if [[ $ozone == wayland && -x /usr/local/bin/uml-desktop && -s /usr/local/lib/uml-gpu/swrast_dri.so ]] &&
     grep -q '^def desktop_gpu(' /usr/local/bin/uml-desktop; then
     touch "$control/desktop-gpu-v1"
+    if grep -q UML_DOCK_GPU /usr/local/bin/uml-desktop && grep -q UML_DOCK_BROWSER /usr/local/bin/uml-gpu; then
+        touch "$control/dock-render-v1"
+    fi
+fi
+# Publish readiness after the launch protocol capabilities, including on cold boot.
+if [[ $ozone == wayland && -x /usr/local/bin/uml-waypipe && -x /usr/local/bin/uml-wayland ]]; then
+    touch "$control/wayland-v6"
 fi
 touch "$control/virgl-icd-v5" "$control/virgl-dock-v4" "$control/virgl-installed"
 # Older disks using just the Wayland tool update keep their original login.

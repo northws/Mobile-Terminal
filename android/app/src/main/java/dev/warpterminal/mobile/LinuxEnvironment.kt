@@ -203,7 +203,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
             acceleration.chromiumBackend(chromiumBinary, rendering)
         } else null
         val backend = when {
-            app.electron != null -> null
+            app.electron != null || rendering == ChromiumRendering.SOFTWARE -> null
             chromiumCompatibility -> chromiumBackend?.display
             app.desktopFile == null -> acceleration.backend(GpuPath.X11)
             else -> acceleration.backend(GpuPath.WAYLAND)

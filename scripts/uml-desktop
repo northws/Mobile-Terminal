@@ -174,7 +174,7 @@ def watch():
     GLib.MainLoop().run()
 
 
-def electron_entry(app, argv, binary):
+def electron_entry(app, argv, binary, software=False):
     # Keep the publisher's command, quoting, working directory and URL field
     # codes. Never edit the installed entry or add switches to an interpreter.
     resources = binary.parent / 'resources'
@@ -200,15 +200,31 @@ def electron_entry(app, argv, binary):
         flags += ' --in-process-gpu --disable-vulkan --render-node-override=/dev/dri/renderD128'
         if '--disable-features' not in switches:
             flags += ' --disable-features=Vulkan,WaylandFractionalScaleV1'
+    if software:
+        flags = '--ozone-platform=wayland --disable-gpu'
     entry.set_string('Desktop Entry', 'Exec', command + ' ' + flags)
     return Gio.DesktopAppInfo.new_from_keyfile(entry) or app
 
 
 def desktop_gpu(app):
     mode = os.environ.pop('UML_DESKTOP_GPU', 'off')
-    if mode not in ('virgl', 'vulkan') or os.environ.get('XDG_SESSION_TYPE') != 'wayland':
+    override = os.environ.pop('UML_DOCK_GPU', '')
+    if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
         return app
-    choice = app.get_string('X-UML-GPU') or 'auto'
+    if override == 'software':
+        # Never inherit the shared renderer from another desktop launch.
+        os.environ.update(LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe')
+        try:
+            _, argv = GLib.shell_parse_argv(app.get_commandline())
+            binary = Path(shutil.which(argv[0]) or argv[0]).resolve()
+            return electron_entry(app, argv, binary, software=True)
+        except (GLib.Error, OSError, RuntimeError, ValueError):
+            return app
+    if mode not in ('virgl', 'vulkan'):
+        return app
+    choice = override or app.get_string('X-UML-GPU') or 'auto'
+    if choice == 'virgl':
+        choice = 'auto'
     if choice not in ('auto', 'zink', 'zink-turnip') or os.environ.get('UML_GPU_MODE') == 'software':
         return app
     zink = choice.startswith('zink')

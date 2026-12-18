@@ -150,6 +150,9 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
         fi
         if [[ $platform == wayland ]]; then flags+=(--disable-background-mode); fi
         profile="$HOME/.config/uml-gpu-chromium"
+        # A dock selection changes the driver, never the browser's data directory.
+        dock=${UML_DOCK_BROWSER:-}
+        unset UML_DOCK_BROWSER
         if [[ $browser == --chromium-webgpu ]]; then
             flags+=(--use-webgpu-adapter=opengles --force-webgpu-compat)
             profile+=-webgpu
@@ -168,7 +171,15 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
         if [[ $browser == --chromium-vulkan ]]; then
             # A running GLES browser would otherwise absorb the new URL.
             export LD_LIBRARY_PATH=/usr/local/lib/uml-gpu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-            exec chromium --user-data-dir="$profile-$UML_VK_DRIVER" --no-first-run "${flags[@]}" "$@"
+            case $dock in
+                chromium) exec chromium --no-first-run "${flags[@]}" "$@" ;;
+                chromium-gpu)
+                    if [[ -x /opt/chromium-uml/chrome ]]; then
+                        exec /opt/chromium-uml/chrome --user-data-dir="$profile-uml" --no-first-run "${flags[@]}" "$@"
+                    fi ;;
+                *) profile+="-$UML_VK_DRIVER" ;;
+            esac
+            exec chromium --user-data-dir="$profile" --no-first-run "${flags[@]}" "$@"
         fi
         if [[ $browser == --chromium-uml ]]; then
             binary=/opt/chromium-uml/chrome
@@ -186,6 +197,8 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
             export LD_LIBRARY_PATH=/usr/local/lib/uml-vk14${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
             export VK_DRIVER_FILES=/usr/local/lib/uml-gpu/uml14.json VK_ICD_FILENAMES=/usr/local/lib/uml-gpu/uml14.json
             set -- "$binary" --user-data-dir="$profile-uml" --no-first-run "${flags[@]}" "$@"
+        elif [[ $browser == --chromium && $dock == chromium ]]; then
+            set -- chromium --no-first-run "${flags[@]}" "$@"
         elif [[ $browser != --chromium-video && $browser != --chromium-video-ahb ]]; then
             set -- chromium --user-data-dir="$profile" --no-first-run "${flags[@]}" "$@"
         fi

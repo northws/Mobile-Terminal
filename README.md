@@ -6,7 +6,9 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 在 UML 原生 Wayland 下，从程序坞启动新安装的普通桌面应用会按需启动 VirGL。启动器可识别带标准资源目录的 ARM64 Electron 包。荣耀 MagicPad3 Pro 上的原版 VS Code 1.151.0 已通过窗口直显测试，Electron 45.7.0 探针通过 WebGL 1/2 像素校验。第三方应用仍受自身启动器、沙箱和运行库限制。
 
-需要桌面 OpenGL 的程序可在关机时启用客体 Vulkan ICD，开机后点击「VirGL 加速」，运行 `uml-wayland uml-gpu --zink vulkan PROGRAM`，也可将 `vulkan` 换成 `turnip`。程序坞可用 `X-UML-GPU=zink`、`zink-turnip` 或 `software` 为单个程序选择路径。已有磁盘需[升级两份离线工具和启动脚本](docs/uml-runtime.md#旧盘启用原生-wayland)。参见[应用兼容范围](docs/uml-runtime.md#第三方应用的图形驱动)和[驱动测试](docs/uml-cts.md#桌面-opengl-和-gles)。
+**在程序坞长按图形应用图标即可选择渲染方式**。短按仍然启动应用。已有应用和新安装的应用都支持单独记住选择，完整退出该应用后再打开即可生效。选择「默认」恢复原启动规则。UML 下的普通图形应用可选择 VirGL、Zink（系统 Vulkan 或 Turnip）和软件渲染。Chromium 的两个入口分别保存设置。Zink 和 ANGLE Vulkan 需要在 UML 关机后进入「设置 → 图形与显示」，选择 Wayland 并启用「客体 Vulkan ICD」。此前创建的磁盘需要[更新 Wayland 和 GPU 工具并重启 UML](docs/uml-runtime.md#旧盘启用原生-wayland)。
+
+需要从命令行启动桌面 OpenGL 的程序可在关机时启用客体 Vulkan ICD，开机后点击「VirGL 加速」，运行 `uml-wayland uml-gpu --zink vulkan PROGRAM`，也可将 `vulkan` 换成 `turnip`。参见[应用兼容范围](docs/uml-runtime.md#第三方应用的图形驱动)和[驱动测试](docs/uml-cts.md#桌面-opengl-和-gles)。
 
 在荣耀 MagicPad3 Pro 的 Adreno 840 上，Debian 原版 Mesa 22.3.6 通过两条 Zink 路径都创建了 OpenGL 4.6 Core 和 Compatibility 上下文。计算、曲面细分、间接绘制计数和镜像边缘采样通过了结果校验。不同 GPU 以实测为准，默认应用仍使用 VirGL。
 

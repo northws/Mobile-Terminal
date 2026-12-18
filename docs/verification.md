@@ -1,5 +1,23 @@
 # Mobile Terminal 验证记录
 
+## 程序坞长按选择图形显示方式，2026-12-18
+
+- 基于 `aedf296` 构建 `build/fps/dock-debug.apk`，共 1,202,896,244 字节，SHA-256 为 `1f108f4d4bea55b959e1f1d95b33d21a87ea0584e21be001e35d9315915246e9`。复用上一轮原生库与镜像副本，更新 `uml-desktop`、`uml-gpu` 和 `/umarm-init`。压缩镜像 SHA-256 为 `f37722817673c462d3f36467ce7cd6900489d6fb90beb68e505a9f9599fdb711`。通过离线 `e2fsck -fn`、APK 签名、`verify-uml-apk.py` 和设备端传输校验。
+- 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17/API 37，Adreno 840，4 KiB 页）安装 `dev.warpterminal.mobile.beta.preview`。核对旧脚本哈希后更新已有隔离测试盘的三个脚本，正常重启。使用 4 核、2 GiB、16 GiB 磁盘、原生 Wayland，开启客体 Vulkan ICD。没有覆盖正式应用数据。
+- 主机运行 Android 单元测试 38 项全部通过，包括模式限制、旧请求格式和异常 ID。控制台 PTY 测试通过。真机 `GraphicsAccelerationTest` 与 `ReviewRegressionTest` 共 10 项通过，覆盖应用偏好恢复、渲染权限与独立窗口等。客体 `test-uml-desktop.py` 和 `test-uml-desktop-gpu.py` 通过，覆盖新增、修改、图标刷新、移除、GIO 参数和模拟 Electron 入口。
+- 实际长按已有 Text Editor Settings 和新建 Dock QA 图标检查菜单。长按和保存选择没有启动应用，返回和点击空白处均关闭菜单。横屏桌面缩放下菜单与图标在同一窗口中，当前项有勾选。新条目以独立可执行文件运行 `uml-gpu-probe.c` 去掉特定驱动名断言后的像素用例。五次均由程序坞短按启动，两帧三角形和背景回读全部正确。
+
+| 菜单选择 | `GL_RENDERER` 实测 |
+| --- | --- |
+| Zink · Turnip | `zink (Turnip Adreno (TM) 840)` |
+| Zink · 系统 Vulkan | `zink (Adreno (TM) 840)` |
+| VirGL | `virgl (Adreno (TM) 840)` |
+| 软件渲染 | `llvmpipe (LLVM 15.0.6, 128 bits)` |
+| 默认 | 原条目 `X-UML-GPU=software` 再次生效，返回 llvmpipe |
+
+- Chromium GPU 选择 ANGLE · Turnip 后打开空白页，确认原 `uml-gpu-chromium-uml` 配置目录、Wayland、`--use-angle=vulkan`、软件合成和加载 `libvulkan_uml.so`。本次没有独立核实浏览器的物理设备枚举或重测网页 WebGL 帧率。Mousepad 选择系统 Zink 后出现编辑窗口，进程包含 `MESA_LOADER_DRIVER_OVERRIDE=zink`、`UML_VK_DRIVER=vulkan`。运行中恢复默认未关闭已有窗口，随后正常关窗。
+- 已恢复本轮修改的图标偏好、删除临时应用和交换区测试文件，确认图标消失，UML 正常关机后 ext4 干净。软键盘保持关闭。本轮未实测模拟器、其他 GPU、tawcroot 菜单启动及第三方闭源应用的所有模式。
+
 ## UML 桌面 GPU 第二轮，2026-12-18
 
 ### 安装与回归

@@ -13,6 +13,35 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GraphicsAccelerationTest {
+    @Test fun dockChoicesSurviveRestartAndStayLocalToTheApplicationAndBackend() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = "test-dock-rendering"
+        val context = object : ContextWrapper(target) {
+            override fun getSharedPreferences(name: String, mode: Int) = target.getSharedPreferences(file, mode)
+        }
+        val id = "b".repeat(64)
+        val tawc = LinuxApp(id, "Editor", "/usr/share/applications/editor.desktop")
+        target.deleteSharedPreferences(file)
+        try {
+            val prefs = LaunchPreferences(context)
+            prefs.setDockMode(UmlAction.DESKTOP, id, DockRendering.ZINK_TURNIP)
+            prefs.setDockMode(UmlAction.CHROMIUMGPU, null, DockRendering.SOFTWARE)
+            val restored = LaunchPreferences(context)
+            assertEquals(DockRendering.ZINK_TURNIP, restored.dockMode(UmlAction.DESKTOP, id))
+            assertEquals(DockRendering.SOFTWARE, restored.dockMode(UmlAction.CHROMIUMGPU, null))
+            assertEquals(DockRendering.DEFAULT, restored.dockMode(UmlAction.CHROMIUM, null))
+            assertEquals(DockRendering.DEFAULT, restored.dockMode(UmlAction.DESKTOP, "c".repeat(64)))
+            assertEquals(ChromiumRendering.AUTOMATIC, restored.tawcMode(tawc))
+            restored.setTawcMode(tawc, ChromiumRendering.SOFTWARE)
+            restored.setDockMode(UmlAction.DESKTOP, id, DockRendering.DEFAULT)
+            assertEquals(DockRendering.DEFAULT, prefs.dockMode(UmlAction.DESKTOP, id))
+            assertEquals(ChromiumRendering.SOFTWARE, prefs.tawcMode(tawc.copy(name = "Renamed")))
+            assertFalse(target.getSharedPreferences(file, 0).contains("uml:$id"))
+        } finally {
+            target.deleteSharedPreferences(file)
+        }
+    }
+
     @Test fun failedProbeAndChromiumUpgradeFallBackIndependently() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val preferences = "graphics-acceleration-test"
