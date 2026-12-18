@@ -326,6 +326,17 @@ class TerminalService : Service() {
                 val gpuBrowser = action == UmlAction.CHROMIUMGPU
                 val session = awaitGuest(id) ?: return@launch
                 if (native) uml.startWayland()
+                // An ordinary desktop launch must still work on older disks
+                // and on devices where the optional renderer cannot start.
+                if (action == UmlAction.DESKTOP && withContext(Dispatchers.IO) { uml.hasDesktopGpu() }) {
+                    try {
+                        uml.startVirgl()
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: java.io.IOException) {
+                        umlNotice = "GPU 服务不可用，将使用软件渲染。"
+                    }
+                }
                 if (action == UmlAction.VIRGL || gpuBrowser) {
                     if (native && !withContext(Dispatchers.IO) { uml.hasWaylandGpu() }) {
                         uml.offerWaylandGpu()
@@ -348,10 +359,10 @@ class TerminalService : Service() {
                     } else if (native && !current) {
                         // Existing guests can keep using their original WSI and VirGL protocol.
                         uml.offerWaylandGpu()
-                        umlNotice = "已提供离线升级包。更新 GPU 工具和启动脚本后可使用 Vulkan 大内存映射和跨线程同步。"
+                        umlNotice = "已提供离线升级包，更新 GPU 工具和启动脚本后可启用桌面应用加速。"
                     }
                     if (action == UmlAction.VIRGL) {
-                        umlNotice = "VirGL 已启动"
+                        if (dock && tools && (!native || current)) umlNotice = "VirGL 已启动"
                         return@launch
                     }
                 }

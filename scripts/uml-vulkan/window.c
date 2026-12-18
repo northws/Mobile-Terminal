@@ -52,10 +52,12 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
         REQUIRE(i < n);
         format = formats[i];
     }
+    VkPresentModeKHR modes[2];
+    n = 2;
+    CHECK(vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, window, &n, modes));
+    REQUIRE(n == 2 && modes[0] == VK_PRESENT_MODE_FIFO_KHR && modes[1] == VK_PRESENT_MODE_MAILBOX_KHR);
+    VkPresentModeKHR mode = modes[getenv("UML_WSI_MAILBOX") != NULL];
     n = 1;
-    VkPresentModeKHR mode;
-    CHECK(vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, window, &n, &mode));
-    REQUIRE(mode == VK_PRESENT_MODE_FIFO_KHR);
     const char *device_ext = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     VkQueueFamilyProperties family;
     vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, &family);
@@ -77,6 +79,7 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
         .imageExtent = {WIDTH, HEIGHT}, .imageArrayLayers = 1, .imageUsage = TARGET_USAGE,
         .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         .presentMode = mode, .clipped = VK_TRUE};
+    if (getenv("UML_WSI_MAILBOX")) sc.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
     VkSwapchainKHR swap;
     CHECK(vkCreateSwapchainKHR(device, &sc, NULL, &swap));
     VkImage images[4];
@@ -152,7 +155,7 @@ static void render(struct wl_display *display, struct wl_surface *surface, int c
         ++frame;
         usleep(80000);
     }
-    printf("Wayland Vulkan FIFO images=%u frames=%d\n", n, frame);
+    printf("Wayland Vulkan %s images=%u frames=%d\n", mode == VK_PRESENT_MODE_FIFO_KHR ? "FIFO" : "MAILBOX", n, frame);
     CHECK(vkDeviceWaitIdle(device));
     vkDestroyFence(device, rendered, NULL);
     vkDestroyFence(device, fence, NULL);

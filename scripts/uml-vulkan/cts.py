@@ -40,6 +40,7 @@ SUITES = {
     'order': ('synchronization*.timeline_semaphore.*.write_copy_buffer_read_*.buffer_16384',
               'synchronization*.signal_order.binary_semaphore.write_copy_buffer_read_*.buffer_16384',
               'synchronization*.signal_order.timeline_semaphore.write_copy_buffer_read_*.buffer_16384'),
+    'imageless': ('imageless_framebuffer.*',),
     'driver': ('api.driver_properties.*',),
     'clear': ('api.image_clearing.core.clear_color_image.2d.*.*.r8g8b8a8_unorm*',
               'api.image_clearing.core.clear_color_image.2d.*.*.r32_sfloat*'),

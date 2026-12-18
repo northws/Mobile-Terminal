@@ -67,6 +67,7 @@ log="$out/graphics-package-install.log"
 chroot "$guest" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C DEBIAN_FRONTEND=noninteractive \
     /bin/sh -ec 'apt-get -o Dir::Etc::sourcelist=/tmp/empty.list -o Dir::Etc::sourceparts=/tmp/empty-sources -o Dpkg::Use-Pty=0 \
       --no-install-recommends -y install /tmp/mobile-terminal-debs/*.deb' >"$log" 2>&1 || { tail -40 "$log"; exit 1; }
+test -s "$guest/usr/lib/aarch64-linux-gnu/dri/zink_dri.so"
 chroot "$guest" dpkg --audit >"$out/dpkg-audit.txt"
 [[ ! -s "$out/dpkg-audit.txt" ]] || { cat "$out/dpkg-audit.txt"; exit 1; }
 umount "$guest/tmp/mobile-terminal-debs"
@@ -85,12 +86,12 @@ printf '%s\n' 'desktop ALL=(ALL:ALL) NOPASSWD: ALL' >"$guest/etc/sudoers.d/mobil
 chmod 0440 "$guest/etc/sudoers.d/mobile-terminal"
 chroot "$guest" /usr/sbin/visudo -c
 grep -qw mobile-terminal-uml "$guest/etc/hosts" || printf '127.0.1.1 mobile-terminal-uml\n' >>"$guest/etc/hosts"
-install -m 755 "$root/scripts/uml-desktop" "$guest/usr/local/bin/uml-desktop"
 chroot "$guest" /usr/bin/python3 -I -c 'import gi; gi.require_version("GdkPixbuf", "2.0"); from gi.repository import Gio, GdkPixbuf'
 tar -xf "$assets/wayland-guest.tar" -C "$guest/usr/local/bin" ./uml-waypipe ./uml-wayland ./uml-docker-hello
 gpu_stage=$(mktemp -d "$guest/tmp/virgl.XXXXXXXX")
 tar -xf "$assets/virgl-guest.tar" -C "$gpu_stage"
 chroot "$guest" /bin/bash "${gpu_stage#"$guest"}/install.sh"
+cmp "$guest/usr/local/bin/uml-desktop" "$root/scripts/uml-desktop"
 rm -rf -- "$gpu_stage"
 chroot "$guest" dpkg --audit >"$out/dpkg-audit.txt"
 [[ ! -s "$out/dpkg-audit.txt" ]] || { cat "$out/dpkg-audit.txt"; exit 1; }

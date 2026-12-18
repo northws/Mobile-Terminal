@@ -36,7 +36,8 @@ static void image_transfer(uint32_t op) {
         if (incoming.len) {
             uint32_t caps;
             input(&caps,4);
-            if ((caps & ~(UML_RESOLVE_API | UML_INTEROP_API)) != UML_SHADER_API) fail();
+            if ((caps & ~(UML_RESOLVE_API | UML_INTEROP_API | UML_DESKTOP_API)) != UML_SHADER_API) fail();
+            desktop_api = (caps & UML_DESKTOP_API) != 0;
             interop_api = (caps & UML_INTEROP_API) != 0;
             resolve_aware = (caps & UML_RESOLVE_API) != 0;
             shader_aware = true;

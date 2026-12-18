@@ -50,7 +50,11 @@ GetDeviceImageSparseMemoryRequirements GetDeviceImageSubresourceLayout
 GetImageSubresourceLayout2 GetPhysicalDeviceToolProperties
 CopyImageToImage TransitionImageLayout
 GetBufferDeviceAddress GetBufferOpaqueCaptureAddress GetDeviceMemoryOpaqueCaptureAddress
+CmdBindTransformFeedbackBuffersEXT CmdBeginTransformFeedbackEXT CmdEndTransformFeedbackEXT
+CmdBeginQueryIndexedEXT CmdEndQueryIndexedEXT CmdDrawIndirectByteCountEXT
+CmdBeginConditionalRenderingEXT CmdEndConditionalRenderingEXT
 """.split()]
+desktop_commands = set(modern[modern.index('vkCmdBindTransformFeedbackBuffersEXT'):])
 for node in registry.findall('commands/command'):
     if node.findtext('proto/name') in modern:
         commands[node.findtext('proto/name')] = node
@@ -120,7 +124,8 @@ def proc_scopes():
     extensions = ['VK_KHR_swapchain', 'VK_KHR_create_renderpass2', 'VK_KHR_dynamic_rendering', 'VK_KHR_bind_memory2', 'VK_KHR_get_memory_requirements2',
                   'VK_KHR_maintenance1', 'VK_KHR_maintenance3', 'VK_KHR_maintenance5',
                   'VK_KHR_descriptor_update_template', 'VK_KHR_external_memory_fd', 'VK_KHR_external_semaphore_fd',
-                  'VK_EXT_private_data', 'VK_KHR_synchronization2', 'VK_KHR_timeline_semaphore', 'VK_KHR_external_fence_fd']
+                  'VK_EXT_private_data', 'VK_KHR_synchronization2', 'VK_KHR_timeline_semaphore', 'VK_KHR_external_fence_fd',
+                  'VK_EXT_transform_feedback', 'VK_EXT_conditional_rendering', 'VK_EXT_line_rasterization']
     entries = {}
     for group in registry.findall('feature'):
         version = group.get('number').replace('.', '_')
@@ -284,6 +289,8 @@ class Generator:
 
     def write_struct(self, t):
         body = []
+        if t == 'VkFramebufferCreateInfo' and not self.host:
+            body.append('if (v->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) v->pAttachments = NULL;')
         if t == 'VkWriteDescriptorSet' and not self.host:
             body.append('const void *chain = v->pNext;')
         if not self.host and t == 'VkGraphicsPipelineCreateInfo':
@@ -446,6 +453,7 @@ class Generator:
             else:
                 pre.append('if (bits || guest_api() >= VK_API_VERSION_1_2) input(&bits, sizeof(bits));')
                 pre.append('if (guest_api() >= VK_API_VERSION_1_2) input(&requested, sizeof(requested));')
+                pre.append('if (desktop_api) input(&desktop, sizeof(desktop));')
         if cmd in ('vkCreateDescriptorPool', 'vkBeginCommandBuffer'):
             tag, ptr = ('inline_pool', 'pCreateInfo') if cmd == 'vkCreateDescriptorPool' else ('inheritance', 'pBeginInfo')
             if self.host:
@@ -467,6 +475,18 @@ class Generator:
             else:
                 pre.insert(0, f'const VkExternalMemoryBufferCreateInfo *external = find_next({ptr}->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO);')
                 pre.append('if (external_api && external && external->handleTypes) send_object((uintptr_t)device,true);')
+        if cmd == 'vkCreateFramebuffer':
+            if self.host:
+                pre.append('receive_framebuffer(pCreateInfo);')
+            else:
+                pre.insert(0, 'const VkFramebufferCreateInfo *original = pCreateInfo;')
+                pre.append('send_framebuffer(original);')
+        if cmd in ('vkCmdBeginRenderPass', 'vkCmdBeginRenderPass2'):
+            if self.host:
+                pre.append('receive_begin_views(pRenderPassBegin);')
+            else:
+                pre.insert(0, 'const void *views = pRenderPassBegin->pNext;')
+                pre.append('send_begin_views(views);')
         if cmd == 'vkCreateRenderPass2':
             if self.host:
                 pre.append('receive_resolves(pCreateInfo);')
@@ -494,10 +514,12 @@ class Generator:
         if cmd == 'vkCreateGraphicsPipelines':
             pre.append('receive_raster(pCreateInfos, createInfoCount);' if self.host else 'send_raster(original, createInfoCount);')
 
+        if cmd == 'vkCreateSampler':
+            pre.append('receive_border(pCreateInfo);' if self.host else 'send_border(chain);')
         if cmd in ('vkCreateSampler', 'vkCreateImageView'):
             if self.host:
                 pre += ['VkSamplerYcbcrConversionInfo conv = {.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO};',
-                        'if (incoming.pos != incoming.len) { input(&conv.conversion, 8); objects(&conv.conversion, 1, T_VkSamplerYcbcrConversion, false); pCreateInfo->pNext = &conv; }']
+                        'if (incoming.pos != incoming.len) { input(&conv.conversion, 8); objects(&conv.conversion, 1, T_VkSamplerYcbcrConversion, false); conv.pNext = pCreateInfo->pNext; pCreateInfo->pNext = &conv; }']
             else:
                 pre.append('send_conversion(chain);')
         if cmd == 'vkGetDescriptorSetLayoutSupport':
@@ -551,7 +573,9 @@ class Generator:
             if cmd not in ('vkCreateInstance', 'vkCreateDevice'):
                 target = f'((PFN_{cmd})entry(owner_dispatch, {op}))'
                 call = call.replace(f'DRIVER({cmd})', target).replace(f'MODERN({cmd})', target)
-                if cmd in modern:
+                if cmd in desktop_commands:
+                    body.append('if (!desktop_api) fail();')
+                elif cmd in modern:
                     body.append('if (active_api < VK_API_VERSION_1_2) fail();')
             if cmd == 'vkCreateInstance':
                 out = ['uintptr_t id = store(result ? 0 : (uintptr_t)*pInstance, T_VkInstance);',
@@ -612,7 +636,8 @@ class Generator:
             if cmd == 'vkCreateDevice':
                 body.insert(1, 'uint32_t family = wsi_family(physicalDevice, pCreateInfo);')
                 body.insert(1, 'struct feature14 requested = empty_features14();')
-                body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (protected_requested(pCreateInfo->pNext) || !valid_features14(requested) || ((requested.v12.bufferDeviceAddress || requested.v12.bufferDeviceAddressCaptureReplay) && !addresses_supported(physicalDevice, &requested))) return VK_ERROR_FEATURE_NOT_PRESENT; }')
+                body.insert(2, 'if (guest_api() >= VK_API_VERSION_1_2) { requested = requested_features14(pCreateInfo->pNext); if (protected_requested(pCreateInfo->pNext) || (requested.v12.imagelessFramebuffer && !desktop_api) || !valid_features14(requested) || ((requested.v12.bufferDeviceAddress || requested.v12.bufferDeviceAddressCaptureReplay) && !addresses_supported(physicalDevice, &requested))) return VK_ERROR_FEATURE_NOT_PRESENT; }')
+                body.insert(1, 'struct desktop_request desktop = desktop_request(pCreateInfo);')
                 body.insert(1, 'VkDeviceCreateInfo ci = *pCreateInfo; uint32_t bits = device_features(&ci); pCreateInfo = &ci;')
                 body[-1:-1] = ['if ((bits & (UML_NESTED_EXT | UML_INLINE_EXT | UML_UNUSED_EXT)) && !interop_api) return VK_ERROR_EXTENSION_NOT_PRESENT;',
                          'if ((bits & UML_UNUSED_FEATURE) && !(bits & UML_UNUSED_EXT)) return VK_ERROR_FEATURE_NOT_PRESENT;',
@@ -666,6 +691,8 @@ class Generator:
             if result:
                 body.append(f'{ret} result; output(&result,sizeof(result));')
             body.extend(out)
+            if cmd == 'vkGetPhysicalDeviceMemoryProperties':
+                body.append('prefer_coherent(pMemoryProperties);')
             if cmd == 'vkCreateDevice':
                 body += ['if (!result) {', '    uint32_t mask = 0;',
                          '    for (uint32_t i=0; i<props.memoryTypeCount; ++i) if (!(props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) mask |= 1u << i;',
@@ -767,7 +794,10 @@ for host in (True, False):
                 calls += f'    ENTRY({cmd});\n'
         calls += '    if (guest_api() >= VK_API_VERSION_1_2) {\n'
         for cmd in modern + local_modern:
-            calls += f'        ENTRY({cmd});\n'
+            if cmd in desktop_commands:
+                calls += f'        if (desktop_api) {{ ENTRY({cmd}); }}\n'
+            else:
+                calls += f'        ENTRY({cmd});\n'
         for alias in registry.findall('commands/command[@alias]'):
             if alias.get('alias') in modern + local_modern:
                 calls += f'        if (!strcmp(name, "{alias.get("name")}")) return (PFN_vkVoidFunction)wrap_{alias.get("alias")};\n'

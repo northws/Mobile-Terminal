@@ -177,6 +177,23 @@ static void get_delta(uint8_t *dst, uint8_t *last, uint32_t size) {
     }
 }
 
+/* Negotiated desktop GL support. No application or driver pointers on the wire. */
+enum { QUERY_DESKTOP = 9, GL_XFB=1, GL_COND=2, GL_CLIP=4, GL_BORDER=8,
+       GL_DIVISOR=16, GL_LINES=32 };
+struct desktop_caps {
+    uint32_t extensions;
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb;
+    VkPhysicalDeviceTransformFeedbackPropertiesEXT limits;
+    VkPhysicalDeviceConditionalRenderingFeaturesEXT conditional;
+    VkPhysicalDeviceDepthClipEnableFeaturesEXT clip;
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT border;
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT colors;
+    VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT divisor;
+};
+struct desktop_request {
+    uint32_t extensions;
+    VkBool32 feedback, conditional, clip, border, untyped;
+};
 /* Explicit 1.4 profile. No host CPU pointers or exportable memory handles. */
 struct feature14 {
     VkPhysicalDeviceVulkan12Features v12;
@@ -221,6 +238,7 @@ static inline struct feature14 filter_features14(const struct feature14 *f) {
     KEEP(v12.descriptorBindingPartiallyBound);
     KEEP(v12.descriptorBindingVariableDescriptorCount);
     KEEP(v12.runtimeDescriptorArray);
+    KEEP(v12.imagelessFramebuffer);
     KEEP(v12.timelineSemaphore);
     KEEP(v12.shaderOutputViewportIndex);
     KEEP(v12.shaderOutputLayer);
@@ -244,6 +262,14 @@ static inline struct feature14 filter_features14(const struct feature14 *f) {
     KEEP(v13.shaderDemoteToHelperInvocation);
     KEEP(v13.shaderTerminateInvocation);
     KEEP(v13.shaderIntegerDotProduct);
+    KEEP(v14.rectangularLines);
+    KEEP(v14.bresenhamLines);
+    KEEP(v14.smoothLines);
+    KEEP(v14.stippledRectangularLines);
+    KEEP(v14.stippledBresenhamLines);
+    KEEP(v14.stippledSmoothLines);
+    KEEP(v14.vertexAttributeInstanceRateDivisor);
+    KEEP(v14.vertexAttributeInstanceRateZeroDivisor);
     KEEP(v14.hostImageCopy);
     KEEP(v14.maintenance5);
     KEEP(v14.maintenance6);

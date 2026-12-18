@@ -9,13 +9,14 @@ static bool negotiate_api(void) {
     call_host(NEGOTIATE_API);
     output(&version, sizeof(version));
     /* Do not dispatch new opcodes into a pre-resource renderer. */
-    if (!(version & UML_COPY_BIT) || (version & ~(UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API | UML_INTEROP_API)) < VK_API_VERSION_1_4) return false;
+    if (!(version & UML_COPY_BIT) || (version & ~(UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API | UML_INTEROP_API | UML_DESKTOP_API)) < VK_API_VERSION_1_4) return false;
     timeline_api = (version & UML_TIMELINE_API) != 0;
     external_api = (version & UML_EXT_API) != 0;
     shader_api = (version & UML_SHADER_API) != 0;
     resolve_api = (version & UML_RESOLVE_API) != 0;
+    desktop_api = shader_api && (version & UML_DESKTOP_API) != 0;
     interop_api = shader_api && (version & UML_INTEROP_API) != 0;
-    if (shader_api) input(&(uint32_t){UML_SHADER_API | (version & (UML_RESOLVE_API | UML_INTEROP_API))},4);
+    if (shader_api) input(&(uint32_t){UML_SHADER_API | (version & (UML_RESOLVE_API | UML_INTEROP_API | UML_DESKTOP_API))},4);
     call_host(COPY_CAPS);
     check_end();
     return true;

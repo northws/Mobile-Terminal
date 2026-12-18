@@ -1,6 +1,6 @@
 /* Guest-side Vulkan WSI. wl_proxy pointers never cross into the host.
  * Prefer Android-local RGBA scanout. Keep the coherent transfer buffer
- * exclusively for the portable SHM path. FIFO is the only present mode. */
+ * exclusively for the portable SHM path. FIFO uses frame callbacks. MAILBOX relies on wl_buffer.release. */
 #include "uml-scanout.h"
 #include "uml-scanout.inc"
 #include <wayland-client.h>
@@ -24,7 +24,7 @@ struct wsi_chain {
     struct uml_scanout_v1 *scanout;
     VkFence copied;
     uint32_t family;
-    bool rgba;
+    bool rgba, alpha, mailbox;
     VkBuffer transfer;
     VkDeviceMemory staging;
     void *mapped;
@@ -72,7 +72,7 @@ static VkResult wrap_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice 
         .minImageExtent = {1, 1}, .maxImageExtent = {4096, 4096}, .maxImageArrayLayers = 1,
         .supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         .currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-        .supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        .supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
         .supportedUsageFlags = UML_WSI_USAGE,
     };
     return VK_SUCCESS;
@@ -87,8 +87,8 @@ static VkResult wrap_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice gpu, 
 }
 static VkResult wrap_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice gpu, VkSurfaceKHR surface,
                                                               uint32_t *n, VkPresentModeKHR *modes) {
-    const VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
-    return enumerate(n, modes, &mode, 1, sizeof(mode));
+    const VkPresentModeKHR available[] = {VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR};
+    return enumerate(n, modes, available, 2, sizeof(*available));
 }
 static void wsi_global(void *data, struct wl_registry *reg, uint32_t id, const char *name, uint32_t version) {
     struct wsi_chain *c = data;
@@ -184,7 +184,7 @@ static VkResult wsi_slot_init(struct wsi_chain *c, struct wsi_slot *s, const VkS
         struct wl_shm_pool *pool = wl_shm_create_pool(c->shm, fd, c->bytes);
         if (pool) {
             s->buffer = wl_shm_pool_create_buffer(pool, 0, c->extent.width, c->extent.height,
-                                                   4*c->extent.width, WL_SHM_FORMAT_XRGB8888);
+                                                   4*c->extent.width, c->alpha ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888);
             wl_shm_pool_destroy(pool);
         }
     }
@@ -215,17 +215,21 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
         info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || info->imageUsage & ~UML_WSI_USAGE ||
         (info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM && info->imageFormat != VK_FORMAT_R8G8B8A8_UNORM) ||
         info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
-        info->presentMode != VK_PRESENT_MODE_FIFO_KHR || info->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
-        info->compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        (info->presentMode != VK_PRESENT_MODE_FIFO_KHR && info->presentMode != VK_PRESENT_MODE_MAILBOX_KHR) ||
+        info->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
+        (info->compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR &&
+         info->compositeAlpha != VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)) return VK_ERROR_FORMAT_NOT_SUPPORTED;
     if (info->oldSwapchain) ((struct wsi_chain *)info->oldSwapchain)->retired = true;
     struct wsi_chain *c = calloc(1, sizeof(*c));
     if (!c) return VK_ERROR_OUT_OF_HOST_MEMORY;
     c->device = device;
     c->family = d.family;
+    c->alpha = info->compositeAlpha == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
     c->rgba = info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM;
     c->extent = info->imageExtent;
     c->bytes = c->extent.width*c->extent.height*4;
-    c->count = info->minImageCount;
+    c->mailbox = info->presentMode == VK_PRESENT_MODE_MAILBOX_KHR;
+    c->count = c->mailbox && info->minImageCount < 3 ? 3 : info->minImageCount;
     c->display = surface->display;
     VkResult r = VK_ERROR_OUT_OF_HOST_MEMORY;
     c->events = wl_display_create_queue(c->display);
@@ -243,9 +247,9 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
     wl_registry_destroy(registry);
     if (sync < 0 || !c->shm) { r = VK_ERROR_SURFACE_LOST_KHR; goto error; }
     wrap_vkGetDeviceQueue(device, d.family, 0, &c->queue);
-    if (c->scanout) {
+    if (c->scanout && (!c->alpha || desktop_api)) {
         struct scan_request request = {.family = d.family, .width = c->extent.width,
-            .height = c->extent.height, .usage = info->imageUsage};
+            .height = c->extent.height, .usage = info->imageUsage | (c->alpha ? UML_SCAN_ALPHA : 0)};
         uint32_t i = 0;
         for (; i < c->count; ++i) {
             r = wsi_scan(c, c->slots+i, c->rgba ? SCAN_ALLOC : SCAN_ALLOC_BGRA, NULL, request, NULL, NULL);
@@ -404,9 +408,13 @@ static VkResult wsi_copy(struct wsi_chain *c, struct wsi_slot *s, VkQueue queue,
     return VK_SUCCESS;
 }
 static VkResult wsi_commit(struct wsi_chain *c, struct wsi_slot *s) {
-    c->frame = wl_surface_frame(c->surface);
-    if (!c->frame) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    wl_callback_add_listener(c->frame, &wsi_frame, c);
+    // In MAILBOX mode the compositor can replace pending surface content.
+    // Keep every committed slot busy until its own wl_buffer.release.
+    if (!c->mailbox) {
+        c->frame = wl_surface_frame(c->surface);
+        if (!c->frame) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        wl_callback_add_listener(c->frame, &wsi_frame, c);
+    }
     s->acquired = false;
     s->busy = true;
     wl_surface_attach(c->surface, s->buffer, 0, 0);

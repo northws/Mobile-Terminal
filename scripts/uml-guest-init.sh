@@ -46,6 +46,11 @@ fi
 hostname mobile-terminal-uml
 # No udev rules run in the minimal guest. FUSE is required by the user portal.
 if [[ -c /dev/fuse ]]; then chmod 0666 /dev/fuse; fi
+# The minimal boot target does not run udev. Limit VGEM and udmabuf to
+# the local desktop group. Leave the DRM primary node root-only.
+for node in /dev/dri/renderD128 /dev/udmabuf; do
+    if [[ -c $node ]]; then chgrp desktop "$node" && chmod 0660 "$node"; fi
+done
 runtime=/run/desktop
 session=(dbus-run-session --)
 if [[ $$ != 1 && -S /run/user/1000/bus ]]; then
@@ -160,7 +165,12 @@ watch_requests() {
         for marker in "$control"/req-app-*; do
             key=${marker##*/req-app-}
             [[ $key =~ ^[0-9a-f]{64}$ && -f $marker ]] && rm "$marker" || continue
-            desktop_app "${bridge[@]}" /usr/local/bin/uml-desktop launch "$key" &
+            local gpu=off
+            if [[ -f $control/virgl-ready && -f $control/desktop-gpu-v1 ]]; then
+                gpu=virgl
+                if [[ -f $control/desktop-vulkan ]]; then gpu=vulkan; fi
+            fi
+            desktop_app "${bridge[@]}" env UML_DESKTOP_GPU="$gpu" /usr/local/bin/uml-desktop launch "$key" &
         done
         IFS= read -r -N1 -t 5 -u "$wake_fd" wake
         status=$?
@@ -211,6 +221,10 @@ fi
 flags=(--ozone-platform="$ozone" --disable-gpu --ipc-connection-timeout=300)
 # In-process Viz can block the Wayland event thread on close with two Ozone windows.
 if [[ $ozone == x11 ]]; then flags+=(--in-process-gpu); fi
+if [[ $ozone == wayland && -x /usr/local/bin/uml-desktop && -s /usr/local/lib/uml-gpu/swrast_dri.so ]] &&
+    grep -q '^def desktop_gpu(' /usr/local/bin/uml-desktop; then
+    touch "$control/desktop-gpu-v1"
+fi
 touch "$control/virgl-icd-v5" "$control/virgl-dock-v4" "$control/virgl-installed"
 # Older disks using just the Wayland tool update keep their original login.
 login=(/bin/bash --login -i)

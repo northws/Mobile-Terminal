@@ -49,7 +49,7 @@ static uint32_t device_features(VkDeviceCreateInfo *ci) {
         if (!strcmp(name, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) bits |= FORMAT_LIST;
         if (!strcmp(name, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) bits |= PROVOKING;
     }
-    for (int i = 0; p && i < 32; ++i, p = p->pNext) {
+    for (int i = 0; p && i < UML_MAX_CHAIN; ++i, p = p->pNext) {
         if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NESTED_COMMAND_BUFFER_FEATURES_EXT) {
             const VkPhysicalDeviceNestedCommandBufferFeaturesEXT *nested = (const void *)p;
             if (nested->nestedCommandBuffer) bits |= UML_NESTED;
@@ -149,7 +149,7 @@ static void fill_chain(void *chain, const void *value, size_t bytes) {
     // strict aliasing at -O2. Copy the common header and retain caller links.
     VkStructureType type;
     memcpy(&type, value, sizeof(type));
-    for (int i = 0; chain && i < 32; ++i) {
+    for (int i = 0; chain && i < UML_MAX_CHAIN; ++i) {
         VkBaseOutStructure header;
         memcpy(&header, chain, sizeof(header));
         if (header.sType == type) {
@@ -268,6 +268,14 @@ static void wrap_vkGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysical
         }
     }
     fill_provoking(q, props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
+    if (desktop_api && (find_next(props->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT) ||
+        find_next(props->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT) ||
+        find_next(props->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT))) {
+        struct desktop_caps caps = desktop_caps(q.id);
+        fill_chain(props->pNext,&caps.limits,sizeof(caps.limits));
+        fill_chain(props->pNext,&caps.colors,sizeof(caps.colors));
+        fill_chain(props->pNext,&caps.divisor,sizeof(caps.divisor));
+    }
     fill_nested(q, props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NESTED_COMMAND_BUFFER_PROPERTIES_EXT);
     if (guest_api() >= VK_API_VERSION_1_2 && props->pNext) read14(q.id, PROPERTIES_14, props->pNext);
     if (aggregate || find_next(props->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)) {
@@ -326,6 +334,16 @@ static void wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDe
         fill_chain(features->pNext,&repl,sizeof(repl));
     }
     fill_provoking(q, features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT);
+    if (desktop_api && (find_next(features->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT) ||
+        find_next(features->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT) ||
+        find_next(features->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) ||
+        find_next(features->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT))) {
+        struct desktop_caps caps = desktop_caps(q.id);
+        fill_chain(features->pNext,&caps.xfb,sizeof(caps.xfb));
+        fill_chain(features->pNext,&caps.conditional,sizeof(caps.conditional));
+        fill_chain(features->pNext,&caps.clip,sizeof(caps.clip));
+        fill_chain(features->pNext,&caps.border,sizeof(caps.border));
+    }
     fill_nested(q, features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NESTED_COMMAND_BUFFER_FEATURES_EXT);
     VkPhysicalDeviceProtectedMemoryFeatures protected = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES};
     fill_chain(features->pNext, &protected, sizeof(protected));

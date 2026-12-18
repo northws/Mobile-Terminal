@@ -191,7 +191,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
             UmlAction.entries.map { "req-${it.request}" } +
             listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13", "wayland-gpu-v16", "wayland-gpu-v17", "wayland-gpu-v17r2", "wayland-gpu-v17r3", "wayland-gpu-v17r4", "wayland-gpu-v17r5", "wayland-gpu-v17r6", "wayland-gpu-v17r7", "wayland-gpu-v17r8",
-                "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
+                "desktop-gpu-v1", "desktop-vulkan", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
         for (name in markers) {
             val marker = File(control, name)
             if (!marker.delete() && marker.exists()) throw IOException("UML 控制目录不可写")
@@ -366,6 +366,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                     // Codec failure must not disable the graphics renderer.
                     mediaBridge = runCatching { UmlMediaBridge(mediaSocket, videoPlayer) }.getOrNull()
                 }
+                // Publish only after the current renderer is accepting clients.
+                if (enableIcd) File(control, "desktop-vulkan").createNewFile()
                 File(control, "virgl-ready").createNewFile()
             }
         }
@@ -373,6 +375,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
 
     private fun launchRenderer(enableIcd: Boolean): Process {
         val binary = File(context.applicationInfo.nativeLibraryDir, "libvirgl.so")
+        File(control, "virgl-ready").delete()
+        File(control, "desktop-vulkan").delete()
         gpuSocket.delete()
         gpuDriver = null
         presentation = null
@@ -415,7 +419,8 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     fun booted() = guest?.isAlive == true
-    fun hasCurrentGpuTools() = File(control, "wayland-gpu-v17r8").isFile
+    fun hasCurrentGpuTools() = hasDesktopGpu() && File(control, "wayland-gpu-v17r8").isFile
+    fun hasDesktopGpu() = File(control, "desktop-gpu-v1").isFile
     fun hasWaylandGpu() = File(control, "wayland-gpu-v7").isFile
 
     suspend fun offerWaylandGpu() {
@@ -455,6 +460,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         File(control, "wayland-ready").delete()
         renderer?.destroyForcibly()
         File(control, "virgl-ready").delete()
+        File(control, "desktop-vulkan").delete()
         renderer = null
         gpuDriver = null
         networkProcess?.destroy()

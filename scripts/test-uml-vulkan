@@ -181,6 +181,9 @@ if [[ ${WARP_TEST_WAYLAND_WSI:-0} == 1 ]]; then
     "${cc[@]}" -DUML_WSI_TRIANGLE "$source_dir/window.c" xdg-shell.c -lwayland-client -lvulkan -o draw
     for test in window draw; do
         start
+        env -u DISPLAY UML_WSI_MAILBOX=1 VK_DRIVER_FILES="$work/uml.json" VK_ICD_FILENAMES="$work/uml.json" timeout 15 "./$test" 12
+        wait "$worker"
+        start
         env -u DISPLAY VK_DRIVER_FILES="$work/uml.json" VK_ICD_FILENAMES="$work/uml.json" timeout 15 "./$test" 12
         wait "$worker"
     done

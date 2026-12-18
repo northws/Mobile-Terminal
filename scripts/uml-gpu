@@ -1,8 +1,8 @@
 #!/bin/bash
-# Restrict virpipe to the requested program. The normal desktop stays on software GL.
+# Keep driver and loader choices local to this launch.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-video-ahb W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron APP | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --flatpak APP_ID [ARGS...] | --zink [turnip|vulkan] PROGRAM [ARGS...] | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-video-ahb W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron APP | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ ( $1 == --check && ! -x /usr/local/bin/uml-gpu-probe ) ||
@@ -42,6 +42,31 @@ if [[ ${XDG_SESSION_TYPE:-} == wayland || -n ${WAYLAND_DISPLAY:-} ]]; then
     export UML_GPU_PRESENT=${UML_GPU_PRESENT:-wayland}
 fi
 unset UML_VK_API
+if [[ $1 == --flatpak ]]; then
+    # Explicit per-run access only. Use the runtime's own Mesa, with no
+    # host filesystem, extra devices, network or persistent overrides.
+    shift
+    [[ ${1:-} =~ ^[[:alpha:]_][[:alnum:]_]*(\.[[:alnum:]_-]+){2,}$ ]] || {
+        echo 'Usage: uml-gpu --flatpak APP_ID [ARGS...]' >&2; exit 2;
+    }
+    if (( EUID == 0 )); then exec uml-wayland uml-gpu --flatpak "$@"; fi
+    [[ $platform == wayland ]] || { echo 'Run uml-wayland uml-gpu --flatpak APP_ID' >&2; exit 2; }
+    scope=()
+    # A fresh image has no initialized system repository. Avoid opening it
+    # when the requested application is already installed by this user.
+    if flatpak info --user "$1" >/dev/null 2>&1; then scope=(--user); fi
+    exec flatpak run "${scope[@]}" --filesystem="$sock:ro" --env=GALLIUM_DRIVER=virpipe --env=LIBGL_ALWAYS_SOFTWARE=1 "$@"
+fi
+if [[ $1 == --zink ]]; then
+    shift
+    driver=vulkan
+    if [[ ${1:-} == turnip || ${1:-} == vulkan ]]; then driver=$1; shift; fi
+    (( $# )) || { echo 'Usage: uml-gpu --zink [turnip|vulkan] PROGRAM [ARGS...]' >&2; exit 2; }
+    # Use Debian's matching GLVND dispatch, EGL vendor and Zink DRI driver.
+    unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER LIBGL_DRIVERS_PATH
+    export MESA_LOADER_DRIVER_OVERRIDE=zink
+    set -- "--${driver}14" "$@"
+fi
 if [[ $1 == --vulkan || $1 == --turnip || $1 == --vulkan14 || $1 == --turnip14 ]]; then
     driver=${1#--}
     export UML_VK_DRIVER=${driver%14}
@@ -85,11 +110,9 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
     if [[ $platform == wayland ]]; then
         # ANGLE needs window-capable EGL and the wl_egl_window's connection.
         export UML_ANGLE_WAYLAND=1
-        # With in-process EGL and no DRM node Ozone starts wayland-fd, which
-        # can wait for a UI task while the UI thread joins it on shutdown.
-        # A fixed render path selects UI dispatch in Chromium 156/Electron 45.
-        # UML has no render node. ANGLE still uses the VirGL wl_egl_window.
-        if [[ ${UML_WAYLAND_THREADED:-0} != 1 && ! -e /dev/dri/renderD128 ]]; then
+        # Keep Ozone on UI dispatch even with VGEM present. Automatic node
+        # discovery can deadlock wayland-fd and the UI thread on shutdown.
+        if [[ ${UML_WAYLAND_THREADED:-0} != 1 ]]; then
             flags+=(--render-node-override=/dev/dri/renderD128)
         fi
         # Only patched EGL swaps set wp_viewport.destination on fractional

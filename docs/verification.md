@@ -1,5 +1,41 @@
 # Mobile Terminal 验证记录
 
+## UML 桌面 GPU 兼容性 P0–P3（2026-12-18）
+
+### 构建与设备
+
+- 本轮使用荣耀 MagicPad3 Pro 13.3，型号 YLP-W00，Android 17/API 37，4 KiB 页，Adreno 840。隔离包 `dev.warpterminal.mobile.beta.preview` 使用 4 核、2 GiB 内存、16 GiB 稀疏盘和 `desktop` 用户。开发中在隔离盘更新工具和 ICD 运行 CTS 与应用测试，收尾时用完整包再测临时新盘和已有隔离盘。未改用户常用包，未在模拟器、16 KiB 真机或其他 GPU 上实测。
+- 两种页大小的内核、宿主渲染器、ICD 和更新的测试程序均重新编译。完整包复用已构建的 Debian 模板、Chromium 和其余锁定依赖。新镜像副本离线安装更新，经 `e2fsck -fn` 检查后打包。未重新编译 Chromium 或第三方应用。
+- `build/fps/p3-debug.apk` 共 1,202,800,172 字节，SHA-256 为 `5c802701efa52042024ea6126be591fb17efad90b77a660a7dd470715c46a9d5`。`apksigner`、`verify-uml-apk.py`、传输后设备 SHA-256 和安装均通过。离线镜像 SHA-256 为 `224b196cc668efdb99db19ad83e55b82b2382f0b77b27d7b537567c96b473856`，`libvirgl.so` 为 `33d5cb1de21f39389d674845d9b189669db2184d803397eb308141c77d3981f0`，`libvulkan_uml.so` 为 `cddd28d7318ebf9529d3ee0982b36994b4b0c59a62a2ac26b9a9ff8a72b3da91`。
+
+### 应用与显示
+
+- 普通 `.desktop` 冷启动自动开启 VirGL。GLVND 直接链接和 EGL 查询均返回 `virgl (Adreno (TM) 840)`，桌面 GL 2.1，像素 `(255,0,255)`。开启客体 ICD 时标准 Vulkan 加载器报告 Adreno 1.4.0。原目录、图标和监视测试，以及新增 GIO 参数、禁用选项、软链接和驱动选择测试通过。
+- Electron 45.7.0 用未修改的运行时与独立测试页面验收。默认独立 GPU 进程下出现 `enabled_readback` 和软件合成。进程内 GPU 未指定节点时曾出现退出超时。明确指定真实 VGEM 节点后，三次重复启动和退出成功，程序坞启动也得到 `gpu_compositing=enabled`、`rasterization=enabled_force`。开启网页沙箱，WebGL 1 和 2 均返回 ANGLE、VirGL、Adreno 840 与像素 `[255,0,255,255]`。未禁用沙箱。
+- [微软 VS Code stable ARM64](https://update.code.visualstudio.com/api/update/linux-deb-arm64/stable/latest) 版本 `1.151.0-1797317939`，deb SHA-256 为 `60c4a8f639727b73e179e742841f3acb975606746a0f907fedb2c461753af607`。原包解压后通过测试桌面条目、独立数据目录、关闭扩展运行。欢迎页、工作台与正常关窗通过，退出码 0。Android 记录 `wayland 2778x1950 AHB=1 fallback=0 fence=1`、`UML-WL direct 2431x1706`。未登录，未验证 VS Code 所有 WebView 或扩展。关闭欢迎页时系统自动弹出键盘，随即收起。
+- Zink 加系统 Vulkan、Turnip 两条路径均获得桌面 GL 3.3 Core 和 Compatibility 上下文，回读紫色像素正确。完整包复测 `uml-wayland uml-gpu --zink DRIVER uml-egl-window 120` 各完成 120 次交换，退出码 0。日志观察到 `vk dma 480x320`、`syncfd=1 sent=1 bgra=1` 和 Wayland 直显，关窗时 socat 有 `Broken pipe`。透明 Turnip 窗口高度未按 16 行对齐时使用共享内存回退。交换次数不能换算为显示帧率。
+- 非 root 客体通过 VGEM syncobj 时间线、导出 sync_file、udmabuf 与 PRIME 双向读写、GBM 导入和导出。GBM 查找 `vgem_dri.so` 时告警，随后走通回退。Flatpak 1.14.10 本地临时仓库、精简 Debian Mesa 运行时和独立探针在 `--flatpak` 下得到 VirGL、Adreno 与正确像素。未验证 Flathub 通用运行时、跨内核 DMA-BUF 透传或第三方 VA-API 视频解码。
+
+### 兼容性矩阵
+
+工具与命令见[测试说明](uml-cts.md#桌面-opengl-和-gles)。用例均为子集，未做完整一致性认证。
+
+| 真机路径 | 通过 | 其他结果 |
+| --- | --- | --- |
+| VirGL GLES 2 | 239/242 | `flush`、`finish`、`finish_wait` 共 3 项性能兼容警告，0 失败 |
+| Zink 加系统 Vulkan，GL CTS | 39/43 | 1 失败、2 内部错误、1 不支持。修正 Zink 的非一致内存选择前为 26/43 |
+| Zink 加 Turnip，GL CTS | 38/43 | 2 失败、2 内部错误、1 不支持 |
+| Piglit，系统 Vulkan 与 Turnip | 各 15/16 | `gl-1.0-blend-func` 两端均在 180 秒超时。`gl-1.1-drawarrays-vertex-count` 补齐 `300 vbo GL_TRIANGLES` 参数后通过 |
+| Vulkan CTS `imageless` | 各 6/6 | 两份 QPA 的用例名称相同 |
+
+两条 GL 路径均有 `CommonBug_ParenthesisInLayoutQualifierIntegerValue` 计算程序链接失败，两个 `draw_xfb_stream` 测试编译 GLSL 4.00 时返回内部错误，`CommonBug_PerVertexValidation` 不支持。Turnip 还在 `framebuffer_blit_functionality_multisampled_to_singlesampled_blit` 读到 NaN。未用版本覆盖或跳过这些用例。
+
+### 回归
+
+- 主机 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host` 和 Android 单元测试通过。FIFO 与 MAILBOX 清屏和绘图各 12 帧。另在独立挂载命名空间用 Xvfb 补测 XCB，Windows Node.js 补测 Electron 退出和 Chromium 计数器。Lavapipe 缺少非一致可见堆和部分外部信号量、栅栏模式，对应项不计通过。
+- Lavapipe 直接与 ICD 转发的 Vulkan CTS 对照中，`quick` 各通过 161/161，`imageless` 各 6/6，`sync` 各 242/255，`secondary` 各 1058/1073。`commands` 直接 482/577，转发 481/577，差异为 `dEQP-VK.api.null_handle.destroy_shader_object`。其余项均为不支持，0 失败。
+- 完整 APK 的 `UmlSessionTest` 在临时新盘验证启动、文件交换、VirGL 像素、Android Vulkan 1.4.295 的 256 个计算结果、两条 Vulkan 1.1 客体 SPIR-V 路径、MediaCodec AVC 硬件编解码 12 帧和干净关机。`ReviewRegressionTest` 8 项、终端连续输入与文件交换 4 项全部通过。设备后台限制曾使安装停滞和合并测试超时，前台安装并分组复测通过。最后一次退出后 ext4 干净，临时桌面条目和测试依赖已清理。未重测 1080p60 长视频丢帧率。
+
 ## Review B1–B8/O1–O4 验证（2026-12-18）
 
 ### 设备和构建

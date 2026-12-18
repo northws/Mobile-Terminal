@@ -1,5 +1,34 @@
 /* Vulkan 1.1 queries use fixed allow-listed chains. Output never contains
  * native pNext links, and every dedicated allocation uses a typed object. */
+static void receive_framebuffer(VkFramebufferCreateInfo *ci) {
+    if (!(ci->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT)) return;
+    if (!desktop_api || ci->pAttachments || ci->attachmentCount > MAX_OBJECTS) fail();
+    VkFramebufferAttachmentsCreateInfo *list = alloc_zero(sizeof(*list));
+    list->sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO;
+    list->attachmentImageInfoCount = ci->attachmentCount;
+    VkFramebufferAttachmentImageInfo *items = alloc_zero(checked_size(ci->attachmentCount,sizeof(*items)));
+    list->pAttachmentImageInfos = items;
+    for (uint32_t i=0; i<ci->attachmentCount; ++i) {
+        uint32_t a[6];
+        input(a,sizeof(a));
+        items[i] = (VkFramebufferAttachmentImageInfo){.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO,
+            .flags=a[0],.usage=a[1],.width=a[2],.height=a[3],.layerCount=a[4],.viewFormatCount=a[5]};
+        if (a[5]) items[i].pViewFormats = pull(checked_size(a[5],sizeof(VkFormat)));
+    }
+    ci->pNext = list;
+}
+static void receive_begin_views(VkRenderPassBeginInfo *begin) {
+    if (incoming.pos == incoming.len) return;
+    if (!desktop_api) fail();
+    VkRenderPassAttachmentBeginInfo *views = alloc_zero(sizeof(*views));
+    views->sType = VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO;
+    input(&views->attachmentCount,4);
+    if (!views->attachmentCount || views->attachmentCount > MAX_OBJECTS) fail();
+    VkImageView *handles = pull(checked_size(views->attachmentCount,sizeof(*handles)));
+    objects(handles,views->attachmentCount,T_VkImageView,false);
+    views->pAttachments = handles;
+    begin->pNext = views;
+}
 static void receive_formats(const void **chain, VkImageFormatListCreateInfo *list) {
     if (incoming.pos == incoming.len) return;
     list->sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
@@ -85,7 +114,59 @@ static void receive_multiview(VkRenderPassCreateInfo *ci, VkRenderPassMultiviewC
     if (counts[2]) views->pCorrelationMasks = pull(checked_size(counts[2], 4));
     ci->pNext = views;
 }
+static void receive_border(VkSamplerCreateInfo *ci) {
+    if (!desktop_api || !present(false)) return;
+    VkSamplerCustomBorderColorCreateInfoEXT *color = alloc_zero(sizeof(*color));
+    color->sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+    input(&color->customBorderColor,sizeof(color->customBorderColor));
+    input(&color->format,4);
+    ci->pNext = color;
+}
 static void receive_raster(VkGraphicsPipelineCreateInfo *ci, uint32_t count) {
+    if (desktop_api) {
+        for (uint32_t i=0; i<count; ++i) {
+            VkPipelineRasterizationStateCreateInfo *r = (void *)ci[i].pRasterizationState;
+            if (present(false)) {
+                if (!r) fail();
+                VkPipelineRasterizationProvokingVertexStateCreateInfoEXT *pv = alloc_zero(sizeof(*pv));
+                pv->sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+                input(&pv->provokingVertexMode,4);
+                if ((unsigned)pv->provokingVertexMode > 1) fail();
+                r->pNext = pv;
+            }
+            if (present(false)) {
+                if (!r) fail();
+                VkPipelineRasterizationDepthClipStateCreateInfoEXT *clip = alloc_zero(sizeof(*clip));
+                clip->sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT;
+                input(&clip->depthClipEnable,4);
+                clip->pNext = r->pNext;
+                r->pNext = clip;
+            }
+            if (present(false)) {
+                if (!r) fail();
+                uint32_t state[4];
+                input(state,sizeof(state));
+                VkPipelineRasterizationLineStateCreateInfo *line = alloc_zero(sizeof(*line));
+                line->sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO;
+                line->lineRasterizationMode = state[0];
+                line->stippledLineEnable = state[1];
+                line->lineStippleFactor = state[2];
+                line->lineStipplePattern = state[3];
+                line->pNext = r->pNext;
+                r->pNext = line;
+            }
+            if (present(false)) {
+                if (!ci[i].pVertexInputState) fail();
+                VkPipelineVertexInputDivisorStateCreateInfo *div = alloc_zero(sizeof(*div));
+                div->sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO;
+                input(&div->vertexBindingDivisorCount,4);
+                if (div->vertexBindingDivisorCount > ci[i].pVertexInputState->vertexBindingDescriptionCount) fail();
+                div->pVertexBindingDivisors = pull(checked_size(div->vertexBindingDivisorCount,sizeof(*div->pVertexBindingDivisors)));
+                ((VkPipelineVertexInputStateCreateInfo *)ci[i].pVertexInputState)->pNext = div;
+            }
+        }
+        return;
+    }
     while (incoming.pos != incoming.len) {
         uint32_t i;
         input(&i, 4);
@@ -103,7 +184,8 @@ struct driver_extensions {
     VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT replicated;
     VkPhysicalDeviceNestedCommandBufferFeaturesEXT nested;
     VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused;
-    const char *names[5];
+    const char *names[9];
+    struct desktop_caps gl;
 };
 static void enable_shader_features(struct driver_extensions *ext, VkDeviceCreateInfo *ci, struct shader_features *chain, struct features_11 *extra) {
     if (incoming.pos == incoming.len) return; /* Existing guest. */
@@ -172,11 +254,76 @@ static void enable_shader_features(struct driver_extensions *ext, VkDeviceCreate
     chain->storage.pNext = &chain->pointers;
     ci->pNext = &chain->storage;
     if (active_api >= VK_API_VERSION_1_2) receive_features14(ci);
+    if (desktop_api) {
+        struct desktop_request req;
+        input(&req,sizeof(req));
+        if (req.extensions & ~(GL_XFB|GL_COND|GL_CLIP|GL_BORDER)) fail();
+        /* Append only known names, never take guest strings as driver names. */
+#define ENABLE_GL(bit, name, member, stype) do { \
+    if (req.extensions & (bit)) { \
+        if (ci->enabledExtensionCount >= sizeof(ext->names)/sizeof(*ext->names)) fail(); \
+        ext->names[ci->enabledExtensionCount++] = VK_EXT_##name##_EXTENSION_NAME; \
+        ext->gl.member.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_##stype##_FEATURES_EXT; \
+        ext->gl.member.pNext = extra->views.pNext; extra->views.pNext = &ext->gl.member; \
+    } \
+} while (0)
+        ENABLE_GL(GL_XFB, TRANSFORM_FEEDBACK, xfb, TRANSFORM_FEEDBACK);
+        ENABLE_GL(GL_COND, CONDITIONAL_RENDERING, conditional, CONDITIONAL_RENDERING);
+        ENABLE_GL(GL_CLIP, DEPTH_CLIP_ENABLE, clip, DEPTH_CLIP_ENABLE);
+        ENABLE_GL(GL_BORDER, CUSTOM_BORDER_COLOR, border, CUSTOM_BORDER_COLOR);
+#undef ENABLE_GL
+        ext->gl.xfb.transformFeedback = !!req.feedback;
+        ext->gl.conditional.conditionalRendering = !!req.conditional;
+        ext->gl.clip.depthClipEnable = !!req.clip;
+        ext->gl.border.customBorderColors = !!req.border;
+        ext->gl.border.customBorderColorWithoutFormat = !!req.untyped;
+        if (ci->enabledExtensionCount) ci->ppEnabledExtensionNames = ext->names;
+    }
 }
 static void query_11(void) {
     struct query_request q;
     input(&q, sizeof(q));
     check_end();
+    if (q.type == QUERY_DESKTOP) {
+        if (!desktop_api) fail();
+        VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id,T_VkPhysicalDevice)->handle;
+        VkExtensionProperties list[512];
+        uint32_t count = 512;
+        struct desktop_caps c = {0};
+        VkResult result = DRIVER(vkEnumerateDeviceExtensionProperties)(gpu,NULL,&count,list);
+        if (result != VK_SUCCESS && result != VK_INCOMPLETE) count = 0;
+        for (uint32_t i=0; i<count; ++i) {
+            const char *name = list[i].extensionName;
+            if (!strcmp(name,VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) c.extensions |= GL_XFB;
+            if (!strcmp(name,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) c.extensions |= GL_COND;
+            if (!strcmp(name,VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME)) c.extensions |= GL_CLIP;
+            if (!strcmp(name,VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME)) c.extensions |= GL_BORDER;
+            if (!strcmp(name,VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME)) c.extensions |= GL_LINES;
+            if (!strcmp(name,VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) && list[i].specVersion >= 3) c.extensions |= GL_DIVISOR;
+        }
+        VkPhysicalDeviceFeatures2 f = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        VkPhysicalDeviceProperties2 p = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+#define CHAIN_GL(base,bit,field,type) do { \
+    c.field.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_##type##_EXT; \
+    if (c.extensions & (bit)) { c.field.pNext = base.pNext; base.pNext = &c.field; } \
+} while (0)
+        CHAIN_GL(f,GL_XFB,xfb,TRANSFORM_FEEDBACK_FEATURES);
+        CHAIN_GL(f,GL_COND,conditional,CONDITIONAL_RENDERING_FEATURES);
+        CHAIN_GL(f,GL_CLIP,clip,DEPTH_CLIP_ENABLE_FEATURES);
+        CHAIN_GL(f,GL_BORDER,border,CUSTOM_BORDER_COLOR_FEATURES);
+        CHAIN_GL(p,GL_BORDER,colors,CUSTOM_BORDER_COLOR_PROPERTIES);
+        CHAIN_GL(p,GL_XFB,limits,TRANSFORM_FEEDBACK_PROPERTIES);
+        CHAIN_GL(p,GL_DIVISOR,divisor,VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES);
+#undef CHAIN_GL
+        DRIVER(vkGetPhysicalDeviceFeatures2)(gpu,&f);
+        DRIVER(vkGetPhysicalDeviceProperties2)(gpu,&p);
+        c.xfb.pNext = c.conditional.pNext = c.clip.pNext = c.border.pNext = NULL;
+        c.colors.pNext = c.limits.pNext = c.divisor.pNext = NULL;
+        c.conditional.inheritedConditionalRendering = VK_FALSE;
+        c.xfb.geometryStreams = VK_FALSE;
+        output(&c,sizeof(c));
+        return;
+    }
     if (q.type == QUERY_EXTENSIONS || q.type == QUERY_NESTED) {
         if (q.type == QUERY_NESTED && !interop_api) fail();
         VkPhysicalDevice gpu = (VkPhysicalDevice)lookup(q.id, T_VkPhysicalDevice)->handle;

@@ -142,6 +142,28 @@ static void objects(void *p, size_t count, unsigned type, bool dispatchable) {
 struct access_info { bool explicit_sync, tracked, bound, may_write, source_only, readback; };
 static struct access_info access_map[MAX_OBJECTS];
 static uint32_t noncoherent[MAX_OBJECTS];
+/* Mesa 22 Zink chooses the first cached type for staging buffers. With
+ * persistent suballocations that can leave stale bytes in a noncoherent
+ * mapping after a fence. Restrict the earlier type to device use only if
+ * the same heap also provides a coherent cached mapping. Never advertise
+ * coherence on the original type or change native Vulkan applications. */
+static void prefer_coherent(VkPhysicalDeviceMemoryProperties *props) {
+    const char *driver = getenv("MESA_LOADER_DRIVER_OVERRIDE");
+    if (!driver || strcmp(driver, "zink")) return;
+    const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    for (uint32_t i=0; i<props->memoryTypeCount; ++i) {
+        VkMemoryType *m = props->memoryTypes+i;
+        if (m->propertyFlags != cached) continue;
+        for (uint32_t j=i+1; j<props->memoryTypeCount; ++j) {
+            VkMemoryType t = props->memoryTypes[j];
+            if (t.heapIndex == m->heapIndex && t.propertyFlags == (cached | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+                m->propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+                break;
+            }
+        }
+    }
+}
 static void track_allocation(VkDevice d, VkDeviceMemory memory, uint32_t index, bool address) {
     if (!memory || (uintptr_t)memory >= MAX_OBJECTS || index >= VK_MAX_MEMORY_TYPES) fail();
     access_map[(uintptr_t)memory] = (struct access_info){.tracked=!address,
@@ -388,14 +410,28 @@ static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, u
     };
     return layer ? VK_ERROR_LAYER_NOT_PRESENT : enumerate(n, p, props, sizeof(props)/sizeof(*p), sizeof(*p));
 }
+/* vulkaninfo and Mesa routinely exceed 32 feature/property structures. */
+#define UML_MAX_CHAIN 256
 static uint32_t guest_api(void);
 static bool resolve_api, interop_api;
+static bool desktop_api;
+static struct desktop_caps desktop_caps(uint64_t id) {
+    struct desktop_caps caps = {0};
+    if (desktop_api) {
+        struct query_request q = {.id=id,.type=QUERY_DESKTOP};
+        input(&q,sizeof(q));
+        call_host(QUERY_11);
+        output(&caps,sizeof(caps));
+    }
+    return caps;
+}
 static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer, uint32_t *n, VkExtensionProperties *p) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
     BEGIN_CALL(VK_ERROR_DEVICE_LOST);
     uint32_t bits=extension_bits(gpu);
+    const uint32_t gl = desktop_caps(object_id((uintptr_t)gpu,true)).extensions;
     end_call();
-    VkExtensionProperties props[29] = {
+    static const VkExtensionProperties base[] = {
         {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
         {VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, VK_KHR_BIND_MEMORY_2_SPEC_VERSION},
         {VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION},
@@ -407,7 +443,20 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         {VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME, VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION},
         {VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_SPEC_VERSION},
     };
-    unsigned count = sizeof(props)/sizeof(*p) - 19;
+    unsigned count = sizeof(base)/sizeof(*base);
+    VkExtensionProperties props[sizeof(base)/sizeof(*base) + 26];
+    memcpy(props,base,sizeof(base));
+#define ADD_GL_EXT(bit, name) if (gl & (bit)) props[count++] = (VkExtensionProperties){ \
+        VK_EXT_##name##_EXTENSION_NAME, VK_EXT_##name##_SPEC_VERSION}
+    ADD_GL_EXT(GL_XFB,TRANSFORM_FEEDBACK);
+    ADD_GL_EXT(GL_COND,CONDITIONAL_RENDERING);
+    ADD_GL_EXT(GL_CLIP,DEPTH_CLIP_ENABLE);
+    ADD_GL_EXT(GL_BORDER,CUSTOM_BORDER_COLOR);
+    ADD_GL_EXT(GL_LINES,LINE_RASTERIZATION);
+    ADD_GL_EXT(GL_DIVISOR,VERTEX_ATTRIBUTE_DIVISOR);
+#undef ADD_GL_EXT
+    if (desktop_api) props[count++] = (VkExtensionProperties){
+        VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME, VK_KHR_IMAGELESS_FRAMEBUFFER_SPEC_VERSION};
     if (interop_api) {
         props[count++] = (VkExtensionProperties){VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_SPEC_VERSION};
         props[count++] = (VkExtensionProperties){VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION};
@@ -513,7 +562,7 @@ static bool addresses_supported(VkPhysicalDevice gpu, const struct feature14 *re
 static VkResult allocate_chain(VkDevice device, const VkMemoryAllocateInfo *info, VkDeviceMemory *out);
 static void send_conversion(const void *next) {
     const VkBaseInStructure *p = next;
-    for (int i = 0; p && i < 32; ++i, p = p->pNext) {
+    for (int i = 0; p && i < UML_MAX_CHAIN; ++i, p = p->pNext) {
         if (p->sType == VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO) {
             const VkSamplerYcbcrConversionInfo *info = (const void *)p;
             input(&info->conversion, 8);
@@ -523,8 +572,60 @@ static void send_conversion(const void *next) {
 }
 static const void *find_next(const void *chain, VkStructureType type) {
     const VkBaseInStructure *p = chain;
-    for (int i = 0; p && i < 32; ++i, p = p->pNext) if (p->sType == type) return p;
+    for (int i = 0; p && i < UML_MAX_CHAIN; ++i, p = p->pNext) if (p->sType == type) return p;
     return NULL;
+}
+static struct desktop_request desktop_request(const VkDeviceCreateInfo *ci) {
+    struct desktop_request req = {0};
+    if (!desktop_api) return req;
+    for (uint32_t i=0; i<ci->enabledExtensionCount; ++i) {
+        const char *name = ci->ppEnabledExtensionNames[i];
+        if (!strcmp(name,VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) req.extensions |= GL_XFB;
+        if (!strcmp(name,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) req.extensions |= GL_COND;
+        if (!strcmp(name,VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME)) req.extensions |= GL_CLIP;
+        if (!strcmp(name,VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME)) req.extensions |= GL_BORDER;
+    }
+    const VkPhysicalDeviceTransformFeedbackFeaturesEXT *xfb = find_next(ci->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT);
+    const VkPhysicalDeviceConditionalRenderingFeaturesEXT *cond = find_next(ci->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT);
+    const VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip = find_next(ci->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT);
+    const VkPhysicalDeviceCustomBorderColorFeaturesEXT *border = find_next(ci->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT);
+    req.feedback = xfb && xfb->transformFeedback;
+    req.conditional = cond && cond->conditionalRendering;
+    req.clip = clip && clip->depthClipEnable;
+    req.border = border && border->customBorderColors;
+    req.untyped = border && border->customBorderColorWithoutFormat;
+    return req;
+}
+static void send_border(const void *chain) {
+    if (!desktop_api) return;
+    const VkSamplerCustomBorderColorCreateInfoEXT *color = find_next(chain,VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT);
+    if (present(color != NULL)) {
+        input(&color->customBorderColor,sizeof(color->customBorderColor));
+        input(&color->format,4);
+    }
+}
+/* Preserve the original pointer-free wire format when no attachment chain
+ * is present. The ordinary pAttachments is ignored for imageless creation. */
+static void send_framebuffer(const VkFramebufferCreateInfo *ci) {
+    if (!(ci->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT)) return;
+    if (!desktop_api) fail();
+    const VkFramebufferAttachmentsCreateInfo *list = find_next(ci->pNext,
+        VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO);
+    if (ci->attachmentCount && (!list || list->attachmentImageInfoCount != ci->attachmentCount ||
+        !list->pAttachmentImageInfos || ci->attachmentCount > MAX_OBJECTS)) fail();
+    for (uint32_t i=0; i<ci->attachmentCount; ++i) {
+        const VkFramebufferAttachmentImageInfo *a = list->pAttachmentImageInfos+i;
+        uint32_t fields[] = {a->flags,a->usage,a->width,a->height,a->layerCount,a->viewFormatCount};
+        input(fields,sizeof(fields));
+        if (a->viewFormatCount) input(a->pViewFormats,checked_size(a->viewFormatCount,sizeof(VkFormat)));
+    }
+}
+static void send_begin_views(const void *chain) {
+    const VkRenderPassAttachmentBeginInfo *views = find_next(chain,VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO);
+    if (!views || !views->attachmentCount) return;
+    if (!desktop_api || views->attachmentCount > MAX_OBJECTS || !views->pAttachments) fail();
+    input(&views->attachmentCount,4);
+    input(views->pAttachments,checked_size(views->attachmentCount,sizeof(VkImageView)));
 }
 static void send_formats(const void *chain) {
     const VkImageFormatListCreateInfo *list = find_next(chain, VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
@@ -587,7 +688,27 @@ static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) 
         const VkPipelineRasterizationStateCreateInfo *r = ci[i].pRasterizationState;
         const VkPipelineRasterizationProvokingVertexStateCreateInfoEXT *pv = r ?
             find_next(r->pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT) : NULL;
-        if (pv) { input(&i, 4); input(&pv->provokingVertexMode, 4); }
+        if (!desktop_api) {
+            if (pv) { input(&i, 4); input(&pv->provokingVertexMode, 4); }
+            continue;
+        }
+        const VkPipelineRasterizationDepthClipStateCreateInfoEXT *clip = r ? find_next(r->pNext,
+            VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT) : NULL;
+        const VkPipelineRasterizationLineStateCreateInfo *line = r ? find_next(r->pNext,
+            VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO) : NULL;
+        if (present(pv != NULL)) input(&pv->provokingVertexMode,4);
+        if (present(clip != NULL)) input(&clip->depthClipEnable,4);
+        if (present(line != NULL)) {
+            uint32_t state[] = {line->lineRasterizationMode,line->stippledLineEnable,line->lineStippleFactor,line->lineStipplePattern};
+            input(state,sizeof(state));
+        }
+        const VkPipelineVertexInputStateCreateInfo *vi = ci[i].pVertexInputState;
+        const VkPipelineVertexInputDivisorStateCreateInfo *div = vi ? find_next(vi->pNext,
+            VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO) : NULL;
+        if (present(div && div->vertexBindingDivisorCount)) {
+            input(&div->vertexBindingDivisorCount,4);
+            input(div->pVertexBindingDivisors,checked_size(div->vertexBindingDivisorCount,sizeof(*div->pVertexBindingDivisors)));
+        }
     }
 }
 #include "client14.h"

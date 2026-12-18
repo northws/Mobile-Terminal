@@ -2,6 +2,12 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta 桌面 GPU 兼容性
+
+在 UML 原生 Wayland 下，从程序坞启动新安装的普通桌面应用会按需启动 VirGL。启动器可识别带标准资源目录的 ARM64 Electron 包。荣耀 MagicPad3 Pro 上的原版 VS Code 1.151.0 已通过窗口直显测试，Electron 45.7.0 探针通过 WebGL 1/2 像素校验。第三方应用仍受自身启动器、沙箱和运行库限制。
+
+需要桌面 OpenGL 3.3 的程序可在关机时启用客体 Vulkan ICD，开机后点击「VirGL 加速」，运行 `uml-wayland uml-gpu --zink vulkan PROGRAM`，也可将 `vulkan` 换成 `turnip`。程序坞可用 `X-UML-GPU=zink`、`zink-turnip` 或 `software` 为单个程序选择路径。已有磁盘需[升级两份离线工具和启动脚本](docs/uml-runtime.md#旧盘启用原生-wayland)。参见[应用兼容范围](docs/uml-runtime.md#第三方应用的图形驱动)和[驱动测试](docs/uml-cts.md#桌面-opengl-和-gles)。
+
 ## beta 性能更新
 
 本轮修复视频切流、文件交换描述符泄漏、Vulkan 非一致映射、PTY 挂断空转、后端切换、快捷方式和独立播放窗口。终端按显示列编辑中文，合并普通 CRLF 事件并复用历史输出排版。荣耀 MagicPad3 Pro 上，异步和 ACK 各通过 100 次切流。10 分钟 1080p60 播放丢 539/36,000 帧（1.50%）。[逐项验证记录](docs/verification.md)包含测试限制和调度对照。

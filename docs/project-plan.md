@@ -1,5 +1,16 @@
 # Warp 安卓原生终端项目计划
 
+## 桌面 GPU 驱动兼容性 P0–P3，2026-12-18
+
+基线 `eab3f9f`。具体设备、版本、用例和遗留问题见[验证记录](verification.md)。
+
+| 优先级 | 验收条件 | 边界与后续工作 |
+| --- | --- | --- |
+| P0 | 从程序坞冷启动普通 GL 和第三方 ARM64 Electron，核对驱动名、像素、窗口关闭，保留禁用参数 | 脚本包装器、远程 D-Bus 激活、应用自己的 GPU 策略可能改变结果 |
+| P1 | 系统 Vulkan 和 Turnip 经 Zink 创建桌面 OpenGL 3.3 Core 与 Compatibility 上下文，完成像素回读和 Wayland 交换 | 继续补齐更高版本要求的格式、着色器和同步能力 |
+| P2 | 非 root 访问 VGEM、syncobj、sync_file、udmabuf、PRIME 和 GBM，在隔离 Flatpak 中用运行时自身的 Mesa 访问 VirGL | 仍需跨内核 DMA-BUF 桥接和通用 VA-API 到 MediaCodec 后端，Flatpak 尚未覆盖任意第三方运行时 |
+| P3 | 对比两条驱动的 GL CTS、Piglit、Vulkan CTS，检查 VirGL GLES，分开记录失败、内部错误、警告与不支持 | 修复剩余用例，扩展物理 GPU 和 16 KiB 设备覆盖 |
+
 ## beta 审查验收条件，2026-12-18
 
 审查基线为 `5147db7`。各项数据、测试范围和未验证场景见[真机及主机记录](verification.md)。

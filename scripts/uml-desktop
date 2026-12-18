@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -173,12 +174,90 @@ def watch():
     GLib.MainLoop().run()
 
 
+def electron_entry(app, argv, binary):
+    # Keep the publisher's command, quoting, working directory and URL field
+    # codes. Never edit the installed entry or add switches to an interpreter.
+    resources = binary.parent / 'resources'
+    if not ((resources / 'app.asar').is_file() or (resources / 'app/package.json').is_file()
+            or (binary.name == 'electron' and (resources / 'default_app.asar').is_file())):
+        return app
+    if not (binary.parent / 'icudtl.dat').is_file():
+        return app
+    switches = {arg.partition('=')[0] for arg in argv[1:]}
+    if switches.intersection(('--use-gl', '--use-angle', '--disable-gpu', '--ozone-platform',
+                              '--disable-gpu-compositing', '--disable-gpu-rasterization', '--',
+                              '--ozone-platform-hint', '--render-node-override', '--enable-vulkan')):
+        return app
+    command = app.get_commandline()
+    if '%k' in command or app.get_boolean('DBusActivatable') or not app.get_filename():
+        return app
+    entry = GLib.KeyFile()
+    entry.load_from_file(app.get_filename(), GLib.KeyFileFlags.NONE)
+    flags = '--ozone-platform=wayland --use-gl=angle --use-angle=gles-egl --enable-gpu-rasterization'
+    # Explicit render-node selection keeps Ozone on UI dispatch during
+    # shutdown. Without it in-process Viz can deadlock the Wayland thread.
+    if Path('/dev/dri/renderD128').is_char_device():
+        flags += ' --in-process-gpu --disable-vulkan --render-node-override=/dev/dri/renderD128'
+        if '--disable-features' not in switches:
+            flags += ' --disable-features=Vulkan,WaylandFractionalScaleV1'
+    entry.set_string('Desktop Entry', 'Exec', command + ' ' + flags)
+    return Gio.DesktopAppInfo.new_from_keyfile(entry) or app
+
+
+def desktop_gpu(app):
+    mode = os.environ.pop('UML_DESKTOP_GPU', 'off')
+    if mode not in ('virgl', 'vulkan') or os.environ.get('XDG_SESSION_TYPE') != 'wayland':
+        return app
+    choice = app.get_string('X-UML-GPU') or 'auto'
+    if choice not in ('auto', 'zink', 'zink-turnip') or os.environ.get('UML_GPU_MODE') == 'software':
+        return app
+    zink = choice.startswith('zink')
+    use_icd = mode == 'vulkan' and not (os.environ.get('VK_DRIVER_FILES') or os.environ.get('VK_ICD_FILENAMES'))
+    if zink and not use_icd:
+        return app
+    try:
+        _, argv = GLib.shell_parse_argv(app.get_commandline())
+        binary = Path(shutil.which(argv[0]) or argv[0]).resolve()
+        if binary.name in ('flatpak', 'snap', 'env', 'sh', 'bash') or any(
+                a.partition('=')[0] == '--disable-gpu' for a in argv):
+            return app
+        original = app
+        if not zink:
+            app = electron_entry(app, argv, binary)
+    except (GLib.Error, OSError, RuntimeError, ValueError):
+        return app
+    lib = '/usr/local/lib/uml-gpu'
+    os.environ.update(UML_VTEST_TCP='1', UML_GPU_PRESENT='wayland')
+    os.environ.setdefault('EGL_PLATFORM', 'wayland')
+    paths = []
+    if use_icd:
+        os.environ.update(VK_DRIVER_FILES=lib + '/uml14.json', VK_ICD_FILENAMES=lib + '/uml14.json',
+                          UML_VK_API='1.4', UML_VK_DRIVER='turnip' if choice == 'zink-turnip' else 'vulkan')
+        paths.append('/usr/local/lib/uml-vk14')
+    if zink:
+        for key in ('LIBGL_ALWAYS_SOFTWARE', 'GALLIUM_DRIVER', 'LIBGL_DRIVERS_PATH'):
+            os.environ.pop(key, None)
+        os.environ['MESA_LOADER_DRIVER_OVERRIDE'] = 'zink'
+    else:
+        os.environ.update(LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='virpipe', LIBGL_DRIVERS_PATH=lib)
+        # GLVND keeps linked GL symbols and eglGetProcAddress on the same
+        # dispatch table. Only ANGLE needs our window-aware private libEGL.
+        if original is not app:
+            os.environ['UML_ANGLE_WAYLAND'] = '1'
+            paths.append(lib)
+    if paths:
+        os.environ['LD_LIBRARY_PATH'] = ':'.join(paths + ([os.environ['LD_LIBRARY_PATH']]
+                                                        if os.environ.get('LD_LIBRARY_PATH') else []))
+    return app
+
+
 def launch(key):
     # GIO expands field codes and honours Path. Keep the waypipe server
     # and private session bus alive until the launched process exits.
     for identity, app in entries():
         if identity != key:
             continue
+        app = desktop_gpu(app)
         children = []
         flags = GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.DO_NOT_REAP_CHILD
         app.launch_uris_as_manager([], None, flags, None, None,

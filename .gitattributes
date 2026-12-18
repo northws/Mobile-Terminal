@@ -10,6 +10,7 @@ upstream/chromium-uml-video-trace.patch whitespace=-blank-at-eol
 upstream/mesa-uml-vtest-tcp.patch whitespace=-blank-at-eol
 upstream/virgl-uml-video-sync.patch whitespace=-blank-at-eol
 upstream/uml-sync-file.patch whitespace=-space-before-tab
+upstream/uml-vgem-syncobj.patch whitespace=-space-before-tab
 upstream/uml-vector-napi.patch whitespace=-space-before-tab
 upstream/uml-exchange-owner.patch whitespace=-space-before-tab
 upstream/uml-hostfs-getdents.patch whitespace=-space-before-tab

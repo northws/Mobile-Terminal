@@ -1,0 +1,11 @@
+diff --git a/drivers/gpu/drm/vgem/vgem_drv.c b/drivers/gpu/drm/vgem/vgem_drv.c
+index a9f5c247d..aa2311964 100644
+--- a/drivers/gpu/drm/vgem/vgem_drv.c
++++ b/drivers/gpu/drm/vgem/vgem_drv.c
+@@ -110,5 +110,5 @@
+ static const struct drm_driver vgem_driver = {
+-	.driver_features		= DRIVER_GEM | DRIVER_RENDER,
++	.driver_features		= DRIVER_GEM | DRIVER_RENDER | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
+ 	.open				= vgem_open,
+ 	.postclose			= vgem_postclose,
+ 	.ioctls				= vgem_ioctls,

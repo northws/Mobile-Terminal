@@ -72,6 +72,17 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 `upstream/tawc-resize-clock.patch` 只在尺寸改变后 900 毫秒内检查待处理的帧。如果客体已经提交画面且距离上次回调已超过一个刷新周期，TAWC 可以先处理该帧，并跳过随后到达的过期回调。呈现仍由 EGL 和 SurfaceFlinger 调度。没有新的客体提交时不会为了缩放轮询绘制。
 
+## 第三方应用的图形驱动
+
+原生 Wayland 模式下，更新后的 `/umarm-init` 和 `uml-desktop` 发布 `desktop-gpu-v1` 能力。用户点击程序坞桌面条目时，Android 按需启动本次 UML 的渲染器。服务启动成功后客体才收到 VirGL 标记。只有开启「客体 Vulkan ICD」才会为桌面条目提供 Vulkan 1.4 加载器和 ICD 路径。旧盘或渲染服务启动失败时保留原来的启动路径。控制台普通命令、X11 和内置的「Chromium」入口保持原行为。
+
+- 默认使用系统 GLVND 和私有 Mesa `virpipe`。`LIBGL_ALWAYS_SOFTWARE=1` 选择 swrast 装载器，最终渲染器以 GL 查询和真机日志为准。普通程序不加载私有的 Xlib `libGL.so.1`。
+- 对可执行文件旁有 `icudtl.dat` 和 `resources/app.asar` 或 `resources/app/package.json` 的 Electron 程序，启动器尝试 Wayland、ANGLE GLES/EGL 和 GPU 光栅化。在有 VGEM 节点的客体中使用进程内 GPU 和显式渲染节点，避免 Ozone 退出时卡住。进程内 GPU 与浏览器主进程共享地址空间，渲染页面的沙箱仍保留。程序设置的 `--disable-gpu` 优先。脚本包装器、D-Bus 激活、含 `%k` 或自带 GL 或 Ozone 参数的命令不能保证自动适配。启动器不改安装文件。
+- 将发行包的 `.desktop` 文件复制到 `~/.local/share/applications/`，保持同名，在 `[Desktop Entry]` 中设置 `X-UML-GPU=software` 可退出自动加速。`X-UML-GPU=zink` 选择系统 Vulkan，`X-UML-GPU=zink-turnip` 选择 Turnip。Zink 要求开启 ICD 且 Debian 的 `libgl1-mesa-dri` 包含 `zink_dri.so`。设置仅影响下次启动。移除该键恢复默认。不要为所有应用全局设置 `LD_LIBRARY_PATH`。
+- 使用命令行时先在程序坞点击「VirGL 加速」。`uml-wayland uml-gpu --zink turnip PROGRAM` 使用 Zink。`uml-wayland uml-gpu --flatpak APP_ID` 对这一次运行授予 `/tmp/.virgl_test` 的只读挂载，套接字本身允许双向传输 GPU 命令。只对可信应用启用。运行时要自带支持 `virpipe` 的 Mesa，图形窗口需应用已有 Wayland 权限。启动器优先选择用户级安装，不写持久 override，不自动扩大普通 Flatpak 条目的权限。
+
+内核沿用 `upstream/revisions.env` 固定的 Linux UML `32e5e10b81d8882bdaf77b71e4106a941840c750` 和原许可证。构建开启 DMA、I/O 仿真、DRM、VGEM 和 udmabuf。补丁 `upstream/uml-vgem-syncobj.patch` 为 VGEM 开启 DRM 核心已有的二进制和时间线同步对象。`renderD128` 与 `/dev/udmabuf` 仅向 `desktop` 组开放。它们提供客体内存与同步对象，Adreno 仍由 Android 渲染进程访问。客体 DMA-BUF 文件描述符不能直接跨内核传给 Android。现有 Chromium 专用 MediaCodec 通道也不能当作通用 VA-API 驱动使用。
+
 ## 升级 beta13 桌面
 
 更新 APK 不会改写已有 ext4。以下离线包适用于原版 beta13 Debian 12 ARM64 盘，提供新版控制台、程序坞和 Docker 脚本。若先前自行修改过 PID 1、Docker 脚本、用户或 sudo 权限，请手动合并。升级会授予 `desktop` 免密 sudo 和 Docker 管理权限。旧文件保留在 `/root`，可用 `sudo` 访问。
@@ -169,7 +180,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展和 Docker 测试工具。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-Beta17 的 Vulkan 更新用 `wayland-gpu-v17r8` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4`、`wayland-gpu-v17r5`、`wayland-gpu-v17r6` 或 `wayland-gpu-v17r7` 的早期 Beta17 测试盘也会收到升级提示。较早的 `v17r8` 测试盘可能没有新提示，若要启用本版 Chromium 的默认 AHB 路径，也需要手动更新客体工具。请在构建机把 `APK` 设为包含最终 Chromium ARM64 归档的 Beta17 安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。更新客体工具后，仍需自行选择是否[安装重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+本轮还会检查 `desktop-gpu-v1`，只有旧版 Vulkan 标记的磁盘也需要升级。Beta17 的 Vulkan 更新用 `wayland-gpu-v17r8` 标记识别新版工具。Beta13 至 Beta16 和使用 `wayland-gpu-v17`、`wayland-gpu-v17r2`、`wayland-gpu-v17r3`、`wayland-gpu-v17r4`、`wayland-gpu-v17r5`、`wayland-gpu-v17r6` 或 `wayland-gpu-v17r7` 的早期 Beta17 测试盘也会收到升级提示。较早的 `v17r8` 测试盘可能没有新提示，若要启用本版 Chromium 的默认 AHB 路径，也需要手动更新客体工具。请在构建机把 `APK` 设为包含最终 Chromium ARM64 归档的 Beta17 安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。更新客体工具后，仍需自行选择是否[安装重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -185,19 +196,19 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '9184ca159bbfe9f8b3b19a006e90e7be6d4860f4a71f09fb5fd33760cd409e34  virgl-guest.tar' | sha256sum -c -
-    echo '0eed302c0a59f95fdb82d1d0301eb1ca977a245d2d56ee02d39d3eec5b51d3a4  wayland-guest.tar' | sha256sum -c -
+    echo '28bda35c5b51e339791b49c3a8b476bc6a0c9609c0f708efab1ff58a84a48096  virgl-guest.tar' | sha256sum -c -
+    echo '65852d96db54b0ea1c7499b45ff349bfb3a4dbe46ee08b41100be47b1d0f1bd2  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init
     bash -n uml-wayland
-    test ! -e /umarm-init.before-wayland-beta17-browser
+    test ! -e /umarm-init.before-wayland-desktop-v1
     mkdir gpu
     tar xf virgl-guest.tar -C gpu
     bash gpu/install.sh
     command -v socat
     install -m 755 uml-waypipe uml-wayland uml-docker-hello /usr/local/bin/
-    ln /umarm-init /umarm-init.before-wayland-beta17-browser
+    ln /umarm-init /umarm-init.before-wayland-desktop-v1
     install -m 755 umarm-init /umarm-init.next
     mv -T /umarm-init.next /umarm-init
     sync
@@ -413,7 +424,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '9184ca159bbfe9f8b3b19a006e90e7be6d4860f4a71f09fb5fd33760cd409e34  virgl-guest.tar' | sha256sum -c -
+    echo '28bda35c5b51e339791b49c3a8b476bc6a0c9609c0f708efab1ff58a84a48096  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

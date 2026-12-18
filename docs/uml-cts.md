@@ -2,6 +2,32 @@
 
 这组测试在同一台 Linux 主机上使用同一份 `deqp-vk`。第一轮由 Vulkan 加载器直接调用 Lavapipe，第二轮由加载器调用项目的客体 ICD，再由独立渲染器进程调用 Lavapipe。两次运行使用各自的 QPA 日志，脚本比较用例名称并分开统计 `Pass`、`Fail` 和 `NotSupported`。这能定位 ICD 的封送和能力报告问题。Android 驱动的结果要在 UML 真机中单独核对。
 
+## 桌面 OpenGL 和 GLES
+
+`test-uml-gl.py` 在 ARM64 客体中运行外置测试。GLES 2 使用 VirGL，桌面 GL 依次测试 Zink 加系统 Vulkan 和 Zink 加 Turnip。两个 CTS 子集都使用 128×128 pbuffer 与 `rgba8888d24s8ms0`。默认 framebuffer 配置差异曾导致颜色和深度测试误报。脚本核对 QPA 会话、用例数量和结果，Piglit 还检查进程超时与像素差异，兼容性警告单独列出。运行完整矩阵时现有失败会产生非零退出码。
+
+- Mesa CI `registry.freedesktop.org/mesa/mesa/debian/arm64_test-gl@sha256:53c79c41b32a934d214f41ff78bbae6bf64ed34e73b90304a55722d33592d0ca`。`glcts` SHA-256 为 `d2cb1f6b8b072d0285e90b3e994b6e40725fc56a7c14bcf061a3fe996d3db29f`，`deqp-gles2` 为 `654cba175df0712a6d33bb1c0940d82806fdadc795a469dc14c0f756e173e083`。
+- Debian Bookworm ARM64 `piglit` 版本 `0~git20220119-124bca3c9-1`，`libwaffle-1-0` 版本 `1.7.0-2`。将脚本列出的 `gl-*` 可执行文件和两个 CTS 程序放在同一测试目录，保留 CTS 配套数据，`libpiglitutil*.so*`、`libwaffle*.so*` 放入该目录的 `lib/`。脚本目录保留 `uml-vulkan/cts.py`。
+- Vulkan 使用下表 ARM64 工具。`imageless` 对应 `dEQP-VK.imageless_framebuffer.*`，验证创建时描述附件、开始 render pass 时绑定视图的路径。可在构建机运行 `WARP_TEST_VK_CTS=/path/to/deqp-vk WARP_VK_CTS_SET=imageless bash scripts/test-uml-vulkan`。
+
+在 Linux 构建机安装 ARM64 交叉编译器以及目标平台 GBM 和 libdrm 开发文件。在测试目录中编译后，仅把测试文件复制到隔离盘。
+
+```sh
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror scripts/test-uml-drm.c -lgbm -o test-uml-drm
+```
+
+在平板启用原生 Wayland 和客体 Vulkan ICD，启动「VirGL 加速」。以 `desktop` 执行以下检查，`suite` 为上述测试目录，`results` 必须尚未创建。可加 `--suite gles`、`--suite gl` 或 `--suite piglit` 单独运行。
+
+```sh
+./test-uml-drm
+python3 -I scripts/test-uml-desktop.py /usr/local/bin/uml-desktop
+python3 -I scripts/test-uml-desktop-gpu.py
+LD_LIBRARY_PATH="$PWD/suite/lib" python3 -I scripts/test-uml-gl.py suite results
+python3 -I scripts/uml-vulkan/cts.py --check-qpa results/vulkan.qpa --against results/turnip.qpa
+```
+
+本轮结果与剩余用例见[验证记录](verification.md)。这些是指定版本的子集，不能用于宣称 OpenGL、GLES 或 Vulkan 完整一致性认证。
+
 ## 工具来源
 
 本轮使用 [Khronos VK-GL-CTS 1.4.1.1](https://github.com/KhronosGroup/VK-GL-CTS/tree/vulkan-cts-1.4.1.1) 的 Mesa CI 构建，启动时报告 `3299a07b86cf0b15f86d1a441e323e515b15f255`。镜像内 `deqp-vk/deqp-vk-version` 记录一处 Mesa CI 补丁 `Stop querying device address from unbound buffers`。本项目没有修改 CTS 用例。工具和运行数据不随 APK 分发。CTS 子集及验证层通过均不能认定 Vulkan 一致性认证通过。

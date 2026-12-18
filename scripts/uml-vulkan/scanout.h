@@ -19,7 +19,7 @@ struct scan_slot {
     PFN_vkGetSemaphoreFdKHR export_fd;
     int retired;
     uint32_t family, w, h, frames;
-    bool pending, acquired;
+    bool pending, acquired, alpha;
 };
 static struct scan_slot slots[SCAN_SLOTS];
 
@@ -302,7 +302,7 @@ static VkResult present_scan(struct scan_slot *s, VkQueue queue, uint32_t n, VkS
     } else if ((result = DRIVER(vkWaitForFences)(s->device, 1, &s->submitted, VK_TRUE, 3000000000ull))) return result;
     if (getrandom(key, 16, 0) != 16) fail();
     key[0] |= 1;
-    uint32_t header[] = {key[0], s->w, s->h, 0x574c0000u, key[1], key[2], key[3]};
+    uint32_t header[] = {key[0], s->w, s->h, 0x574c0000u | s->alpha, key[1], key[2], key[3]};
     // The Wayland source rectangle stays at the visible height. Only the
     // Android importer needs the physical texture height to normalize UVs.
     if (turnip && (s->h & 15u)) header[3] |= 8u;
@@ -325,9 +325,12 @@ static void scanout(uint32_t op) {
     VkDevice d = (VkDevice)device->handle;
     struct scan_reply reply = {.status = VK_ERROR_FEATURE_NOT_PRESENT};
     if (op == SCAN_ALLOC || op == SCAN_ALLOC_BGRA) {
+        bool alpha = (r.usage & UML_SCAN_ALPHA) != 0;
+        r.usage &= ~UML_SCAN_ALPHA;
+        if (alpha && !desktop_api) fail();
         if (!r.width || r.width > 4096 || !r.height || r.height > 4096 || r.family >= 32 ||
             (r.usage & ~UML_WSI_USAGE)) fail();
-        if (r.width * r.height > 8388608u) {
+        if ((alpha && turnip && (r.height & 15u)) || r.width * r.height > 8388608u) {
             reply.status = VK_ERROR_FORMAT_NOT_SUPPORTED;
             output(&reply, sizeof(reply));
             return;
@@ -335,7 +338,7 @@ static void scanout(uint32_t op) {
         for (unsigned i = 0; i < SCAN_SLOTS && device->scan; ++i) {
             struct scan_slot *s = slots + i;
             if (s->device) continue;
-            *s = (struct scan_slot){.device = d, .family = r.family, .w = r.width, .h = r.height, .retired = -1};
+            *s = (struct scan_slot){.device = d, .family = r.family, .w = r.width, .h = r.height, .retired = -1, .alpha = alpha};
             reply.status = init_scan(s, r.usage, device->sync_fd, op == SCAN_ALLOC_BGRA ? device->gpu : NULL);
             if (reply.status) free_scan(s);
             else reply.image = store((uintptr_t)app_image(s), T_VkImage);
