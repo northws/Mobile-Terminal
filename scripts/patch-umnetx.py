@@ -21,10 +21,6 @@ replacements = (
         '    const bool bridge = c.h_ip == g_gw_ip && c.h_port >= 4050 && c.h_port <= 4053;\n'
         '    size_t chunk_limit = (bridge ? BRIDGE_MTU : MTU) - IP_HLEN_MIN - TCP_HLEN_MIN;',
     ),
-    (
-        '        size_t mss = (size_t)MAX_FRAME - ETH_HLEN - IP_HLEN_MIN - TCP_HLEN_MIN;',
-        '        size_t mss = MTU - IP_HLEN_MIN - TCP_HLEN_MIN;',
-    ),
     # A SYN without an MSS option makes Linux use 536-byte IPv4 segments.
     # Match the MTU of vec0, particularly for Chromium texture transfers.
     (
@@ -136,5 +132,41 @@ if 'struct UdpFlow {' not in source:
         for (const auto &flow : udp_flows)
             pfds.push_back({flow.fd, POLLIN, 0});
 ''' + poll).replace(service, '        udp_poll(pfds, udp_base);\n' + service)
+
+# Keep the upstream CLI and frame encoder. Replace the unfinished inbound
+# relay and snapshot poll slots before accepting additional connections.
+if 'static short forward_events(' not in source:
+    source = source.replace('#include <arpa/inet.h>', '#include <algorithm>\n#include <arpa/inet.h>')
+    begin = source.index('    bool syn_sent = false;', source.index('struct FwdConn {'))
+    end = source.index('    bool established = false;', begin)
+    source = source[:begin] + """    bool host_eof = false, guest_fin = false, write_closed = false;
+    time_t retry = 0;
+""" + source[end:]
+    begin = source.index('/*\n * Set up the listening sockets described by --forward.')
+    end = source.index('static void handle_tcp(', begin)
+    forward = Path(__file__).with_name('umnetx-forward.inc').read_text(encoding='utf-8')
+    source = source[:begin] + forward + '\n' + source[end:]
+    begin = source.index('    /* Bring up any --forward listeners')
+    end = source.index('    g_chan = accept_uml(', begin)
+    source = source[:begin] + source[end:]
+    listen = '    int listen_fd = listen_on(listen_path);'
+    if source.count(listen) != 1:
+        raise SystemExit('unexpected umnetx listener setup')
+    source = source.replace(listen, '    if (!g_fwd.empty()) setup_forwards();\n' + listen)
+    begin = source.index('        for (FwdConn &fc : g_fwdconn)')
+    end = source.index('        size_t udp_base', begin)
+    source = source[:begin] + """        size_t polled_forwards = g_fwdconn.size();
+        for (const FwdConn &fc : g_fwdconn) {
+            short events = forward_events(fc);
+            pfds.push_back({events ? fc.host_fd : -1, events, 0});
+        }
+
+""" + source[end:]
+    begin = source.index('            size_t ci = fwd_conn_base;')
+    end = source.index('            /* Reap finished forwarded flows.', begin)
+    source = source[:begin] + """            for (size_t i = 0; i < polled_forwards; ++i)
+                forward_service(g_fwdconn[i], pfds[fwd_conn_base + i].revents);
+
+""" + source[end:]
 
 source_path.write_text(source, encoding='utf-8', newline='')

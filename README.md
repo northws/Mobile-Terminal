@@ -2,13 +2,20 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
-## beta 软键盘和桌面应用
+## v0.4.0 端口映射与应用图标
+
+[下载 ARM64 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v0.4.0) · [验证记录](docs/verification.md)
+
+- UML 关机后，打开「设置 → 端口映射」，把 Android 端口 `18081` 映射到 UML 端口 `8080`。启动 UML 后，本机浏览器可用 `http://127.0.0.1:18081` 访问监听 `10.0.2.15:8080` 的网页服务。仅支持本机 IPv4 TCP，其他 Android 应用也能访问。详见[示例与排错](docs/uml-runtime.md#端口映射)。
+- 程序坞会在 Adwaita 和 Breeze 的更多目录查找图标。Konsole 和 KDE 系统设置在旧盘缺少图标时也能显示终端和齿轮图标。以上两项直接升级 APK 即可使用。
+
+## 软键盘和桌面应用
 
 UML 原生 Wayland 现在支持 Qt 5 的 `text-input-v2`。打开 Konsole，点窗口操作里的「显示软键盘」，可以切换中英文、选择拼音候选并用回车执行命令。KDE 系统设置搜索框和 GTK Mousepad 也已在荣耀平板上验证。更新 APK 即可使用合成器的输入修复，无需重装 Qt 或 Debian。
 
 已有盘要使用 GTK 门户启动修复、程序坞入口识别、Turnip 大窗口回退和 VA-API 恢复，请[更新客体工具](docs/uml-runtime.md#旧盘启用原生-wayland)并重启 UML。Chromium 的切流重试需要[新版 ARM64 浏览器](docs/uml-chromium.md#在已有测试盘上试用)。新离线镜像已包含这些组件。完整测试条件与边界见[验证记录](docs/verification.md)。
 
-## beta 桌面 GPU 兼容性
+## 桌面 GPU 兼容性
 
 在 UML 原生 Wayland 下，从程序坞启动新安装的普通桌面应用会按需启动 VirGL。启动器可识别带标准资源目录的 ARM64 Electron 包。荣耀 MagicPad3 Pro 上的原版 VS Code 1.151.0 已通过窗口直显测试，Electron 45.7.0 探针通过 WebGL 1/2 像素校验。第三方应用仍受自身启动器、沙箱和运行库限制。
 
@@ -20,7 +27,7 @@ UML 原生 Wayland 现在支持 Qt 5 的 `text-input-v2`。打开 Konsole，点�
 
 安装了带 VA-API 的 FFmpeg 后，可用 `uml-gpu --vaapi` 单独试用 [H.264 硬件解码](docs/uml-runtime.md#实验性-va-api-解码)。当前限单参考帧、无重排的 Constrained Baseline，输出 NV12。Chromium 保留独立的 AHB 路径。构建运行 `bash scripts/build-uml-gpu`，再按原流程构建 UML 镜像和 APK。完整包和已有测试盘的结果见[验证记录](docs/verification.md)。
 
-## beta 性能更新
+## 性能更新
 
 此前的 beta 修复了视频切流、文件交换描述符泄漏、Vulkan 非一致映射、PTY 挂断空转、后端切换、快捷方式和独立播放窗口。终端按显示列编辑中文，合并普通 CRLF 事件并复用历史输出排版。荣耀 MagicPad3 Pro 上，异步和 ACK 各通过 100 次切流。两轮 10 分钟 1080p60 MP4 历史测试分别丢了 539/36,000 帧（第一轮，1.50%）和 232/36,000 帧（第二轮，0.64%）。构建和运行条件不同，不能从这两组数值推断某一项优化的收益。本轮复测了切流。[逐项验证记录](docs/verification.md)包含测试限制和调度对照。
 
@@ -30,9 +37,7 @@ UML 原生 Wayland 现在支持 Qt 5 的 `text-input-v2`。打开 Konsole，点�
 
 Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和 ThinLTO 构建 ARM64 终端后端。Release 另启用 R8、资源压缩和 Baseline Profile。改动原生组件后，先用 `bash scripts/build-debug` 生成配套库和模板，再按下方步骤构建 Release。测试命令为 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`，视频同步可单独用 `bash scripts/test-uml-video-sync` 验证。
 
-## v0.3.0 正式版
-
-[下载 ARM64 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v0.3.0) · [验证记录](docs/verification.md)
+## 安装与升级
 
 首次启动选择 Linux 环境。两份 Debian 独立保存，文件通过系统选择器交换。「设置 → Linux 环境」切换前请保存工作，应用会先关闭当前会话和服务。
 
@@ -41,7 +46,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
 
-从 v0.2.15 升级请先关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境可继续使用。`dev.warpterminal.mobile.beta` 为独立应用，正式版不会接管其数据。请在卸载 beta 前导出所需文件。
+从 v0.2.15 或 v0.3.0 升级请先关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境可继续使用。`dev.warpterminal.mobile.beta` 为独立应用，正式版不会接管其数据。请在卸载 beta 前导出所需文件。
 
 ### 界面和设置
 
@@ -53,7 +58,7 @@ Jetpack Compose Material 3 界面默认白底、天蓝色强调色。在手机�
 
 ### UML 与图形应用
 
-beta 新装的 UML Debian 默认使用 systemd，预装 Flatpak 和桌面门户。关机后可在「资源与磁盘」切换启动方式。已有虚拟盘保持原样，详见[启动方式和旧盘升级](docs/uml-runtime.md#systemd-与-flatpak)。
+新装的 UML Debian 默认使用 systemd，预装 Flatpak 和桌面门户。关机后可在「资源与磁盘」切换启动方式。已有虚拟盘保持原样，详见[启动方式和旧盘升级](docs/uml-runtime.md#systemd-与-flatpak)。
 
 新盘以 `desktop` 登录，可免密运行 `sudo` 并属于 `docker` 组，只运行可信应用。`~/Downloads` 对应 `/host/Downloads`。点程序坞的 Docker 启动服务后可执行 `docker run --rm hello-world`，首次拉取需要联网。关闭窗口后仍可回到客体。可从前台通知、设置或控制台 `exit` 正常关机。
 

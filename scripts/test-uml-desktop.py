@@ -39,6 +39,14 @@ with tempfile.TemporaryDirectory() as temp:
     for hidden in ('NoDisplay', 'Hidden', 'Terminal'):
         desktop.write_text(body + hidden + '=true\n')
         assert scan() == []
+    for section, name in [('Adwaita/48x48/legacy', 'utilities-terminal'),
+                          ('Adwaita/48x48/categories', 'preferences-system'),
+                          ('breeze/apps/48', 'custom-breeze')]:
+        folder = root / 'icons' / section
+        folder.mkdir(parents=True)
+        (folder / (name + '.svg')).write_bytes(icon.read_bytes())
+        desktop.write_text(body.replace(str(icon), name))
+        assert scan()[0]['icon'] == row['icon']
     desktop.unlink()
     assert scan() == []
     assert subprocess.run([*launcher, 'launch', key], stderr=subprocess.DEVNULL).returncode != 0

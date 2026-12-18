@@ -73,6 +73,17 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         preferences.edit().putBoolean("nativeWayland", enabled).apply()
     }
 
+    var ports by mutableStateOf(UmlPort.restore(preferences.getString("portMappings", null)))
+        private set
+    var boundPorts by mutableStateOf<Set<Int>?>(null)
+        private set
+
+    fun setPortsWhileStopped(value: List<UmlPort>) {
+        if (running() || !UmlPort.valid(value)) return
+        ports = value.toList()
+        preferences.edit().putString("portMappings", UmlPort.encode(ports)).apply()
+    }
+
     var systemd by mutableStateOf(preferences.getBoolean("systemd", true))
         private set
 
@@ -215,11 +226,15 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         val umlSocket = File(runtimeDir, "uml.sock")
         val netLog = File("/dev/null")
         val umlLog = File(runtimeDir, "uml-kernel.log")
-        val helper = ProcessBuilder(network.path, "--listen", netSocket.path)
+        val forwards = UmlPort.arguments(ports)
+        val portStatus = File(runtimeDir, "bound-ports")
+        portStatus.delete()
+        val helper = ProcessBuilder(listOf(network.path, "--listen", netSocket.path) + forwards)
             .directory(runtimeDir)
             .redirectErrorStream(true)
             .redirectOutput(netLog)
             .apply {
+                if (forwards.isNotEmpty()) environment()["UMNETX_PORT_STATUS"] = portStatus.path
                 environment()["UMNETX_LOG_PATH"] = netLog.path
                 environment()["UMNETX_WAKE_PATH"] = wakeSocket.path
                 environment()["UMNETX_MEDIA_PATH"] = mediaSocket.path
@@ -239,6 +254,12 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
             helper.destroyForcibly()
             networkProcess = null
             throw IOException("umnetx 未能建立 BESS 监听 socket。请重新启动。")
+        }
+        // The relay finishes its private status file before creating net.sock.
+        if (forwards.isNotEmpty()) {
+            boundPorts = runCatching { portStatus.readLines().mapNotNull { it.toIntOrNull() }.toSet() }
+                .getOrDefault(emptySet())
+            portStatus.delete()
         }
         val kernelArguments = listOf(kernel.path) + resources.kernelArgs + listOf(
             "seccomp=auto",
@@ -477,6 +498,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
         networkProcess?.destroy()
         networkProcess = null
         cleanupSockets()
+        boundPorts = null
         active = false
     }
 

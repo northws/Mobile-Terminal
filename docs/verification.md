@@ -1,5 +1,25 @@
 # Mobile Terminal 验证记录
 
+## v0.4.0 程序坞与端口映射，2026-12-19
+
+在 `d98c1a3` 上修改。使用荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17/API 37，Adreno 840，4 KiB 页）的 `dev.warpterminal.mobile.beta.preview` 隔离包和已有 UML Debian 12 磁盘，4 核、2 GiB、16 GiB、systemd、原生 Wayland。未覆盖平板正式包或其磁盘。未复测新盘首次安装、模拟器、16 KiB 设备和其他厂商机型。
+
+| 检查 | 结果 |
+| --- | --- |
+| 旧盘图标 | 旧 `apps.json` 中 Konsole 和 KDE System Settings 的图标均为空。仅升级 Android 隔离包后，程序坞分别显示终端和齿轮图标。 |
+| 主题图标 | 以 `desktop` 执行 `test-uml-desktop.py` 和 `test-uml-desktop-gpu.py`，覆盖主题目录、图标更新、应用增删及 GIO 启动。校验新旧文件摘要后，只更新隔离盘的 `uml-desktop`。重启后查看程序坞，终端和工具图标均来自 Adwaita，解码后 PNG 分别为 6813 和 18940 字节。 |
+| 规则管理 | 通过「设置 → 端口映射」新增规则，重复端口出现提示。预先占用本机 18082，启动 UML 后看到该规则监听失败，18081 仍在监听。运行时修改被禁用。关机后 18081 拒绝连接。将第一条改为 18083，停用第二条，重启应用和 UML，18083 恢复监听，18082 拒绝连接。删除测试规则，正常关机，ext4 clean。 |
+| 真实 TCP 数据 | Android `toybox nc` 访问 `127.0.0.1:18081`，经 umnetx 进入 `10.0.2.15:18080` 的临时 Python HTTP 服务，未使用 ADB 转发。两次并发 GET 各 1,114,112 字节。POST 2,097,169 字节随机数据，客体 SHA-256 与发送端一致，反序响应逐字节匹配。首次测试服务在 POST 线程结束前退出，改为等待工作线程后整组通过。已清理测试文件。 |
+| 主机和真机回归 | `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host` 通过，含 BESS 零窗口恢复、握手、冲突、重复段、双向 160 KiB、半关闭、DNS/UDP 和显示连接。主机驱动不支持的部分外部信号量与 fence 用例跳过。另用 Node.js 和隔离 Xvfb 补跑 Electron 退出、Chromium 统计与 XCB 像素用例，均通过。Release JVM 45 项通过，隔离包 `GraphicsAccelerationTest` 和 `ReviewRegressionTest` 共 11 项通过。 |
+
+正式包通过 `scripts/build-release`、`apksigner verify`、`zipalign -c -P 16 4`、`scripts/verify-uml-apk.py --release`。`dev.warpterminal.mobile`，versionCode 36、versionName 0.4.0，minSdk 29、targetSdk 36，ARM64，未开启调试。沿用 v0.3.0 的 Android Debug 证书，APK Signature Scheme v3。正式包的验收范围为构建、单元测试、签名与静态检查，平板功能测试使用隔离包。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| [正式 APK](https://github.com/northws/Mobile-Terminal/releases/tag/v0.4.0)，1,161,383,847 字节 | `501b7dd26673339cd0e57183fb1b328ce1f1e4359d17829469b236bb2df81928` |
+| 正式版 `debian-docker.imgz` | `c0023d33e988c541ed3596f53bf3c99c9363e4eaaef2edf4f3cb5efa88d59342` |
+| 平板隔离调试 APK | `bde323c0878c960a0afdd82718c798c2f9c7cbc48592ca01929176b91dd27c06` |
+
 ## Qt 软键盘和增量审查，2026-12-19
 
 基线为 `cec37518b70eb060f891a800001c362024241636`。荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17/API 37，Adreno 840，4 KiB 页），`dev.warpterminal.mobile.beta.preview`，UML 4 核、2 GiB、16 GiB、systemd、原生 Wayland、客体 Vulkan ICD。复用已有隔离盘，核对旧文件和待安装文件摘要后原子更新 `/umarm-init`、`uml-desktop`、ICD、VA 驱动、Chromium 主程序与归档摘要。保留 Konsole、KDE 和用户目录。没有复测模拟器、新盘首次安装、X11 输入法、其他机型或 Qt 6。

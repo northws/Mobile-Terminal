@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -16,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -23,6 +27,7 @@ private enum class Section(val label: String, val icon: ImageVector) {
     Appearance("外观与输入", Icons.Default.Edit),
     Linux("Linux 环境", Icons.Default.Home),
     Resources("资源与磁盘", Icons.Default.Build),
+    Ports("端口映射", Icons.Default.Share),
     Gpu("图形与显示", Icons.Default.PlayArrow),
     Apps("应用启动", Icons.AutoMirrored.Filled.List),
     About("关于", Icons.Default.Info),
@@ -48,7 +53,7 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
     val backend = service.backendChoice
     val sections = Section.entries.filter {
         when (it) {
-            Section.Resources -> backend == LinuxBackendChoice.UML
+            Section.Resources, Section.Ports -> backend == LinuxBackendChoice.UML
             Section.Apps -> backend == LinuxBackendChoice.TAWCROOT
             Section.Gpu, Section.Linux -> backend != null
             else -> true
@@ -94,6 +99,7 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                             Section.Appearance -> AppearanceControls(appearance, change)
                             Section.Linux -> EnvironmentSettings(service, installGraphics, installSudo, shutdownUml)
                             Section.Resources -> ResourceSettings(service, shutdownUml)
+                            Section.Ports -> PortSettings(service, shutdownUml)
                             Section.Gpu -> DisplaySettings(service, shutdownUml)
                             Section.Apps -> AppSettings(service.graphics, apps, scanFailed, retry)
                             Section.About -> {
@@ -197,6 +203,89 @@ private fun ResourceSettings(service: TerminalService, shutdown: () -> Unit) {
         }
     }
     if (uml.running()) ShutdownAction(shutdown)
+}
+
+@Composable
+private fun PortSettings(service: TerminalService, shutdown: () -> Unit) {
+    val uml = service.uml
+    val ports = uml.ports
+    val editable = !uml.running() && service.installation !is Installation.Working && service.pendingBackend == null
+    var editing by rememberSaveable { mutableStateOf<Int?>(null) }
+    var deleting by rememberSaveable { mutableStateOf<Int?>(null) }
+    SectionTitle("Android 本机 → UML · TCP")
+    Notice("本机应用可通过 127.0.0.1 访问映射端口。请让 Debian 服务监听 10.0.2.15 或 0.0.0.0。")
+    if (uml.running()) {
+        Notice("关闭 UML 后可修改规则，下次启动时生效。")
+        ShutdownAction(shutdown)
+    }
+    ports.forEach { port ->
+        val bound = uml.boundPorts
+        val failed = port.enabled && bound != null && port.host !in bound
+        val state = when {
+            !port.enabled -> "已停用"
+            failed -> "监听失败，请检查端口是否被占用"
+            bound != null -> "正在监听"
+            else -> "下次启动时启用"
+        }
+        ListItem(headlineContent = { Text("${UmlPort.LOOPBACK}:${port.host} → ${UmlPort.GUEST_IP}:${port.guest}") },
+            supportingContent = { Text(state, color = if (failed) MaterialTheme.colorScheme.error else LocalContentColor.current) },
+            trailingContent = {
+                Switch(checked = port.enabled, enabled = editable, onCheckedChange = { enabled ->
+                    uml.setPortsWhileStopped(ports.map { if (it == port) it.copy(enabled = enabled) else it })
+                }, modifier = Modifier.semantics { contentDescription = "启用端口 ${port.host}" })
+            })
+        if (editable) Row(Modifier.padding(horizontal = 8.dp)) {
+            TextButton(onClick = { editing = port.host }) { Text("编辑") }
+            TextButton(onClick = { deleting = port.host }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+        }
+        HorizontalDivider()
+    }
+    if (!editable) return
+    if (ports.size == UmlPort.LIMIT) Notice("最多可保存 ${UmlPort.LIMIT} 条规则。")
+    else Button({ editing = 0 }, Modifier.padding(16.dp)) {
+        Icon(Icons.Default.Add, null)
+        Spacer(Modifier.width(8.dp))
+        Text("添加映射")
+    }
+    editing?.let { host ->
+        val old = ports.find { it.host == host }
+        PortEditor(old, ports, { editing = null }) { updated ->
+            uml.setPortsWhileStopped(if (old == null) ports + updated else ports.map { if (it == old) updated else it })
+            editing = null
+        }
+    }
+    deleting?.let { host ->
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除端口 $host 的映射？") },
+            confirmButton = { TextButton(onClick = {
+                uml.setPortsWhileStopped(ports.filterNot { it.host == host })
+                deleting = null
+            }) { Text("删除") } }, dismissButton = { TextButton({ deleting = null }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun PortEditor(old: UmlPort?, ports: List<UmlPort>, dismiss: () -> Unit, save: (UmlPort) -> Unit) {
+    var host by rememberSaveable(old?.host) { mutableStateOf(old?.host?.toString().orEmpty()) }
+    var guest by rememberSaveable(old?.host) { mutableStateOf(old?.guest?.toString().orEmpty()) }
+    val h = host.toIntOrNull() ?: 0
+    val g = guest.toIntOrNull() ?: 0
+    val duplicate = ports.any { it.host == h && it != old }
+    val validHost = h in UmlPort.HOST_RANGE && !duplicate
+    val validGuest = g in UmlPort.GUEST_RANGE
+    val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
+    AlertDialog(onDismissRequest = dismiss, title = { Text(if (old == null) "添加映射" else "编辑映射") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(host, { if (it.length <= 5 && it.all(Char::isDigit)) host = it },
+                label = { Text("Android 端口") }, singleLine = true, keyboardOptions = numbers,
+                isError = host.isNotEmpty() && !validHost,
+                supportingText = { Text(if (duplicate) "此端口已有规则" else "1024–65535") })
+            OutlinedTextField(guest, { if (it.length <= 5 && it.all(Char::isDigit)) guest = it },
+                label = { Text("UML 端口") }, singleLine = true, keyboardOptions = numbers,
+                isError = guest.isNotEmpty() && !validGuest, supportingText = { Text("1–65535") })
+        }
+    }, confirmButton = {
+        TextButton({ save(UmlPort(h, g, old?.enabled ?: true)) }, enabled = validHost && validGuest) { Text("保存") }
+    }, dismissButton = { TextButton(dismiss) { Text("取消") } })
 }
 
 @Composable

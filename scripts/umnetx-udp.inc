@@ -11,7 +11,7 @@ struct UdpFlow {
 };
 static std::vector<UdpFlow> udp_flows;
 
-static int64_t udp_now()
+static int64_t relay_now()
 {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -32,7 +32,7 @@ static bool udp_start(UdpFlow &flow, const uint8_t *data, size_t size)
         if (connect(fd, (sockaddr *)&to, sizeof(to)) == 0 &&
             send(fd, data, size, 0) == (ssize_t)size) {
             flow.fd = fd;
-            flow.deadline = udp_now() + (dns ? 3000 : 30000);
+            flow.deadline = relay_now() + (dns ? 3000 : 30000);
             return true;
         }
         close(fd);
@@ -63,7 +63,7 @@ static void handle_udp(const uint8_t *ip, size_t iplen, const Mac &mac)
             if (old.src == flow.src && old.dst == flow.dst &&
                 old.sport == flow.sport && old.dport == flow.dport) {
                 if (send(old.fd, data, size, 0) == (ssize_t)size)
-                    old.deadline = udp_now() + 30000;
+                    old.deadline = relay_now() + 30000;
                 return;
             }
         }
@@ -80,7 +80,7 @@ static void udp_reply(const Mac &src_mac, uint32_t src_ip, uint32_t dst_ip,
 
 static void udp_poll(const std::vector<pollfd> &pfds, size_t base)
 {
-    const int64_t now = udp_now();
+    const int64_t now = relay_now();
     // Run before accepting guest packets, in reverse order so erasure cannot
     // change the correspondence between descriptors and flows still to visit.
     for (size_t i = udp_flows.size(); i-- > 0;) {

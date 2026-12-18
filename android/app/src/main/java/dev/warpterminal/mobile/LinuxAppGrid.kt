@@ -57,6 +57,37 @@ internal enum class Builtin(val title: String, val monogram: String, val tint: C
     Docker("Docker", "D", Color(0xFF78A9FF)),
 }
 
+// An older disk may still send an empty icon. Match the desktop ID digest
+// used by uml-desktop so localized names do not affect the fallback.
+private fun desktopId(name: String) = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(name.toByteArray()).joinToString("") { "%02x".format(it) }
+private val konsoleId = desktopId("org.kde.konsole.desktop")
+private val settingsIds = setOf(desktopId("kdesystemsettings.desktop"), desktopId("systemsettings.desktop"),
+    desktopId("org.kde.systemsettings.desktop"))
+
+@Composable
+private fun DesktopIconFallback(app: LinuxApp) {
+    val terminal = app.umlPng != null && app.id == konsoleId
+    val settings = app.umlPng != null && app.id in settingsIds
+    Surface(Modifier.size(56.dp), shape = MaterialTheme.shapes.large,
+        color = if (terminal) Color(0xFF263445) else MaterialTheme.colorScheme.primaryContainer) {
+        Box(contentAlignment = Alignment.Center) {
+            when {
+                terminal -> Canvas(Modifier.size(32.dp)) {
+                    val unit = size.width / 32
+                    fun point(x: Int, y: Int) = androidx.compose.ui.geometry.Offset(x * unit, y * unit)
+                    drawLine(Color.White, point(3, 8), point(12, 16), 3 * unit, StrokeCap.Round)
+                    drawLine(Color.White, point(12, 16), point(3, 24), 3 * unit, StrokeCap.Round)
+                    drawLine(Color(0xFF7DD3FC), point(16, 24), point(29, 24), 3 * unit, StrokeCap.Round)
+                }
+                settings -> Icon(Icons.Default.Settings, null, Modifier.size(36.dp))
+                else -> Text(app.name.take(1).uppercase(), Modifier.clearAndSetSemantics {},
+                    style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
+}
+
 @Composable
 private fun BuiltinIcon(entry: Builtin) {
     val tint = entry.tint
@@ -248,11 +279,7 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
             }) {
                 val icon = bitmap
                 if (icon != null) Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null, modifier = Modifier.size(56.dp))
-                else Surface(Modifier.size(56.dp), MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(app.name.take(1).uppercase(), Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleLarge)
-                    }
-                }
+                else DesktopIconFallback(app)
             }
         }
     }

@@ -11,14 +11,62 @@ import tempfile
 import time
 
 
-def guest_packet(port, flags, acknowledgement=0):
+def guest_packet(port, flags, acknowledgement=0, sequence=None, payload=b"", window=65535):
     # The BESS socket carries Ethernet packets. Display services use private gateway routes.
     ethernet = bytes.fromhex('020000000002 020000000001 0800')
-    ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40, 1, 0, 64, 6, 0,
+    ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40 + len(payload), 1, 0, 64, 6, 0,
                      socket.inet_aton('10.0.2.15'), socket.inet_aton('10.0.2.2'))
-    tcp = struct.pack('!HHIIBBHHH', 32000, port, 1 if flags == 2 else 2,
-                      acknowledgement, 0x50, flags, 65535, 0, 0)
-    return ethernet + ip + tcp
+    if sequence is None:
+        sequence = 1 if flags == 2 else 2
+    tcp = struct.pack('!HHIIBBHHH', 32000, port, sequence,
+                      acknowledgement, 0x50, flags, window, 0, 0)
+    return ethernet + ip + tcp + payload
+
+
+def check_forward(guest, port):
+    with socket.create_connection(('127.0.0.1', port), timeout=3) as client:
+        request = bytes(range(256)) * 640
+        client.sendall(request)
+        client.shutdown(socket.SHUT_WR)
+        syn = guest.recv(2048)
+        sport, dest, seq = struct.unpack_from('!HHI', syn, 34)
+        assert dest == 32000 and syn[47] == 2 and syn[30:34] == socket.inet_aton('10.0.2.15')
+        seq += 1
+        # No request bytes until SYN/ACK and a nonzero receive window.
+        guest.sendall(guest_packet(sport, 0x12, seq, 50, window=0))
+        ack = guest.recv(2048)
+        assert ack[47] == 16 and struct.unpack_from('!II', ack, 38) == (seq, 51)
+        guest.sendall(guest_packet(sport, 16, seq, 51, window=4096))
+        data = bytearray()
+        while True:
+            segment = guest.recv(2048)
+            assert struct.unpack_from('!II', segment, 38) == (seq, 51)
+            part = segment[54:]
+            assert len(part) <= 1460
+            data.extend(part)
+            fin = segment[47] & 1
+            seq += len(part) + fin
+            guest.sendall(guest_packet(sport, 16, seq, 51, window=4096))
+            if fin:
+                break
+        assert data == request
+        # The peer that closed its write side must still receive this entire response.
+        response = request[::-1]
+        for start in range(0, len(response), 1400):
+            chunk = response[start:start + 1400]
+            last = start + len(chunk) == len(response)
+            reply = guest_packet(sport, 17 if last else 16, seq, 51 + start, chunk)
+            if not start:
+                guest.sendall(reply)  # retransmission must not duplicate bytes
+            guest.sendall(reply)
+            expected = 51 + start + len(chunk) + last
+            while True:
+                ack = guest.recv(2048)
+                assert ack[47] == 16
+                if struct.unpack_from('!I', ack, 42)[0] == expected:
+                    break
+        assert client.makefile('rb').read() == response
+        print('umnetx loopback forwarding handled conflicts, flow control, duplicate segments and half-close')
 
 
 def check_dns(guest, resolver):
@@ -79,7 +127,7 @@ def cpu_seconds(process):
     return (int(fields[13]) + int(fields[14])) / os.sysconf('SC_CLK_TCK')
 
 
-def exercise(process, listener, path, port, resolver):
+def exercise(process, listener, path, port, resolver, forward, status):
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as guest:
         guest.settimeout(3)
         for _ in range(100):
@@ -92,6 +140,9 @@ def exercise(process, listener, path, port, resolver):
                 time.sleep(0.02)
         else:
             raise TimeoutError('BESS listener missing')
+        if port == 6000:
+            assert status.read_text().splitlines() == [str(forward)]
+            check_forward(guest, forward)
         if port == 4050:
             check_dns(guest, resolver)
             check_udp_fairness(guest, port)
@@ -158,8 +209,21 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.
             listener.listen(1)
             env = {k: v for k, v in os.environ.items() if not k.startswith('UMNETX_')}
             env.update({route: display, 'UMNETX_LOG_PATH': os.devnull})
-            with subprocess.Popen([binary, '--listen', path], cwd=tmp, env=env) as helper:
-                try:
-                    exercise(helper, listener, path, port, resolver)
-                finally:
-                    helper.terminate()
+            status = Path(tmp) / 'ports'
+            args = [binary, '--listen', path]
+            forward = None
+            with socket.socket() as busy:
+                if port == 6000:
+                    busy.bind(('127.0.0.1', 0))
+                    busy.listen()
+                    with socket.socket() as free:
+                        free.bind(('127.0.0.1', 0))
+                        forward = free.getsockname()[1]
+                    args += ['--forward-bind', '127.0.0.1', '--forward',
+                             f'{busy.getsockname()[1]}:10.0.2.15:80,{forward}:10.0.2.15:32000']
+                    env['UMNETX_PORT_STATUS'] = str(status)
+                with subprocess.Popen(args, cwd=tmp, env=env) as helper:
+                    try:
+                        exercise(helper, listener, path, port, resolver, forward, status)
+                    finally:
+                        helper.terminate()
