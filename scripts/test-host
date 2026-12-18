@@ -18,6 +18,20 @@ if [[ "${1:-}" != --backend-only ]]; then
     fi
     bash "$root/scripts/test-uml-docker-hello"
     python3 "$root/scripts/test-uml-media.py"
+    va_sdk=${WARP_TEST_VA_SDK:-$cache/virgl/libva-dev_${UML_LIBVA_DEV_VERSION}_arm64.deb}
+    if [[ -f $va_sdk ]]; then
+        (
+            tmp=$(mktemp -d)
+            trap 'rm -rf -- "$tmp"' EXIT
+            echo "$UML_LIBVA_DEV_SHA256  $va_sdk" | sha256sum -c -
+            dpkg-deb -x "$va_sdk" "$tmp"
+            cc -Wall -Wextra -Werror -Wno-unused-parameter -O2 -I"$tmp/usr/include" \
+                "$root/scripts/test-uml-va-unit.c" -o "$tmp/check-va"
+            "$tmp/check-va"
+        )
+    else
+        echo 'Skipping VA-API ABI tests. Run scripts/build-uml-gpu or set WARP_TEST_VA_SDK to the pinned libva-dev .deb.'
+    fi
     python3 "$root/scripts/test-uml-video-trace.py"
     python3 "$root/scripts/test-uml-chromium-install.py"
     bash "$root/scripts/test-uml-vulkan"

@@ -1,5 +1,56 @@
 # Mobile Terminal 验证记录
 
+## UML 桌面 GPU 第二轮，2026-12-18
+
+### 安装与回归
+
+- 在 `72487e6` 的基础上重编 Android 渲染器、客体 Vulkan ICD、VA-API 模块和 Android 应用。沿用已构建的 4/16 KiB 内核、Chromium、Turnip 和 Debian 模板，离线更新镜像副本并通过 `e2fsck -fn`。没有重新编译 Mesa、浏览器或测试用的第三方应用。
+- 完整隔离调试包 `build/fps/gpu4-debug.apk` 共 1,202,809,664 字节，SHA-256 为 `a276bf2f95a28f2bd8899fbc604d944ab042f87173787e817013ec4b38ce3606`。通过 `apksigner`、`verify-uml-apk.py` 和无线传输后的设备端 SHA-256 比对，安装到 `dev.warpterminal.mobile.beta.preview`。镜像 SHA-256 为 `3022bdfbc426051630b888d45c25ceaa8fd4f110553998bae6890b96bab76447`，`libvirgl.so` 为 `c9d7fcd847bc8eddf49329de1a27bed06370068f16465b31de72e3b4f889498e`，`libvulkan_uml.so` 为 `8a973c2935949ad19d6f6dcbd916c2583c3946915e84ee2b7683aea66b381472`，`uml_drv_video.so` 为 `50aff4ab7779fbee0b26909a2dc0d50d2c178e67f98041f4c8335b8eb6d23387`。
+- 荣耀 MagicPad3 Pro 13.3（YLP-W00），Android 17/API 37，Adreno 840，4 KiB 页。4 核、2 GiB 内存、16 GiB 稀疏盘。临时新盘 `UmlSessionTest` 用时 141.464 秒，安装、文件交换、资源配置、VirGL 三角形、两条 Vulkan SPIR-V、硬件 AVC 编解码 12 帧和正常关机通过。`ReviewRegressionTest` 8 项及终端和文件交换 4 项通过。其余真机验收在升级工具后的已有隔离测试盘上执行，使用 `desktop` 账户。未覆盖模拟器、16 KiB 真机或其他 GPU。
+- `scripts/test-host` 启用 Wayland WSI、外部句柄以及固定版本 libva 头文件，Android 单元测试通过。VA 单元测试另以 ASan 和 UBSan 运行通过。Node.js 的 Electron 和 Chromium 用例、独立挂载命名空间的 Xvfb 像素测试另行通过。Lavapipe 没有提供非一致的可见堆，显式范围对应硬件用例跳过。
+
+### 桌面 GL 和 Vulkan
+
+Debian 原版 Mesa 22.3.6，两条 Zink 路径均实测 OpenGL 4.6 Core、Compatibility 和 GLSL 4.60，不设置版本覆盖。显式请求 4.3 和 4.6，检查计算着色器的 256 个 SSBO 值、曲面细分三角形和背景，4.6 还验证间接绘制计数 0/1 与镜像边缘采样。原生 Wayland 窗口各交换 60 次，退出码 0，关窗时 socat 打印 `Broken pipe`。交换次数不能换算为显示帧率。
+
+| 真机子集 | 系统 Vulkan | Turnip |
+| --- | --- | --- |
+| GL CTS 43 项 | 42 通过、1 不支持 | 41 通过、1 失败、1 不支持 |
+| Vulkan CTS `desktop` | 73/73 | 73/73 |
+| Vulkan CTS `imageless` | 6/6 | 6/6 |
+| Vulkan CTS `stages` | 3/3 | 3/3 |
+
+逐项核对 QPA。两条路径的 `draw_xfb_stream` 编译和布局限定符计算程序链接错误已消失，`CommonBug_PerVertexValidation` 仍报告不支持。Turnip 的 `framebuffer_blit_functionality_multisampled_to_singlesampled_blit` 仍读到错误颜色，初始清屏校验也有差异。未将单次结果归因为特定硬件缺陷。
+
+使用 CTS 1.4.1.1 在 x86_64 主机上对照 Lavapipe 直连和代理。`desktop` 73、`quick` 161、`imageless` 6 项全部通过。`secondary` 两侧均为 1,058 通过、15 不支持，`sync` 均为 242 通过、13 不支持。`commands` 直连 482 通过、95 不支持，代理 481 通过、96 不支持，差异为 `api.null_handle.destroy_shader_object`。首次缺少 `vulkan/draw/VertexFetch.vert` 导致两侧均中止，补齐同版数据后从头运行。以上均为子集。
+
+用 Khronos 验证层 1.4.363 单独运行 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan` 通过。验证层这一轮没有同时启用 CTS 和外部句柄。另把原 `72487e6` 隔离 APK 中的 ICD 放到独立目录，与新宿主配对运行。两条 Zink 路径仍得到 GL 3.3 Compatibility 和正确的紫色像素。
+
+在 Turnip 上单独复测多采样 blit，分别使用 `GALLIUM_THREAD=0 ZINK_DEBUG=noreorder` 和 `UML_VK_PAGE_DELTA=1`，均在颜色校验处失败。两次都读到 `[-32960,-1.84774e-06,0,1]`。因此仅禁用命令重排或恢复整页传输都不足以解决问题。
+
+`gl-1.0-blend-func` 完整用例在开发包上两条路径均在 420 秒时限中止，系统驱动还记录到像素差异。最终包单独测试 Piglit 的 `--quick` 子集，系统 Vulkan 78.701 秒完成 1,378 组，Turnip 默认 180 秒超时。Turnip 同时设置 `GALLIUM_THREAD=0 ZINK_DEBUG=noreorder`，时限改为 300 秒，127.341 秒完成同样的 1,378 组，未观察到像素差异。这些参数保留为诊断选项。完整用例仍待通过。
+
+最后用 `scripts/test-uml-gl.py` 分别运行 `--suite gl4` 与 `--suite blend-quick --ordered-turnip --blend-timeout 300`，四项 GL 上下文测试与两项快速混合回归全部通过。清理专用客体测试目录后核对了已安装的 ICD 与 VA 模块哈希。正常关机后确认 ext4 干净，已移除交换区内本轮的 38 个临时文件。
+
+### 映射传输与 VA-API
+
+- `test-uml-gl4 readback` 每轮一次预热后 50 次交替清屏并读取一个像素。两驱动分别按裁剪、整页、整页、裁剪顺序运行，全部像素正确。含预热的下载量，系统 Vulkan 每轮从 209,304 降至 3,672 字节，Turnip 从 1,046,520 降至 201,144 字节。系统 Vulkan 两次裁剪用时 1.342、10.391 秒，整页 14.505、4.435 秒。Turnip 裁剪 6.338、13.752 秒，整页 1.575、7.408 秒。数据量明显下降，未证明稳定提速，Turnip 两次裁剪的平均用时更长。
+- FFmpeg 5.1.7、libva 2.17，硬件 AVC 解码器 `c2.qti.avc.decoder.low_latency`。320×240 的 12 帧 NV12 共 1,382,400 字节，与软件参考逐字节相等，SHA-256 为 `b7d792a3a509c818d1b1530f0b8051fb8cbd22cc8294f410400469449f1834d7`。另测 1280×720、每帧四切片共 30 帧，输出 41,472,000 字节，SHA-256 与软件参考同为 `12fdeecb3dd2f2bb233bef5a9ed5e90173c7e47aa20f44ff62ab8b2bdc83a56c`。High 配置和三参考帧反例被拒绝。
+- `test-uml-va` 对 12 帧逐一交替导出分层与组合的 `DRM_PRIME_2`，DMA-BUF 逐帧与软件参考相符。Turnip 的每帧外部 NV12 VkImage 经两个独立进程、两次同步文件和外部所有权转移，双向数据和行填充均正确。Android 解码到客体仍传输 I420，客体 DMA-BUF 写入 Vulkan 暂存区也有复制。未实现通用跨内核 DMA-BUF 直通。测试方法见[驱动测试](uml-cts.md)。
+
+### Chromium 1080p60
+
+Android 在 AHB 令牌被领取时取消其四秒超时任务。过期回调只能释放仍属于该租约的图像。解码流和纹理导入的专用线程尝试使用显示优先级，退出时结束线程，不修改整个应用或客体的 CPU 亲和性。网页回放使用 `graphics/video-queue.html`，视口 926×563，DPR 2.625，原生 Wayland，软键盘关闭。WebGL 1/2 都返回 ANGLE、VirGL、Adreno 并通过像素检查。
+
+| 复测 | Chromium 丢帧 | 等待次数 | 模式 6 交付 | SharedImage 复用 | 每 600 帧导入总耗时 P95 的中位数 |
+| --- | --- | --- | --- | --- | --- |
+| 600 秒连续 MP4 | 232/36,000（0.64%） | 2 | 36,000 | 35,625 | 7.929 ms |
+| 60 秒 MSE | 15/3,600（0.42%） | 1 | 3,600 | 3,555 | 6.310 ms |
+
+- 两轮均 `hidden=false`、`resized=false`、`pixel_bytes=0`，实际耗时分别为 600,054 和 60,001 毫秒。连续回放 60 个窗口的排队、SharedImage 处理 P95 中位数分别为 7.729 和 0.381 ms，导入总耗时超过 16.667 ms 的有 56 帧。MSE 为 5 帧。这些计时不包括导入后的合成和显示。此次未获得宿主 `retired`、`release_fds` 计数，不能从客体交付数推断宿主全部回收或屏幕零丢帧。
+- 前一版记录为 539/36,000。本轮早期开发包限制到客体 CPU 1–3 时丢 556/36,000，等待 8 次，因此未把此限制设为四核默认值。首次使用完整包时无线调试中断，客体记录 30,752 帧后停止。重新建立连接后从头测试，表中只计完整运行。不同网络、调度及运行条件下的单次对比不能证明因果。
+- 600 秒回放结束并关闭窗口后，经 `grep` 管道采集日志的前台命令没有及时返回，使用既有关机请求正常结束 UML，确认 ext4 干净。重启后用文件重定向代替管道做 MSE 回归，关窗返回 0，进程列表未见 Chromium 和 Waypipe。两次媒体类型和时长也不同，退出问题仍需复测。
+
 ## UML 桌面 GPU 兼容性 P0–P3（2026-12-18）
 
 ### 构建与设备

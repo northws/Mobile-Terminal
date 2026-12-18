@@ -216,7 +216,7 @@ struct mapping {
     struct mapping *next;
 };
 static struct mapping *maps;
-static bool use_delta, resources;
+static bool use_delta, use_spans, resources;
 static uint64_t uploaded, downloaded;
 static uint32_t extension_bits(VkPhysicalDevice gpu) {
     struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
@@ -235,6 +235,7 @@ static uint32_t probe_mapping(VkPhysicalDevice gpu) {
     }
     recording.enabled = !getenv("UML_VK_SERIAL_CMDS");
     use_delta = (bits & UML_MAP_DELTA_BIT) && (bits & UML_MAP_RANGE_BIT) && !getenv("UML_VK_LEGACY_MAP");
+    use_spans = use_delta && (bits & UML_MAP_SPANS_BIT) && !getenv("UML_VK_PAGE_DELTA");
     return bits;
 }
 static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool upload) {
@@ -244,14 +245,14 @@ static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool 
         r.size = bytes < UML_MAP_CHUNK ? bytes : UML_MAP_CHUNK;
         input(&r, sizeof(r));
         if (upload) {
-            if (put_delta(m->data + offset, m->last + offset, r.size)) {
+            if (put_changes(m->data + offset, m->last + offset, r.size, use_spans)) {
                 uploaded += outgoing.len - sizeof(r);
-                call_host(UPLOAD_DELTA);
+                call_host(use_spans ? UPLOAD_SPANS : UPLOAD_DELTA);
             } else outgoing.len = 0;
         } else {
-            call_host(DOWNLOAD_DELTA);
+            call_host(use_spans ? DOWNLOAD_SPANS : DOWNLOAD_DELTA);
             downloaded += incoming.len;
-            get_delta(m->data + offset, m->last + offset, r.size);
+            get_changes(m->data + offset, m->last + offset, r.size, use_spans);
         }
         check_end();
         bytes -= r.size;
@@ -414,7 +415,7 @@ static VkResult wrap_vkEnumerateInstanceExtensionProperties(const char *layer, u
 #define UML_MAX_CHAIN 256
 static uint32_t guest_api(void);
 static bool resolve_api, interop_api;
-static bool desktop_api;
+static bool desktop_api, maintenance2_api;
 static struct desktop_caps desktop_caps(uint64_t id) {
     struct desktop_caps caps = {0};
     if (desktop_api) {
@@ -444,7 +445,7 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
         {VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME, VK_KHR_VARIABLE_POINTERS_SPEC_VERSION},
     };
     unsigned count = sizeof(base)/sizeof(*base);
-    VkExtensionProperties props[sizeof(base)/sizeof(*base) + 26];
+    VkExtensionProperties props[sizeof(base)/sizeof(*base) + 32];
     memcpy(props,base,sizeof(base));
 #define ADD_GL_EXT(bit, name) if (gl & (bit)) props[count++] = (VkExtensionProperties){ \
         VK_EXT_##name##_EXTENSION_NAME, VK_EXT_##name##_SPEC_VERSION}
@@ -455,6 +456,12 @@ static VkResult wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, 
     ADD_GL_EXT(GL_LINES,LINE_RASTERIZATION);
     ADD_GL_EXT(GL_DIVISOR,VERTEX_ATTRIBUTE_DIVISOR);
 #undef ADD_GL_EXT
+    if (gl & GL_MIRROR) props[count++] = (VkExtensionProperties){
+        VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME, VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_SPEC_VERSION};
+    if (gl & GL_INDIRECT) props[count++] = (VkExtensionProperties){
+        VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME, VK_KHR_DRAW_INDIRECT_COUNT_SPEC_VERSION};
+    if (maintenance2_api) props[count++] = (VkExtensionProperties){
+        VK_KHR_MAINTENANCE_2_EXTENSION_NAME, VK_KHR_MAINTENANCE_2_SPEC_VERSION};
     if (desktop_api) props[count++] = (VkExtensionProperties){
         VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME, VK_KHR_IMAGELESS_FRAMEBUFFER_SPEC_VERSION};
     if (interop_api) {
@@ -580,6 +587,8 @@ static struct desktop_request desktop_request(const VkDeviceCreateInfo *ci) {
     if (!desktop_api) return req;
     for (uint32_t i=0; i<ci->enabledExtensionCount; ++i) {
         const char *name = ci->ppEnabledExtensionNames[i];
+        if (!strcmp(name,VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME)) req.extensions |= GL_MIRROR;
+        if (!strcmp(name,VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) req.extensions |= GL_INDIRECT;
         if (!strcmp(name,VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) req.extensions |= GL_XFB;
         if (!strcmp(name,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) req.extensions |= GL_COND;
         if (!strcmp(name,VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME)) req.extensions |= GL_CLIP;
@@ -590,6 +599,7 @@ static struct desktop_request desktop_request(const VkDeviceCreateInfo *ci) {
     const VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip = find_next(ci->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT);
     const VkPhysicalDeviceCustomBorderColorFeaturesEXT *border = find_next(ci->pNext,VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT);
     req.feedback = xfb && xfb->transformFeedback;
+    if (maintenance2_api && xfb && xfb->geometryStreams) req.extensions |= GL_STREAMS;
     req.conditional = cond && cond->conditionalRendering;
     req.clip = clip && clip->depthClipEnable;
     req.border = border && border->customBorderColors;
@@ -674,7 +684,21 @@ static void send_resolves(const VkRenderPassCreateInfo2 *ci) {
         }
     }
 }
+static void send_view_usage(const void *chain) {
+    if (!maintenance2_api) return;
+    const VkImageViewUsageCreateInfo *usage = find_next(chain, VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO);
+    if (present(usage != NULL)) input(&usage->usage, sizeof(usage->usage));
+}
 static void send_multiview(const void *chain) {
+    if (maintenance2_api) {
+        const VkRenderPassInputAttachmentAspectCreateInfo *aspects = find_next(chain,
+            VK_STRUCTURE_TYPE_RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO);
+        if (present(aspects && aspects->aspectReferenceCount)) {
+            if (!aspects->pAspectReferences || aspects->aspectReferenceCount > MAX_OBJECTS) fail();
+            input(&aspects->aspectReferenceCount,4);
+            input(aspects->pAspectReferences, checked_size(aspects->aspectReferenceCount, sizeof(VkInputAttachmentAspectReference)));
+        }
+    }
     const VkRenderPassMultiviewCreateInfo *v = find_next(chain, VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO);
     if (!v) return;
     uint32_t counts[] = {v->subpassCount, v->dependencyCount, v->correlationMaskCount};
@@ -701,6 +725,19 @@ static void send_raster(const VkGraphicsPipelineCreateInfo *ci, uint32_t count) 
         if (present(line != NULL)) {
             uint32_t state[] = {line->lineRasterizationMode,line->stippledLineEnable,line->lineStippleFactor,line->lineStipplePattern};
             input(state,sizeof(state));
+        }
+        if (maintenance2_api) {
+            const VkPipelineRasterizationStateStreamCreateInfoEXT *stream_info = r ? find_next(r->pNext,
+                VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_STREAM_CREATE_INFO_EXT) : NULL;
+            if (present(stream_info != NULL)) input(&stream_info->rasterizationStream,4);
+            /* pTessellationState may be undefined on non-tessellated draws. */
+            bool tess = false;
+            for (uint32_t j=0; j<ci[i].stageCount; ++j)
+                tess |= !!(ci[i].pStages[j].stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
+            const VkPipelineTessellationStateCreateInfo *ts = tess ? ci[i].pTessellationState : NULL;
+            const VkPipelineTessellationDomainOriginStateCreateInfo *origin = ts ? find_next(ts->pNext,
+                VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO) : NULL;
+            if (present(origin != NULL)) input(&origin->domainOrigin,4);
         }
         const VkPipelineVertexInputStateCreateInfo *vi = ci[i].pVertexInputState;
         const VkPipelineVertexInputDivisorStateCreateInfo *div = vi ? find_next(vi->pNext,

@@ -212,6 +212,9 @@ if [[ -f $control/native-wayland ]]; then
             touch "$control/wayland-gpu-v7"
             if [[ -x /usr/local/bin/uml-media && -s /usr/local/lib/uml-gpu/libvulkan_uml.so ]]; then
                 touch "$control/wayland-gpu-v17r8"
+                if [[ -s /usr/local/lib/uml-va/uml_drv_video.so ]] && grep -q -- '--vaapi' /usr/local/bin/uml-gpu; then
+                    touch "$control/wayland-gpu-gl43-va1"
+                fi
             fi
         fi
         touch "$control/wayland-v6"

@@ -26,6 +26,49 @@ LD_LIBRARY_PATH="$PWD/suite/lib" python3 -I scripts/test-uml-gl.py suite results
 python3 -I scripts/uml-vulkan/cts.py --check-qpa results/vulkan.qpa --against results/turnip.qpa
 ```
 
+### OpenGL 4.x、映射与多采样
+
+使用 Debian Mesa 22.3.6 的 `libEGL` 和 `libGL`。下面的 `cc` 命令在 ARM64 开发环境中执行，运行目录与前述 `suite` 一致。`gl4` 显式请求 4.3、4.6 Core，要求渲染器同时报告 Zink 和 Adreno。它检查计算着色器写入的全部 256 个值、曲面细分三角形内外两处颜色、绘制计数为 0 和 1 时采样的颜色。`blend-quick` 仅运行 Piglit 自带的 `--quick` 子集，`piglit` 和 `all` 仍跑原用例。
+
+```sh
+cc -O2 -Wall -Wextra -Werror scripts/test-uml-gl4.c -lEGL -lGL -o suite/test-uml-gl4
+python3 -I scripts/test-uml-gl.py suite gl4-results --suite gl4
+LD_LIBRARY_PATH="$PWD/suite/lib" python3 -I scripts/test-uml-gl.py suite blend-results --suite blend-quick
+LD_LIBRARY_PATH="$PWD/suite/lib" python3 -I scripts/test-uml-gl.py suite ordered-results \
+  --suite blend-quick --ordered-turnip --blend-timeout 300
+for driver in vulkan turnip; do
+  for mode in compact pages pages compact; do
+    unset UML_VK_PAGE_DELTA
+    if [ "$mode" = pages ]; then export UML_VK_PAGE_DELTA=1; fi
+    UML_REQUIRE_ADRENO=1 UML_VK_MAP_STATS=1 uml-gpu --zink "$driver" \
+      env EGL_PLATFORM=surfaceless ./suite/test-uml-gl4 readback || exit 1
+  done
+done
+unset UML_VK_PAGE_DELTA
+```
+
+每轮先预热一次，再用 50 次交替清屏和单像素回读验证数据。计时排除预热，ICD 的字节统计包含预热。请分开记录两项数据。宿主往返、UML 调度以及映射扫描仍会影响总用时。Vulkan CTS 的 `desktop` 组覆盖 `tessellation.winding`、二维 RGBA8 镜像采样和四组带计数的间接绘制。需要保留配套 `vulkan/draw/VertexFetch.vert` 等资源。缺少这些文件会导致 `ResourceError`，不能据此判定驱动失败。
+
+### VA-API 和 PRIME 外部图像
+
+主机 `scripts/test-host` 从构建缓存或 `WARP_TEST_VA_SDK` 指定的、已校验的 `libva-dev` 包提取头文件。`test-uml-va-unit.c` 测试分片响应、提前断开、错误 PPS、多个参考帧、越界偏移、普通文件和 NV12 布局。它不调用 Android 驱动。
+
+真机测试需要 FFmpeg 5.1、libva 2.17 和 Vulkan 开发文件。可在 ARM64 开发环境编译后复制测试工具到隔离盘。实测使用 FFmpeg 5.1.7 原始源码，`ffmpeg-5.1.7.tar.xz` 的 SHA-256 为 `27d87965c5b0ab857a0092aeb9f55d975becb7126d83aefe39ae24102492180b`。编译时启用 `vaapi`、`libdrm`、`h264_vaapi`、H.264 解码器、裸流解复用和解析。生成测试向量时需要启用 x264 的 FFmpeg。测试目录使用新建目录，避免覆盖已有结果。
+
+```sh
+cc -O2 scripts/test-uml-va.c $(pkg-config --cflags --libs libavcodec libavformat libavutil libva) -o test-uml-va
+cc -O2 scripts/uml-vulkan/image-test.c -lvulkan -o image-test
+ffmpeg -v error -f lavfi -i testsrc2=size=320x240:rate=30 -frames:v 12 \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -profile:v baseline \
+  -x264-params keyint=6:ref=1:scenecut=0:bframes=0 test.h264
+ffmpeg -v error -i test.h264 -pix_fmt nv12 -f rawvideo cpu.nv12
+uml-gpu --vaapi ./test-uml-va test.h264 cpu.nv12
+UML_VK_IMAGE_SYNC_FD=1 uml-gpu --vaapi uml-gpu --turnip14 \
+  ./test-uml-va test.h264 cpu.nv12 ./image-test
+```
+
+测试固定检查 12 帧和 320×240。它交替导出分层和组合的 NV12 描述符，核验 DMA-BUF 与软件参考。传入 `image-test` 后，每帧在子进程中复制到带行填充的 Vulkan 暂存区，写入外部 NV12 图像，交给第二个 Vulkan 进程校验。反向传输使用不同图案并核对行尾填充。两次传输分别使用同步文件，未将 Linux DMA-BUF 数字用作 Android 句柄。只在实际支持该格式的驱动上运行第二步。720p 多切片另用 `1280x720`、30 帧和 `keyint=15:ref=1:scenecut=0:bframes=0:slices=4` 生成视频，用[运行时命令](uml-runtime.md#实验性-va-api-解码)输出 NV12，与同一输入的软件输出比较。
+
 本轮结果与剩余用例见[验证记录](verification.md)。这些是指定版本的子集，不能用于宣称 OpenGL、GLES 或 Vulkan 完整一致性认证。
 
 ## 工具来源

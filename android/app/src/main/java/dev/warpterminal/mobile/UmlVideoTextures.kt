@@ -25,7 +25,19 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
                                 private val abortDecoder: () -> Unit) : Closeable {
     private val random = SecureRandom()
     private val lock = Any()
-    private val pending = mutableMapOf<List<Byte>, Long>()
+    private data class Token(val high: Long, val low: Long)
+    private fun tokenKey(bytes: ByteArray) = java.nio.ByteBuffer.wrap(bytes).let { Token(it.long, it.long) }
+    private inner class Lease(val key: Token, val image: Long) : Runnable {
+        override fun run() {
+            // A stale timeout must never retire a subsequently reused key.
+            if (synchronized(lock) { pending.remove(key, this) }) {
+                expired.incrementAndGet()
+                retireFrame(image, -1)
+                slots.release()
+            }
+        }
+    }
+    private val pending = mutableMapOf<Token, Lease>()
     // A failure after sending an AHB does not prove that the GPU stopped
     // using it. Hold that Image acquired until its codec has disconnected.
     private val unacknowledged = mutableListOf<Long>()
@@ -69,6 +81,7 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
                 if (!accepted) { peer.close(); continue }
                 thread(isDaemon = true, name = "uml-video-peer") {
                     try {
+                        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
                         peer.use { serve(it) }
                     } catch (_: java.io.IOException) { /* renderer disconnected */ }
                     finally {
@@ -88,7 +101,9 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
         ParcelFileDescriptor.dup(peer.fileDescriptor).use { socket ->
             while (!closing) {
                 input.readFully(token)
-                val image = synchronized(lock) { pending.remove(token.toList()) } ?: return
+                val lease = synchronized(lock) { pending.remove(tokenKey(token)) } ?: return
+                listener.removeCallbacks(lease)
+                val image = lease.image
                 val reply = exchange(image, socket.fd)
                 val release = reply.toInt()
                 if (release < -1) {
@@ -118,19 +133,14 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
             image = acquireFrame(reader, width, height)
             check(image != 0L)
             val token = ByteArray(16).also(random::nextBytes)
-            val key = token.toList()
+            val key = tokenKey(token)
+            val lease = Lease(key, image)
             synchronized(lock) {
                 check(!closing && key !in pending)
-                pending[key] = image
+                check(listener.postDelayed(lease, 4000))
+                pending[key] = lease
             }
             transferred = true
-            listener.postDelayed({
-                synchronized(lock) { pending.remove(key) }?.let {
-                    expired.incrementAndGet()
-                    retireFrame(it, -1)
-                    slots.release()
-                }
-            }, 4000)
             published++
             output.writeInt(16)
             output.writeLong(pts)

@@ -6,7 +6,11 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 在 UML 原生 Wayland 下，从程序坞启动新安装的普通桌面应用会按需启动 VirGL。启动器可识别带标准资源目录的 ARM64 Electron 包。荣耀 MagicPad3 Pro 上的原版 VS Code 1.151.0 已通过窗口直显测试，Electron 45.7.0 探针通过 WebGL 1/2 像素校验。第三方应用仍受自身启动器、沙箱和运行库限制。
 
-需要桌面 OpenGL 3.3 的程序可在关机时启用客体 Vulkan ICD，开机后点击「VirGL 加速」，运行 `uml-wayland uml-gpu --zink vulkan PROGRAM`，也可将 `vulkan` 换成 `turnip`。程序坞可用 `X-UML-GPU=zink`、`zink-turnip` 或 `software` 为单个程序选择路径。已有磁盘需[升级两份离线工具和启动脚本](docs/uml-runtime.md#旧盘启用原生-wayland)。参见[应用兼容范围](docs/uml-runtime.md#第三方应用的图形驱动)和[驱动测试](docs/uml-cts.md#桌面-opengl-和-gles)。
+需要桌面 OpenGL 的程序可在关机时启用客体 Vulkan ICD，开机后点击「VirGL 加速」，运行 `uml-wayland uml-gpu --zink vulkan PROGRAM`，也可将 `vulkan` 换成 `turnip`。程序坞可用 `X-UML-GPU=zink`、`zink-turnip` 或 `software` 为单个程序选择路径。已有磁盘需[升级两份离线工具和启动脚本](docs/uml-runtime.md#旧盘启用原生-wayland)。参见[应用兼容范围](docs/uml-runtime.md#第三方应用的图形驱动)和[驱动测试](docs/uml-cts.md#桌面-opengl-和-gles)。
+
+在荣耀 MagicPad3 Pro 的 Adreno 840 上，Debian 原版 Mesa 22.3.6 通过两条 Zink 路径都创建了 OpenGL 4.6 Core 和 Compatibility 上下文。计算、曲面细分、间接绘制计数和镜像边缘采样通过了结果校验。不同 GPU 以实测为准，默认应用仍使用 VirGL。
+
+安装了带 VA-API 的 FFmpeg 后，可用 `uml-gpu --vaapi` 单独试用 [H.264 硬件解码](docs/uml-runtime.md#实验性-va-api-解码)。当前限单参考帧、无重排的 Constrained Baseline，输出 NV12。Chromium 保留独立的 AHB 路径。构建运行 `bash scripts/build-uml-gpu`，再按原流程构建 UML 镜像和 APK。完整包和已有测试盘的结果见[验证记录](docs/verification.md)。
 
 ## beta 性能更新
 

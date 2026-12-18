@@ -56,10 +56,13 @@ def cts(name, cmd, cases, expected, env):
     return ok and len(results) == expected and 'Pass' in results.values()
 
 
-def piglit(driver, test, cmd):
+def piglit(driver, test, cmd, quick=False):
     name = driver + '-' + test
     params = ['300', 'vbo', 'GL_TRIANGLES'] if test == 'gl-1.1-drawarrays-vertex-count' else []
-    timeout = 180 if test == 'gl-1.0-blend-func' else 45
+    if quick:
+        name += '-quick'
+        params = ['--quick']
+    timeout = args.blend_timeout if test == 'gl-1.0-blend-func' else 45
     ok = run(name, ['uml-wayland', *cmd, './' + test, *params, '-auto'],
              dict(os.environ, PIGLIT_PLATFORM='wayland'), timeout)
     log = (args.output / (name + '.log')).read_text(errors='replace')
@@ -74,8 +77,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bin', type=Path, help='Directory with ARM64 tests and matching runtime data')
     parser.add_argument('output', type=Path, help='New log directory')
-    parser.add_argument('--suite', choices=('all', 'gles', 'gl', 'piglit'), default='all')
+    parser.add_argument('--suite', choices=('all', 'gles', 'gl', 'piglit', 'gl4', 'blend-quick'), default='all')
+    parser.add_argument('--blend-timeout', type=int, default=180, help='Timeout per blend-func process in seconds')
+    parser.add_argument('--ordered-turnip', action='store_true',
+                        help='Run Turnip with GALLIUM_THREAD=0 and ZINK_DEBUG=noreorder for diagnosis')
     args = parser.parse_args()
+    if args.blend_timeout < 1:
+        parser.error('blend timeout must be positive')
     args.output = args.output.resolve()
     args.output.mkdir()
     passed = True
@@ -86,8 +94,20 @@ if __name__ == '__main__':
         passed &= cts('gles', ['./deqp-gles2'], GLES, 242, virgl)
     for driver in ('vulkan', 'turnip'):
         cmd = ['uml-gpu', '--zink', driver]
+        if args.ordered_turnip and driver == 'turnip':
+            cmd = ['env', 'GALLIUM_THREAD=0', 'ZINK_DEBUG=noreorder', *cmd]
+            print('Turnip with GALLIUM_THREAD=0 ZINK_DEBUG=noreorder', flush=True)
+        if args.suite == 'gl4':
+            for version in ('4.3', '4.6'):
+                name = driver + '-gl' + version
+                opt = [version] if version == '4.6' else []
+                ok = run(name, [*cmd, './test-uml-gl4', *opt], dict(env, UML_REQUIRE_ADRENO='1'), 60)
+                print(name, 'Pass' if ok else 'Fail', flush=True)
+                passed &= ok
         if args.suite in ('all', 'gl'):
             passed &= cts(driver, [*cmd, './glcts'], GL, 43, env)
+        if args.suite == 'blend-quick':
+            passed &= piglit(driver, 'gl-1.0-blend-func', cmd, quick=True)
         if args.suite in ('all', 'piglit'):
             for test in PIGLIT:
                 passed &= piglit(driver, test, cmd)

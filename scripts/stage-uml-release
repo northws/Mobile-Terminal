@@ -39,6 +39,9 @@ set -eu
 cd "$(dirname "$0")"
 dpkg -i ./*.deb
 install -d /usr/local/lib/uml-gpu /usr/local/lib/uml-webgpu /usr/local/lib/uml-vk14
+install -D -m644 uml-prime.h /usr/local/include/uml-prime.h
+install -d /usr/local/lib/uml-va
+install -m644 uml_drv_video.so libva-COPYING /usr/local/lib/uml-va/
 install -m755 node /usr/local/lib/uml-webgpu/
 install -m644 uml-chromium-video.cjs video.html Node-LICENSE /usr/local/lib/uml-webgpu/
 install -m644 libvulkan.so.1 Loader-LICENSE /usr/local/lib/uml-vk14/

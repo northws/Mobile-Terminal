@@ -14,34 +14,62 @@ static void deliver(void) {
     memcpy(incoming.data, outgoing.data, incoming.len);
     outgoing.len = 0;
 }
-static void reject(uint32_t size) {
+static void reject_changes(uint32_t size, bool compact) {
     deliver();
     if (!setjmp(jump)) {
-        get_delta(guest, guest_last, size);
+        get_changes(guest, guest_last, size, compact);
         abort();
     }
 }
+static void reject(uint32_t size) { reject_changes(size, false); }
+static void spans(void) {
+    const uint32_t size = UML_MAP_CHUNK - 13;
+    guest[3000] = 9;
+    guest[size-1] = 7;
+    host[3001] = 3;
+    assert(put_changes(guest, guest_last, size, true));
+    assert(outgoing.len == 8+64+8+51);
+    deliver();
+    get_changes(host, host_last, size, true);
+    assert(host[3000]==9 && host[3001]==3 && host[size-1]==7);
+    assert(put_changes(host, host_last, size, true));
+    deliver();
+    get_changes(guest, guest_last, size, true);
+    assert(!memcmp(host, guest, size));
+    struct map_span invalid[] = {{0,0},{1,64},{0,63},{4096-64,128},{size,1},{0,UINT32_MAX}};
+    for (unsigned i=0; i<sizeof(invalid)/sizeof(*invalid); ++i) {
+        push(invalid+i, sizeof(*invalid)); push(guest, 128); reject_changes(size, true);
+    }
+    for (unsigned i=0; i<2; ++i) {
+        push(&(struct map_span){i*64,64}, 8); push(guest, 64);
+    }
+    reject_changes(size, true);
+    push(&(struct map_span){0,64}, 8); push(guest, 63); reject_changes(size, true);
+    memset(guest, 0, sizeof(guest)); memset(host, 0, sizeof(host));
+    memset(guest_last, 0, sizeof(guest_last)); memset(host_last, 0, sizeof(host_last));
+}
 int main(void) {
+    spans();
     uint32_t n = UML_MAP_CHUNK;
-    assert(!put_delta(guest, guest_last, n));
+    assert(!put_changes(guest, guest_last, n, false));
     guest[0] = 1;
     guest[n-1] = 2;
     host[3] = 3;
-    assert(put_delta(guest, guest_last, n));
+    assert(put_changes(guest, guest_last, n, false));
     assert(outgoing.len == 2 * (UML_MAP_PAGE+8));
     deliver();
-    get_delta(host, host_last, n);
+    get_changes(host, host_last, n, false);
     check_end();
     assert(host[0] == 1 && host[3] == 3 && host[n-1] == 2);
-    assert(put_delta(host, host_last, n));
+    assert(put_changes(host, host_last, n, false));
     deliver();
-    get_delta(guest, guest_last, n);
+    get_changes(guest, guest_last, n, false);
     assert(guest[3] == 3 && !memcmp(guest, host, n));
     memset(guest, 0x5a, n);
-    assert(put_delta(guest, guest_last, n));
+    assert(put_changes(guest, guest_last, n, false));
     deliver();
-    get_delta(host, host_last, n);
-    assert(!memcmp(guest, host, n) && !put_delta(host, host_last, n));
+    get_changes(host, host_last, n, false);
+    assert(!memcmp(guest, host, n) && !put_changes(host, host_last, n, false));
     for (int val=0; val<=2; val+=2) {
         const unsigned off = UML_MAP_PAGE-128, bytes = UML_MAP_PAGE+256;
         memset(host, 1, n);

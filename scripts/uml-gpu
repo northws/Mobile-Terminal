@@ -2,7 +2,7 @@
 # Keep driver and loader choices local to this launch.
 set -euo pipefail
 if (( $# == 0 )); then
-    echo 'Usage: uml-gpu --flatpak APP_ID [ARGS...] | --zink [turnip|vulkan] PROGRAM [ARGS...] | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-video-ahb W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron APP | PROGRAM [ARG ...]' >&2
+    echo 'Usage: uml-gpu --vaapi PROGRAM [ARGS...] | --flatpak APP_ID [ARGS...] | --zink [turnip|vulkan] PROGRAM [ARGS...] | --vulkan[14] PROGRAM [ARGS...] | --turnip[14] PROGRAM [ARGS...] | --chromium [URL] | --chromium-webgpu [URL] | --chromium-video W H FPS FILE | --chromium-video-ahb W H FPS FILE | --chromium-uml [URL] | --chromium-vulkan [vulkan|turnip] [URL] | --electron APP | PROGRAM [ARG ...]' >&2
     exit 2
 fi
 if [[ ( $1 == --check && ! -x /usr/local/bin/uml-gpu-probe ) ||
@@ -13,6 +13,15 @@ fi
 if [[ $EUID == 0 && ! -f /mnt/mobile-terminal-control/virgl-ready ]]; then
     echo 'Enable VirGL in the Android dock for this UML session first.' >&2
     exit 1
+fi
+# Explicit scope only. Keep the system libva and the application's own
+# loader. The driver accepts progressive constrained-baseline AVC only.
+if [[ $1 == --vaapi ]]; then
+    shift
+    (( $# )) || { echo 'Usage: uml-gpu --vaapi PROGRAM [ARGS...]' >&2; exit 2; }
+    export LIBVA_DRIVER_NAME=uml LIBVA_DRIVERS_PATH=/usr/local/lib/uml-va
+    [[ -s $LIBVA_DRIVERS_PATH/uml_drv_video.so ]] || { echo 'Update the UML GPU tools first.' >&2; exit 1; }
+    exec "$@"
 fi
 # Wayland Mesa and the Vulkan ICD can use the private gateway directly.
 # Keep the listener available for X11, older guests and UNIX-only tools.

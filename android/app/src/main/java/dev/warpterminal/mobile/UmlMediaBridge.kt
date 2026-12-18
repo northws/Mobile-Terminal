@@ -19,12 +19,14 @@ import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
 
-/** One bounded AVC stream per guest. Only the UID's private umnetx relay connects here. */
+/** One video stream and one independent VA-API decoder per guest. Only the UID's private umnetx relay connects here. */
 internal class UmlMediaBridge(private val path: File, private val player: UmlVideoPlayer) : Closeable {
     private val endpoint = LocalSocket()
     private val server: LocalServerSocket
     @Volatile private var stopped = false
-    @Volatile private var client: LocalSocket? = null
+    private val clients = mutableSetOf<LocalSocket>()
+    private val videoSlot = java.util.concurrent.Semaphore(1)
+    private val vaSlot = java.util.concurrent.Semaphore(1)
 
     init {
         try {
@@ -37,19 +39,35 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
         thread(isDaemon = true, name = "uml-avc") {
             while (!stopped) {
                 val peer = try { server.accept() } catch (_: IOException) { break }
-                client = peer
-                try {
-                    if (!stopped && peer.peerCredentials.uid == Process.myUid()) {
-                        peer.soTimeout = 15_000
-                        stream(peer, DataInputStream(peer.inputStream.buffered()), DataOutputStream(peer.outputStream.buffered()))
-                    }
-                } catch (error: Exception) {
-                    if (!stopped && error !is java.io.EOFException) {
-                        android.util.Log.w("UmlMedia", "Stream closed (${error.javaClass.simpleName})")
-                    }
-                } finally {
+                val accepted = synchronized(clients) { !stopped && clients.size < 2 && clients.add(peer) }
+                if (!accepted) {
                     runCatching { peer.close() }
-                    client = null
+                    continue
+                }
+                thread(isDaemon = true, name = "uml-avc-stream") {
+                    try {
+                        if (!stopped && peer.peerCredentials.uid == Process.myUid()) {
+                            peer.soTimeout = 15_000
+                            val input = DataInputStream(peer.inputStream.buffered())
+                            require(input.readInt() == 0x554d5631) // UMV1, big endian
+                            val mode = input.readInt()
+                            val slot = if (mode == 7) vaSlot else videoSlot
+                            // Never queue a second browser behind an idle decoder.
+                            if (slot.tryAcquire()) {
+                                try {
+                                    if (mode == 6) runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+                                    stream(peer, mode, input, DataOutputStream(peer.outputStream.buffered()))
+                                } finally { slot.release() }
+                            }
+                        }
+                    } catch (error: Exception) {
+                        if (!stopped && error !is java.io.EOFException) {
+                            android.util.Log.w("UmlMedia", "Stream closed (${error.javaClass.simpleName})")
+                        }
+                    } finally {
+                        runCatching { peer.close() }
+                        synchronized(clients) { clients.remove(peer) }
+                    }
                 }
             }
         }
@@ -57,18 +75,22 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
 
     override fun close() {
         stopped = true
-        runCatching { client?.shutdownInput() }
-        runCatching { client?.shutdownOutput() }
-        runCatching { client?.close() }
+        synchronized(clients) { clients.toList() }.forEach { peer ->
+            runCatching { peer.shutdownInput() }
+            runCatching { peer.shutdownOutput() }
+            runCatching { peer.close() }
+        }
         runCatching { endpoint.shutdownInput() }
         runCatching { server.close() }
         runCatching { endpoint.close() }
     }
 
-    private fun stream(peer: LocalSocket, input: DataInputStream, output: DataOutputStream) {
-        require(input.readInt() == 0x554d5631) // UMV1, big endian
-        val mode = input.readInt()
-        require(mode in 1..6 && (mode < 5 || android.os.Build.VERSION.SDK_INT >= 33))
+    private fun stream(peer: LocalSocket, mode: Int, input: DataInputStream, output: DataOutputStream) {
+        require(mode in 1..7 && (mode !in 5..6 || android.os.Build.VERSION.SDK_INT >= 33))
+        // Synchronous progressive AVC for VA-API. No decoder reordering or
+        // pending frames may cross an EndPicture response in this mode.
+        val lowDelay = mode == 7
+        require(!lowDelay || android.os.Build.VERSION.SDK_INT >= 30)
         val encode = mode == 1
         val play = mode == 3 || mode == 5
         val texture = mode == 6
@@ -82,12 +104,14 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
         val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.first { info ->
             info.isEncoder == encode && info.isHardwareAccelerated && !info.isSoftwareOnly &&
                 mime in info.supportedTypes && info.getCapabilitiesForType(mime).let { caps ->
+                    (!lowDelay || caps.isFeatureSupported("low-latency")) &&
                     (play || texture || COLOR_FormatYUV420Flexible in caps.colorFormats) && caps.videoCapabilities?.isSizeSupported(width, height) == true
                 }
         }.name
         val fmt = MediaFormat.createVideoFormat(mime, width, height).apply {
             if (!play && !texture) setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FormatYUV420Flexible)
-            if (texture) {
+            if (lowDelay && android.os.Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (texture || lowDelay) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 setFloat(MediaFormat.KEY_OPERATING_RATE, fps.toFloat())
             }
@@ -130,7 +154,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
             output.writeInt(id.size)
             output.write(id)
             output.flush()
-            pump(codec, input, output, encode, width, height, fps, video, hardware?.committed ?: rendered, mode == 4 || texture, hardware, textures)
+            pump(codec, input, output, encode, width, height, fps, video, hardware?.committed ?: rendered, mode == 4 || texture, hardware, textures, lowDelay)
         } finally {
             try { codec.release() } finally {
                 try { hardware?.close(); textures?.close() } finally {
@@ -142,7 +166,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
 
     private fun pump(codec: MediaCodec, input: DataInputStream, output: DataOutputStream,
                      encode: Boolean, w: Int, h: Int, fps: Int, video: UmlVideo?,
-                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?, textures: UmlVideoTextures?) {
+                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?, textures: UmlVideoTextures?, lowDelay: Boolean) {
         val frame = ByteArray(if (video == null && textures == null) w * h * 3 / 2 else 0)
         var pixelBytes = 0L
         var nextFrame = 0L
@@ -163,7 +187,8 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
             val data = if (encode) frame else packet
             input.readFully(data, 0, size)
             var queued = false
-            val deadline = SystemClock.elapsedRealtime() + 10_000
+            var delivered = false
+            val deadline = SystemClock.elapsedRealtime() + if (lowDelay) 1500 else 10_000
             while (!stopped && SystemClock.elapsedRealtime() < deadline) {
                 if (!queued) {
                     val slot = codec.dequeueInputBuffer(5_000)
@@ -176,8 +201,9 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                         queued = true
                     }
                 }
-                val slot = codec.dequeueOutputBuffer(info, if (queued && !end) 0 else 5_000)
-                if (slot == MediaCodec.INFO_TRY_AGAIN_LATER && queued && !end) break
+                val poll = queued && !end && !lowDelay
+                val slot = codec.dequeueOutputBuffer(info, if (poll) 0 else 5_000)
+                if (slot == MediaCodec.INFO_TRY_AGAIN_LATER && poll) break
                 if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && !encode) {
                     val format = codec.outputFormat
                     require(format.getInteger(MediaFormat.KEY_WIDTH) in w..1920 &&
@@ -211,6 +237,10 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                             output.write(packet, 0, info.size)
                         } else {
                             checkNotNull(codec.getOutputImage(slot)).use { transfer(it, frame, w, h, scratch) }
+                            if (lowDelay) {
+                                check(info.presentationTimeUs == pts && !end && queued)
+                                delivered = true
+                            }
                             output.writeInt(frame.size)
                             if (timed) output.writeLong(info.presentationTimeUs)
                             output.write(frame)
@@ -220,6 +250,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                 } finally {
                     codec.releaseOutputBuffer(slot, false)
                 }
+                if (delivered) break
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                     require(end && queued)
                     if (timed && textures == null) android.util.Log.i("UmlMedia", "UMV1 I420 ${w}x$h pixel_bytes=$pixelBytes")
@@ -242,7 +273,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                     return
                 }
             }
-            check(queued && !end && !stopped && SystemClock.elapsedRealtime() < deadline)
+            check(queued && !end && !stopped && (!lowDelay || delivered) && SystemClock.elapsedRealtime() < deadline)
             output.writeInt(0)
             output.flush()
         }

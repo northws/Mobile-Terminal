@@ -1,5 +1,5 @@
 /* Explicit opt-in precedes vkCreateInstance. Never upgrade an existing 1.1 stream. */
-static bool desktop_api;
+static bool desktop_api, maintenance2_api;
 static void negotiate_api(void) {
     check_end();
     uint32_t version = 0;
@@ -11,7 +11,7 @@ static void negotiate_api(void) {
     }
     /* The original 1.4 client compares the entire word with >= 1.4. */
     uint32_t reply = active_api;
-    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API | UML_INTEROP_API | UML_DESKTOP_API;
+    if (active_api == VK_API_VERSION_1_4) reply |= UML_RESOURCE_BIT | UML_COPY_BIT | UML_EXT_API | UML_TIMELINE_API | UML_SHADER_API | UML_RESOLVE_API | UML_INTEROP_API | UML_DESKTOP_API | UML_MAINT2_API;
     output(&reply, sizeof(reply));
 }
 static bool copy_aware, shader_aware, resolve_aware;
@@ -44,6 +44,7 @@ static void query14(uint32_t op) {
         }
         /* An older guest validates the returned aggregate against its own
          * allowlist on vkCreateDevice. Hide newer bits until negotiated. */
+        if (!maintenance2_api) supported.v12.samplerMirrorClampToEdge = VK_FALSE;
         if (!desktop_api) {
             supported.v12.imagelessFramebuffer = VK_FALSE;
             supported.v14.rectangularLines = supported.v14.bresenhamLines = supported.v14.smoothLines = VK_FALSE;
@@ -94,6 +95,7 @@ static void receive_features14(VkDeviceCreateInfo *ci) {
     struct feature14 raw;
     input(&raw, sizeof(raw));
     *f = filter_features14(&raw);
+    if (!maintenance2_api && f->v12.samplerMirrorClampToEdge) fail();
     if (!desktop_api && f->v12.imagelessFramebuffer) fail();
     if (!interop_api && (f->v13.inlineUniformBlock || f->v13.descriptorBindingInlineUniformBlockUpdateAfterBind ||
         f->v12.shaderOutputViewportIndex || f->v12.shaderOutputLayer || f->v12.separateDepthStencilLayouts)) fail();

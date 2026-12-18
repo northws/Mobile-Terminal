@@ -125,7 +125,7 @@ def proc_scopes():
                   'VK_KHR_maintenance1', 'VK_KHR_maintenance3', 'VK_KHR_maintenance5',
                   'VK_KHR_descriptor_update_template', 'VK_KHR_external_memory_fd', 'VK_KHR_external_semaphore_fd',
                   'VK_EXT_private_data', 'VK_KHR_synchronization2', 'VK_KHR_timeline_semaphore', 'VK_KHR_external_fence_fd',
-                  'VK_EXT_transform_feedback', 'VK_EXT_conditional_rendering', 'VK_EXT_line_rasterization']
+                  'VK_EXT_transform_feedback', 'VK_EXT_conditional_rendering', 'VK_EXT_line_rasterization', 'VK_KHR_draw_indirect_count']
     entries = {}
     for group in registry.findall('feature'):
         version = group.get('number').replace('.', '_')
@@ -514,6 +514,8 @@ class Generator:
         if cmd == 'vkCreateGraphicsPipelines':
             pre.append('receive_raster(pCreateInfos, createInfoCount);' if self.host else 'send_raster(original, createInfoCount);')
 
+        if cmd == 'vkCreateImageView':
+            pre.append('receive_view_usage(pCreateInfo);' if self.host else 'send_view_usage(chain);')
         if cmd == 'vkCreateSampler':
             pre.append('receive_border(pCreateInfo);' if self.host else 'send_border(chain);')
         if cmd in ('vkCreateSampler', 'vkCreateImageView'):
@@ -643,6 +645,10 @@ class Generator:
                          'if ((bits & UML_UNUSED_FEATURE) && !(bits & UML_UNUSED_EXT)) return VK_ERROR_FEATURE_NOT_PRESENT;',
                          'if ((bits & UML_NESTED_FEATURES) && !(bits & UML_NESTED_EXT)) return VK_ERROR_FEATURE_NOT_PRESENT;',
                          'if (!interop_api && (requested.v13.inlineUniformBlock || requested.v13.descriptorBindingInlineUniformBlockUpdateAfterBind)) return VK_ERROR_FEATURE_NOT_PRESENT;',
+                         'if (desktop.extensions & GL_MIRROR) requested.v12.samplerMirrorClampToEdge = VK_TRUE;',
+                         'if (desktop.extensions & GL_INDIRECT) requested.v12.drawIndirectCount = VK_TRUE;',
+                         'if (requested.v12.samplerMirrorClampToEdge && !maintenance2_api) return VK_ERROR_FEATURE_NOT_PRESENT;',
+                         'desktop.extensions &= ~(GL_MIRROR | GL_INDIRECT); /* Promoted to core in 1.2. */',
                          'if (bits & UML_VIEWPORT_EXT) requested.v12.shaderOutputViewportIndex = requested.v12.shaderOutputLayer = VK_TRUE;',
                          'if (!interop_api && (requested.v12.shaderOutputViewportIndex || requested.v12.shaderOutputLayer || requested.v12.separateDepthStencilLayouts)) return VK_ERROR_FEATURE_NOT_PRESENT;',
                          'bits &= ~(UML_INLINE_EXT | UML_VIEWPORT_EXT); /* Promoted to core. */']

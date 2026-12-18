@@ -130,6 +130,14 @@ while read -r sha path; do
 done <"$root/upstream/uml-gpu-debs.sha256"
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$root/scripts/uml-gpu-probe.c" -lEGL -lGLESv2 -o guest/uml-gpu-probe
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$root/scripts/uml-vk-check.c" -o guest/uml-vk-check
+# VA-API is opt-in. Only the headers enter the cross build. Do not replace
+# libva.so or install a default driver into the distro's search path.
+fetch "libv/libva/libva-dev_${UML_LIBVA_DEV_VERSION}_arm64.deb" "$UML_LIBVA_DEV_SHA256"
+dpkg-deb -x "libva-dev_${UML_LIBVA_DEV_VERSION}_arm64.deb" va-sdk
+install -m644 va-sdk/usr/share/doc/libva-dev/copyright guest/libva-COPYING
+install -m644 "$root/scripts/uml-prime.h" guest/
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -Wno-unused-parameter -fPIC -shared \
+    -idirafter va-sdk/usr/include "$root/scripts/uml-va.c" -o guest/uml_drv_video.so
 # Bookworm's Wayland 1.21 lacks wl_proxy_get_display. Keep this client
 # private to uml-gpu. Ordinary desktop programs retain the system library.
 fetch "w/wayland/wayland_$UML_WAYLAND_VERSION.orig.tar.gz" "$UML_WAYLAND_SHA256"
@@ -174,6 +182,9 @@ set -eu
 cd "$(dirname "$0")"
 dpkg -i ./*.deb
 install -d /usr/local/lib/uml-gpu/bin /usr/local/lib/uml-webgpu /usr/local/lib/uml-vk14
+install -D -m644 uml-prime.h /usr/local/include/uml-prime.h
+install -d /usr/local/lib/uml-va
+install -m644 uml_drv_video.so libva-COPYING /usr/local/lib/uml-va/
 install -m755 node /usr/local/lib/uml-webgpu/
 install -m644 dawn.node uml-webgpu.cjs webgpu-verify.js uml-chromium-video.cjs video.html Node-LICENSE Dawn-LICENSE /usr/local/lib/uml-webgpu/
 install -m644 libvulkan.so.1 Loader-LICENSE /usr/local/lib/uml-vk14/

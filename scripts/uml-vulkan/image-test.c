@@ -6,6 +6,10 @@
  * UML_VK_IMAGE_RETRY=1 adds an invalid import probe specific to the UML ICD.
  * UML_VK_IMAGE_COPY2=1 exercises the Vulkan 1.3 image-to-buffer command. */
 #include <vulkan/vulkan.h>
+#include "../uml-prime.h"
+/* Optional test-uml-va input on inherited fd 3. Use a different pattern
+ * for the return trip, so a missing ownership transfer cannot pass. */
+static uint8_t *reference;
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -100,6 +104,11 @@ static int receive_semaphore(struct context *c,VkSemaphore semaphore,VkExternalS
 /* The two halves of the private staging buffer never overlap. Each row has
  * five extra texels so a tight-row copy or a write past the edge is visible. */
 static uint32_t pixel(VkFormat format,uint32_t x,uint32_t y,uint32_t phase,uint32_t plane) {
+    if (reference && phase==1) {
+        uint32_t r=0;
+        memcpy(&r,reference+(plane ? 320*240 : 0)+320*y+(x<<plane),1u<<plane);
+        return r;
+    }
     uint32_t p=(phase<<24)|(y<<12)|x;
     p^=plane*0x7654321u;
     p*=0x9e3779b1u;
@@ -136,7 +145,12 @@ static int staging(struct context *c,VkPhysicalDevice gpu,uint32_t phase) {
     CHECK(vkMapMemory(c->device,c->host,0,2*c->frame,0,(void **)&bytes));
     memset(bytes,~PAD,c->frame);
     memset(bytes+c->frame,PAD,c->frame);
-    for (unsigned k=0;k<count;++k) {
+    if (reference && phase==1) {
+        const struct uml_nv12_layout src={{0,320*240},{320,320},320*240*3/2};
+        const struct uml_nv12_layout dst={{0,c->regions[1].bufferOffset},
+            {c->regions[0].bufferRowLength,2*c->regions[1].bufferRowLength},c->frame};
+        if (uml_prime_nv12(3,&src,bytes,&dst,320,240,false)) { perror("DMA-BUF staging"); return 1; }
+    } else for (unsigned k=0;k<count;++k) {
         const VkBufferImageCopy *p=&c->regions[k];
         uint32_t size=c->texel_bytes[k];
         for (uint32_t y=0;y<p->imageExtent.height;++y) for (uint32_t x=0;x<p->imageExtent.width;++x) {
@@ -422,6 +436,12 @@ int main(int argc,char **argv) {
     if ((argc!=1 && argc!=2 && argc!=4) || format==VK_FORMAT_UNDEFINED || !extent.width || !extent.height ||
         (planes(format)>1 && ((extent.width|extent.height)&1)) || (extent.width+5)*extent.height>4096*4096)
         FAIL("usage: image-test [rgba|bgra|nv12|i420|p010 [width height]] (even YUV dimensions, staging <=128 MiB)");
+    if (getenv("UML_TEST_VA_PRIME")) {
+        if (format!=NV12 || extent.width!=320 || extent.height!=240) FAIL("expected nv12 320 240");
+        const struct uml_nv12_layout p={{0,320*240},{320,320},320*240*3/2};
+        reference=malloc(p.bytes);
+        if (uml_prime_nv12(3,&p,reference,&p,320,240,false)) { perror("reading DMA-BUF"); return 1; }
+    }
     bool timeline=getenv("UML_VK_EXTERNAL_SEMAPHORE")!=NULL;
     bool sync_fd=getenv("UML_VK_IMAGE_SYNC_FD")!=NULL;
     if (timeline && sync_fd) FAIL("select timeline or SYNC_FD, not both");
@@ -433,6 +453,7 @@ int main(int argc,char **argv) {
     close(pair[!child]);
     int r=run(pair[!!child],child!=0,format,extent,timeline,sync_fd,retry);
     close(pair[!!child]);
+    free(reference);
     if (!child) return r;
     int status;
     if (waitpid(child,&status,0)!=child || !WIFEXITED(status)) FAIL("consumer failed");

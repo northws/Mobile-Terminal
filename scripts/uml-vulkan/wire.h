@@ -145,29 +145,40 @@ static inline void get_range(uint8_t *dst, uint8_t *last, uint32_t size) {
     memcpy(last, data, size);
 }
 
-/* Each chunk contains ordered page offsets and data. A partial last page
- * ends at the requested byte, even for non-page-aligned flush ranges. */
-static bool put_delta(const uint8_t *src, uint8_t *last, uint32_t size) {
+/* At most one ordered record per dirty page. Trim unchanged 64-byte
+ * blocks from each end when supported. Dense pages still cost exactly
+ * eight bytes of metadata. Offsets are relative to the requested range. */
+struct map_span { uint32_t start, bytes; };
+static bool put_changes(const uint8_t *src, uint8_t *last, uint32_t size, bool compact) {
     if (!size || size > UML_MAP_CHUNK) fail();
     uint32_t before = outgoing.len;
     for (uint32_t pos = 0; pos < size; pos += UML_MAP_PAGE) {
         uint32_t n = size - pos < UML_MAP_PAGE ? size - pos : UML_MAP_PAGE;
         if (!memcmp(src + pos, last + pos, n)) continue;
-        push(&pos, sizeof(pos));
-        const void *sent = push(src + pos, n);
-        memcpy(last + pos, sent, n);
+        uint32_t start = pos;
+        if (compact) {
+            while (n > 64 && !memcmp(src + start, last + start, 64)) { start += 64; n -= 64; }
+            while (n > 64 && !memcmp(src + start + n - 64, last + start + n - 64, 64)) n -= 64;
+            push(&(struct map_span){start,n}, sizeof(struct map_span));
+        } else push(&pos, sizeof(pos));
+        const void *sent = push(src + start, n);
+        memcpy(last + start, sent, n);
     }
     return outgoing.len != before;
 }
-static void get_delta(uint8_t *dst, uint8_t *last, uint32_t size) {
+static void get_changes(uint8_t *dst, uint8_t *last, uint32_t size, bool compact) {
     if (!size || size > UML_MAP_CHUNK) fail();
     uint32_t next_page = 0;
     while (incoming.pos < incoming.len) {
-        uint32_t pos;
-        memcpy(&pos, pull(sizeof(pos)), sizeof(pos));
-        if (pos % UML_MAP_PAGE || pos < next_page || pos >= size) fail();
-        next_page = pos + UML_MAP_PAGE;
-        uint32_t n = size - pos < UML_MAP_PAGE ? size - pos : UML_MAP_PAGE;
+        struct map_span span = {0};
+        size_t header = compact ? sizeof(span) : sizeof(span.start);
+        memcpy(&span, pull(header), header);
+        uint32_t pos = span.start;
+        if (pos < next_page || pos >= size || pos % (compact ? 64 : UML_MAP_PAGE)) fail();
+        next_page = pos - pos % UML_MAP_PAGE + UML_MAP_PAGE;
+        uint32_t limit = (size < next_page ? size : next_page) - pos;
+        uint32_t n = compact ? span.bytes : limit;
+        if (!n || n > limit || (limit - n) % 64) fail();
         const uint8_t *src = pull(n);
         /* Preserve pending writes on this side even within a dirty page. */
         if (!memcmp(dst + pos, last + pos, n)) memcpy(dst + pos, src, n);
@@ -179,7 +190,7 @@ static void get_delta(uint8_t *dst, uint8_t *last, uint32_t size) {
 
 /* Negotiated desktop GL support. No application or driver pointers on the wire. */
 enum { QUERY_DESKTOP = 9, GL_XFB=1, GL_COND=2, GL_CLIP=4, GL_BORDER=8,
-       GL_DIVISOR=16, GL_LINES=32 };
+       GL_DIVISOR=16, GL_LINES=32, GL_STREAMS=64, GL_MIRROR=128, GL_INDIRECT=256 };
 struct desktop_caps {
     uint32_t extensions;
     VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb;
@@ -243,6 +254,7 @@ static inline struct feature14 filter_features14(const struct feature14 *f) {
     KEEP(v12.shaderOutputViewportIndex);
     KEEP(v12.shaderOutputLayer);
     KEEP(v12.separateDepthStencilLayouts);
+    KEEP(v12.samplerMirrorClampToEdge);
     KEEP(v12.drawIndirectCount);
     KEEP(v12.hostQueryReset);
     KEEP(v12.shaderFloat16);

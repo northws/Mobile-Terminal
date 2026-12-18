@@ -96,7 +96,7 @@ rm -rf -- "$gpu_stage"
 chroot "$guest" dpkg --audit >"$out/dpkg-audit.txt"
 [[ ! -s "$out/dpkg-audit.txt" ]] || { cat "$out/dpkg-audit.txt"; exit 1; }
 for program in /usr/bin/{glxinfo,glxgears,es2_info,es2gears_x11,socat} /usr/local/lib/uml-webgpu/{node,dawn.node} /usr/local/lib/uml-vk14/libvulkan.so.1 /usr/local/bin/{uml-media,uml-waypipe,uml-egl-window,uml-vk-window,uml-gpu-probe,uml-vk-check,uml-vk-dispatch} /usr/bin/vulkaninfo \
-               /usr/local/lib/uml-gpu/{libvulkan_uml.so,libGL.so.1,libEGL.so.1,libGLESv2.so.2,swrast_dri.so} \
+               /usr/local/lib/uml-va/uml_drv_video.so /usr/local/lib/uml-gpu/{libvulkan_uml.so,libGL.so.1,libEGL.so.1,libGLESv2.so.2,swrast_dri.so} \
                /usr/local/lib/uml-gpu/bin/{glxgears,es2gears_x11}; do
     chroot "$guest" /lib/ld-linux-aarch64.so.1 --library-path /usr/local/lib/uml-gpu --list "$program" >/dev/null
 done
