@@ -12,7 +12,8 @@ import subprocess
 import sys
 
 
-WORKLOADS = ('packed', 'spread', 'compute', 'syscall', 'mixed', 'revoke', 'cold')
+DEFAULT_WORKLOADS = ('packed', 'spread', 'compute', 'syscall', 'mixed', 'revoke', 'cold')
+WORKLOADS = DEFAULT_WORKLOADS + ('barrier',)
 WIDTHS = (1, 2, 3, 4, 6, 8)
 
 
@@ -132,7 +133,7 @@ def main():
     tunes = dict(args.tune)
     if len(tunes) != len(args.tune) or not tunes.keys() <= set(labels):
         parser.error('Specify at most one --tune per declared variant')
-    cases = [(workload, width or args.cpus) for workload, width in (args.case or [(name, None) for name in WORKLOADS])]
+    cases = [(workload, width or args.cpus) for workload, width in (args.case or [(name, None) for name in DEFAULT_WORKLOADS])]
     if len(cases) != len(set(cases)) or any(width not in WIDTHS or width > args.cpus for _, width in cases):
         parser.error('Workload/width combinations must be unique. Select widths that divide 96 up to the vCPU count.')
     if args.resident_mib and not any(workload == 'cold' for workload, _ in cases):

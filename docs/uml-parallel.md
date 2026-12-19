@@ -1,6 +1,6 @@
 # UML 同一进程内的用户态多核并行
 
-`beta` 在 ARM64 UML 的 SECCOMP 路径增加了实验性并行模式。同一进程的多个线程可以在不同 Android 宿主 CPU 上同时执行用户指令，不需要应用改用 `fork()`。Linux 仍由 UML 提供，APK 不包含 gVisor、Go 运行时或新的虚拟机后端。实现见[内核补丁](../upstream/uml-parallel-stub.patch)，对照数据和已验证范围见[验证记录](verification.md)。
+从 v1.0.0 起，ARM64 UML 的 SECCOMP 路径提供实验性并行模式。同一进程的多个线程可以在不同 Android 宿主 CPU 上同时执行用户指令，不需要应用改用 `fork()`。Linux 仍由 UML 提供，APK 不包含 gVisor、Go 运行时或新的虚拟机后端。实现见[内核补丁](../upstream/uml-parallel-stub.patch)，对照数据和已验证范围见[验证记录](verification.md)。
 
 ## 如何启用和确认
 
@@ -71,7 +71,13 @@ Android 同一 TGID：worker 0         worker 1            worker N-1
 
 同一线程开始新流时，只用上一流**再次发生相邻缺页**所确认的跨度作为提示。这不是已写页计数。首个缺页仍不预取，第二个缺页最多扩到 64 页。刚好到达短流的历史跨度后，先试探 16 页，再向下一个二次幂边界扩展。读缺页清空写历史。这样可减少长流的交接，又避免把一次长预取直接当作下一次需求。长短流交替仍可能多占页，尤其是连续写两页就跳走的负载。`prefault=0` 可以关闭推测分配。
 
-**高频系统调用。** 每个执行槽的 UML 端与 stub 端各自判断 futex 所有权交接是否在自旋期内命中。默认上限 10 µs；连续两次命中后才允许 32 µs，一次超时就清零并跳过后续 16 次自旋。`resume_worker` 在原有锁内检查停组代号；每次观察到新一代撤销，接下来 32 次发放都禁止加长等待，避免大量 `mprotect` 与同步唤醒争用宿主 CPU。映射控制线程、单 stub 及显式给出的 `seccomp_spin=` 不启用这一加速，`seccomp_spin=0` 仍完全禁用自旋。没有缓存系统调用结果，也没有改变 futex 所有权协议或跳过客体内核。
+**高频系统调用。** 每个执行槽的 UML 端与 stub 端各自判断 futex 所有权交接是否在自旋期内命中。默认上限 10 µs，连续两次命中后才允许 32 µs。普通超时会清零命中计数并跳过后续 16 次自旋。若此前已连续命中至少 8 次，默认 worker 在一次超时后允许下一次交接立刻用普通预算试一次，不延长本次等待。第二次仍超时就正常退避；恢复 32 µs 需要重新命中两次。`resume_worker` 在原有锁内检查停组代号；每次观察到新一代撤销，接下来 32 次发放都禁止加长等待和快速重试，避免与 `mprotect` 争用宿主 CPU。映射控制线程、单 stub 及显式给出的 `seccomp_spin=` 不启用这些加速。没有缓存系统调用结果、改变 futex 所有权协议或跳过客体内核。
+
+**短任务的调度唤醒。** 线程在屏障处进入客体睡眠后，负责它的 vCPU 可能马上变空闲。此时继续让执行线程在 futex 上自旋不能替客体调度器接收新工作。ARM64 SMP 版本改用 Linux 的 [idle polling 协议](https://github.com/zalexdev/linux-um-arm64/blob/32e5e10b81d8882bdaf77b71e4106a941840c750/kernel/sched/idle.c)：在 `TIF_POLLING_NRFLAG` 已设置的 `arch_cpu_idle_enter()` 内短暂检查 `need_resched()`。其他 vCPU 可直接标记待调度，省掉部分调度 IPI 及宿主休眠与唤醒。真正休眠前仍由通用内核原子清除 polling 位、复查待调度标志，退出 idle 时处理排队的远端唤醒。UML 保留原有的信号、`signalfd` 和休眠路径。
+
+- `__switch_to()` 仅在切向 idle 任务时检查出让任务的 `mm` 和本槽。vCPU 只记一次性标记，不保留任务、线程池或寄存器指针。未建池、已失联、显式自旋预算、撤销暂缓期、待提交映射、同步或停组期间，以及时间旅行模式均不申请轮询。状态读取仅用于性能提示，不参与页表同步和运行权发放。
+- 每次切换至多试一次，单调钟预算 32 µs。已有调度请求或计时器待处理时不等；轮询中发现任一条件也立即退出。每个 vCPU 连续 16 次未见调度请求后跳过 32 次符合条件的机会，命中会清零连续未命中数。显式 `seccomp_spin=0` 同时禁用交接自旋和这段轮询。通用 polling 位是 ARM64 SMP 构建能力，即使关闭线程池也存在，不能把关闭模式当成旧内核。
+- 轮询会消耗宿主 CPU，且处于客体 IRQ 关闭区。它不在钩子中开中断。32 µs 是检查时的预算，不是宿主抢占时的延迟保证；其他中断仍可能推迟到通用 idle 路径处理。
 
 **故障与退出。** 停组等待上限为 2 秒，启动及控制交接使用约 5 秒的截止时间。正常计算没有这一时间上限。失联时不猜测寄存器状态或强行复用 worker；终止受影响的宿主进程，唤醒所有等待者，让对应的客体任务得到致命信号。正常销毁时先把资源交给 `SIGCHLD` 回收队列，确认宿主线程组退出后才释放共享页。命中待回收队列后跳过活动 `mm` 扫描。单独的 `ptrace` 路径继续使用上游单核策略。
 
@@ -86,6 +92,7 @@ Android 同一 TGID：worker 0         worker 1            worker N-1
 | 负载 | 建议与依据 |
 | --- | --- |
 | 单进程 pthread、OpenMP 等长时间计算 | 先试 4 核开启，确认程序确实创建多个工作线程。需要更高吞吐时再比较 6–8 核。不要只看 CPU 占用，应比较完成同一批数据的时间。 |
+| 分阶段短任务，反复等待其他线程 | 先复用 4 个工作线程，即使配置 8 个 vCPU 也不必开满线程。额外线程会增加屏障等待和宿主调度竞争；用 `--case barrier:4 --case barrier:8` 在同一 8 核配置上对照。 |
 | Python 压缩或在原生库中释放 GIL 的任务 | 用实际库的线程数做对照。真机 zlib 在 4 核接近 3 倍，6 与 8 核相近；同样条件下纯 Python 循环仍可能受 GIL 限制。 |
 | 短命令、大量缺页或频繁更改权限 | 优先比较关闭模式。若可修改应用，复用线程和已有映射，避免让每次短工作都承担第一次创建池的成本。 |
 | 多进程 `make -j` 和多应用桌面 | 进程之间本就能并行。先固定工作总量比较 4、6 核，避免进程数与每进程线程数相乘后超过宿主可调度容量。不能将整数基准的加速比当成编译或浏览器加速比。 |
@@ -126,10 +133,16 @@ python3 scripts/test-uml-parallel.py --cpus 4 --mode on --futex
 
 `syscall` 固定做 96,000 次 `SYS_gettid`，`mixed` 同总量轮换 `gettid/getpid/getuid/clock_gettime/sched_getaffinity`，直接发起系统调用并检查结果。写页用例可通过 `--unit-kib` 调整每个单元大小（默认 320 KiB），`--prefault-kib 0` 禁用预取。每轮停止计时后先用 `mincore` 统计客体驻留页，再读回校验；`startup-summary.csv` 中的 `pages_written/pages_median/pages_max` 分别为每轮写入页数、实测轮驻留页中位数和最大值，不能当作 Android 整个进程的 RSS。
 
-[矩阵脚本](../scripts/test-uml-review.py)交错轮换配置和负载的顺序，默认每组独立启动 3 次，每次预热 1 轮、正式 9 轮。以下 `$old` 指保存了 `d21b013` 内核和匹配 stub 的目录；将本轮生成的 `parallel-initrd.gz` 也放入其中。若设置了自定义构建目录，相应调整 `new`。不要并发运行两个 ADB 矩阵。输出目录保留原始日志、输入哈希、启动中位数和撤销延迟 CSV，输入未改变时可用原命令续跑。`matrix.json` 含设备序列号和本机路径，请勿直接公开。
+`--case barrier` 单独测试短任务同步，不加入默认七项。复用同一进程的固定线程组，默认每轮 256 个阶段；每阶段共 96 个整数任务，每个任务迭代 32 次，末尾调用一次 `pthread_barrier_wait`。不同线程数的总工作量保持一致。计时外核对每个线程的计算结果、共同 PID 和不同 TID。直接运行 `scripts/test-uml-parallel.py --steady barrier --steps 32` 可以改变阶段数，范围 1–4,096。它测的是整轮计算与同步，并非单个 futex 的延迟。
+
+[矩阵脚本](../scripts/test-uml-review.py)交错轮换配置和负载的顺序，默认每组独立启动 3 次，每次预热 1 轮、正式 9 轮。以下 `$old` 指保存了 `bfbab85` 内核和匹配 stub 的目录；将本轮生成的 `parallel-initrd.gz` 也放入其中。若设置了自定义构建目录，相应调整 `new`。不要并发运行两个 ADB 矩阵。输出目录保留原始日志、输入哈希、启动中位数和撤销延迟 CSV，输入未改变时可用原命令续跑。`matrix.json` 含设备序列号和本机路径，请勿直接公开。
 
 ```bash
 new=build/uml
+python3 scripts/test-uml-review.py --cpus 4 --pin --variant base="$old" --variant cohort="$new" \
+    --case barrier --case syscall --case mixed --case packed --case spread --case compute --case revoke --output build/timed4
+python3 scripts/test-uml-review.py --cpus 8 --pin --variant base="$old" --variant cohort="$new" \
+    --case barrier:4 --case barrier --case syscall --case mixed --case packed --case spread --case compute --case revoke --output build/timed8
 python3 scripts/test-uml-review.py --cpus 8 --pin --variant base="$old" --variant final="$new" \
     --case revoke --case syscall --case mixed --case packed --case spread --case compute \
     --case syscall:4 --case mixed:4 --output build/parallel8
@@ -151,9 +164,28 @@ python3 scripts/test-uml-parallel.py --cpus 8 --width 4 --steady syscall --steps
 `--metrics` 打开默认关闭的聚合统计。客体 root 可读 `/proc/uml_parallel_stats`，按 vCPU 累积直方图，测试盘在用例前后各读一次。关机时 `UML parallel stats:` 是本次启动总计，包含预热和启动开销。`n` 为事件数，`sum` 为总值，`p95_le/p99_le` 是直方图桶上界，不等于应用延迟的实测分位数。未发生的事件不输出。关闭时不分配直方图。
 
 - `promote_*_ns` 区分内存分配、启动进程、握手、清理、页表重放。`promote_first_ns` 从发布池到首次发放运行权，已包含重放，不能再加一次。
+- `idle_poll` 的 `n` 是进入短轮询的次数，`sum` 是退出时看到调度请求的次数，不等于省去的 IPI 数。`idle_poll_ns` 按各 vCPU 累加经过时间，包含宿主调度延迟，不是整机功耗或应用墙钟。
 - `map_ptes/map_dirty` 记录检查和实际排队的 PTE 项，`map_ranges/map_overflow` 记录扫描区间数和索引溢出。`map_lock_ns` 只计取得两把锁后的扫描时间，`map_wait_ns` 是等待提交者的时间。`map_batch_commands/fds/final` 按提交原因分别计数，耗时见 `map_command_ns/map_fd_ns/map_final_ns`。
 - `stop_active/stop_reuse/stop_error` 记录发信号的槽数、复用和失败。`stop_ns` 包含等同代确认，`stop_lock_ns` 只计第一段写锁。`resume_early/retry/copy` 区分提前跳过、锁内拒绝和复制次数。
 - `kernel_*` 和 `stub_*` 分别统计执行槽两端的自旋命中、futex 调用、实际睡眠和从交还执行权到被观察的延迟。`map_kernel_*` 和 `map_stub_*` 单列映射控制线程的应答，避免混入执行槽。`--observe` 的 `sampled_tgid` 累加相同 worker 集合的有效窗口，不包括映射控制线程。`--steady syscall` 和 `--steady mixed` 只报告采样结果，不要求系统调用密集程序达到计算基准的并行阈值。浏览器指标另见[亲和性对照](uml-chromium.md#chromium-亲和性对照)。
+
+### 映射批次和宿主调度
+
+固定 8 个 vCPU，分别测试 4、6、8 个客体线程。第一条命令固定工作量比较速度，第二条只切换稀疏索引和单区间，另加 `--metrics` 换输出目录重跑可分析成本。后两条独立采样，分别对照 4 / 8 线程。不要把诊断和正式计时混算。
+
+```bash
+python3 scripts/test-uml-review.py --cpus 8 --pin --variant cohort=build/uml --output build/load8 \
+    --case barrier:4 --case barrier:6 --case barrier --case compute:4 --case compute:6 --case compute \
+    --case syscall:4 --case syscall:6 --case syscall --case mixed:4 --case mixed:6 --case mixed
+python3 scripts/test-uml-review.py --cpus 8 --pin --variant range=build/uml --tune range=2 \
+    --variant cohort=build/uml --tune cohort=3 --case packed --case spread --rounds 7 --output build/ranges8
+python3 scripts/test-uml-parallel.py --cpus 8 --width 8 --steady packed --rounds 7 --pin --observe
+python3 scripts/test-uml-parallel.py --cpus 8 --width 8 --steady syscall --steps 3000 --rounds 7 --pin --observe
+```
+
+`--observe` 只采集本次启动的 stub。`host_schedule` 按 `controller` 和 `workers` 分别汇总 Android `/proc/<tgid>/task/<tid>/schedstat` 的三列增量：运行纳秒、已就绪但等待调度的纳秒、调度次数。线程集合必须相同，时间窗口至少 90 ms，累加器不得倒退。原有重叠判据仍只统计执行线程；`--steady barrier/packed/spread/revoke` 只报告样本，不强制计算负载的重叠门槛。队列等待不包括 futex 阻塞，未包含 UML 内核线程，也不是整机负载。若设备禁用调度统计，计数为零不代表没有竞争。
+
+`--metrics` 的探针前后快照可按 vCPU、事件先相减，再累加 `count` 和 `sum`。平均末批命令数是 `map_batch_final.sum/count`，平均末批时间是 `map_final_ns.sum/count`。另查 `map_batch_commands` 与 `map_batch_fds` 的提前提交次数。`map_wait_ns` 汇总等待提交者的各线程时间，能相互重叠；不要和提交耗时相加或相减来推断宿主 `mmap` 用时。
 
 ### 模拟和隔离 APK
 

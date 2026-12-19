@@ -127,6 +127,21 @@ index ee8e398f7..fe2134fd8 100644
  
  	/* Contains variable sized FP registers */
  	struct pt_regs regs;
+diff --git a/arch/um/include/asm/thread_info.h b/arch/um/include/asm/thread_info.h
+index 041c2f93b..2e589bb0b 100644
+--- a/arch/um/include/asm/thread_info.h
++++ b/arch/um/include/asm/thread_info.h
+@@ -43,6 +43,10 @@ struct thread_info {
+ #define TIF_SECCOMP		9	/* secure computing */
+ #define TIF_SINGLESTEP		10	/* single stepping userspace */
+ #define TIF_SYSCALL_TRACEPOINT	11	/* syscall tracepoint instrumentation */
++#if defined(CONFIG_UML_ARM64) && defined(CONFIG_SMP)
++#define TIF_POLLING_NRFLAG	12
++#define _TIF_POLLING_NRFLAG	(1 << TIF_POLLING_NRFLAG)
++#endif
+ 
+ 
+ #define _TIF_SYSCALL_TRACE	(1 << TIF_SYSCALL_TRACE)
 diff --git a/arch/um/include/shared/as-layout.h b/arch/um/include/shared/as-layout.h
 index fcc3c3391..f01113c20 100644
 --- a/arch/um/include/shared/as-layout.h
@@ -144,6 +159,18 @@ index fcc3c3391..f01113c20 100644
  #define STUB_END (STUB_START + STUB_SIZE)
  
  #ifndef __ASSEMBLER__
+diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
+index 24b56cde2..8d1ae8ca0 100644
+--- a/arch/um/include/shared/os.h
++++ b/arch/um/include/shared/os.h
+@@ -238,6 +238,7 @@ extern char *get_umid(void);
+ 
+ /* signal.c */
+ extern void timer_set_signal_handler(void);
++extern int timer_alarm_pending(void);
+ extern void set_sigstack(void *sig_stack, int size);
+ extern void set_handler(int sig);
+ extern void send_sigio_to_self(void);
 diff --git a/arch/um/include/shared/skas/mm_id.h b/arch/um/include/shared/skas/mm_id.h
 index 49d3b8b54..c1755ee74 100644
 --- a/arch/um/include/shared/skas/mm_id.h
@@ -205,10 +232,10 @@ index 49d3b8b54..c1755ee74 100644
  #endif
 diff --git a/arch/um/include/shared/skas/parallel-stats.h b/arch/um/include/shared/skas/parallel-stats.h
 new file mode 100644
-index 000000000..404f7a723
+index 000000000..529066c37
 --- /dev/null
 +++ b/arch/um/include/shared/skas/parallel-stats.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,84 @@
 +#ifndef __UM_PARALLEL_STATS_H
 +#define __UM_PARALLEL_STATS_H
 +
@@ -237,6 +264,8 @@ index 000000000..404f7a723
 +	EVENT(STOP_LOCK_NS, stop_lock_ns) \
 +	EVENT(STOP_REUSE, stop_reuse) \
 +	EVENT(STOP_ERROR, stop_error) \
++	EVENT(IDLE_POLL, idle_poll) \
++	EVENT(IDLE_POLL_NS, idle_poll_ns) \
 +	EVENT(RESUME_EARLY, resume_early) \
 +	EVENT(RESUME_RETRY, resume_retry) \
 +	EVENT(RESUME_COPY, resume_copy) \
@@ -342,7 +371,7 @@ index 516a77de3..9f676eaa7 100644
  	/* seccomp architecture specific state restore */
  	struct stub_data_arch arch_data;
 diff --git a/arch/um/include/shared/skas/stub-futex.h b/arch/um/include/shared/skas/stub-futex.h
-index 43f318dcd..5ded98162 100644
+index 43f318dcd..13c678d24 100644
 --- a/arch/um/include/shared/skas/stub-futex.h
 +++ b/arch/um/include/shared/skas/stub-futex.h
 @@ -43,17 +43,53 @@ stub_futex_hand_over(volatile unsigned int *futex, unsigned int to)
@@ -402,7 +431,7 @@ index 43f318dcd..5ded98162 100644
  
  	/* Recent miss: sleep for a while before probing the spin again. */
  	if (s->backoff) {
-@@ -61,7 +97,7 @@ stub_futex_spin_budget(struct stub_spin_state *s, unsigned int spin_ticks)
+@@ -61,19 +97,22 @@ stub_futex_spin_budget(struct stub_spin_state *s, unsigned int spin_ticks)
  		return 0;
  	}
  
@@ -411,6 +440,23 @@ index 43f318dcd..5ded98162 100644
  }
  
  /* Record the outcome of an actually-attempted spin. */
+ static __always_inline void
+-stub_futex_spin_result(struct stub_spin_state *s, int hit)
++stub_futex_spin_result(struct stub_spin_state *s, int hit, const struct stub_data *data)
+ {
+ 	if (hit) {
+ 		if (s->streak < STUB_SPIN_STREAK_MAX)
+ 			s->streak++;
+ 	} else {
++		int retry = s->streak >= 8 && data->burst_ticks &&
++			    !__atomic_load_n(&data->burst_holdoff, __ATOMIC_RELAXED);
++
++		s->backoff = retry ? 0 : STUB_SPIN_BACKOFF;
+ 		s->streak = 0;
+-		s->backoff = STUB_SPIN_BACKOFF;
+ 	}
+ }
+ 
 diff --git a/arch/um/kernel/exec.c b/arch/um/kernel/exec.c
 index 13812fa97..f8d0b2619 100644
 --- a/arch/um/kernel/exec.c
@@ -428,10 +474,85 @@ index 13812fa97..f8d0b2619 100644
  	get_safe_registers(current_pt_regs()->regs.gp,
  			   current_pt_regs()->regs.fp);
 diff --git a/arch/um/kernel/process.c b/arch/um/kernel/process.c
-index 63b38a3f7..638dbf81d 100644
+index 63b38a3f7..3f7b488dd 100644
 --- a/arch/um/kernel/process.c
 +++ b/arch/um/kernel/process.c
-@@ -180,6 +180,8 @@ int copy_thread(struct task_struct * p, const struct kernel_clone_args *args)
+@@ -33,7 +33,9 @@
+ #include <as-layout.h>
+ #include <kern_util.h>
+ #include <os.h>
++#include <parallel-stats.h>
+ #include <skas.h>
++#include <stub-data.h>
+ #include <registers.h>
+ #include <linux/time-internal.h>
+ #include <linux/elfcore.h>
+@@ -70,8 +72,64 @@ static inline void set_current(struct task_struct *task)
+ 	cpu_tasks[task_thread_info(task)->cpu] = task;
+ }
+ 
++#ifdef TIF_POLLING_NRFLAG
++#define UM_IDLE_POLL_NS (32 * NSEC_PER_USEC)
++#define UM_IDLE_MISSES 16
++#define UM_IDLE_BACKOFF 32
++
++struct worker_idle_state {
++	bool armed;
++	unsigned int misses;
++	unsigned int backoff;
++};
++
++static DEFINE_PER_CPU(struct worker_idle_state, worker_idle);
++
++static bool worker_idle_probe(struct worker_idle_state *state)
++{
++	if (!state->armed)
++		return false;
++	state->armed = false;
++	if (!state->backoff)
++		return true;
++	state->backoff--;
++	return false;
++}
++
++static void worker_idle_result(struct worker_idle_state *state, bool hit)
++{
++	if (hit) {
++		state->misses = 0;
++	} else if (++state->misses == UM_IDLE_MISSES) {
++		state->misses = 0;
++		state->backoff = UM_IDLE_BACKOFF;
++	}
++}
++
++static bool worker_idle_eligible(struct task_struct *task)
++{
++	struct stub_pool *pool;
++	struct stub_data *data;
++
++	if (!task->mm || time_travel_mode != TT_MODE_OFF)
++		return false;
++	pool = smp_load_acquire(&task->mm->context.id.pool);
++	if (!pool || READ_ONCE(task->mm->context.id.pid) < 2 ||
++	    READ_ONCE(task->mm->context.syncing) ||
++	    READ_ONCE(task->mm->context.sync_tlb_range_to) ||
++	    READ_ONCE(task->mm->context.revocations))
++		return false;
++	data = (void *)pool->workers[raw_smp_processor_id()].stack;
++	return READ_ONCE(data->burst_ticks) && !READ_ONCE(data->burst_holdoff);
++}
++#endif
++
+ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to)
+ {
++#ifdef TIF_POLLING_NRFLAG
++	if (is_idle_task(to))
++		this_cpu_write(worker_idle.armed, worker_idle_eligible(from));
++#endif
+ 	to->thread.prev_sched = from;
+ 	set_current(to);
+ 
+@@ -180,6 +238,8 @@ int copy_thread(struct task_struct * p, const struct kernel_clone_args *args)
  		 */
  		if (clone_flags & CLONE_SETTLS)
  			ret = arch_set_tls(p, tls);
@@ -440,6 +561,34 @@ index 63b38a3f7..638dbf81d 100644
  	}
  
  	return ret;
+@@ -213,6 +273,27 @@ void um_idle_sleep(void)
+ 		os_idle_sleep();
+ }
+ 
++#ifdef TIF_POLLING_NRFLAG
++void arch_cpu_idle_enter(void)
++{
++	struct worker_idle_state *state = this_cpu_ptr(&worker_idle);
++	unsigned long long start;
++	bool hit;
++
++	if (!worker_idle_probe(state) || need_resched() || timer_alarm_pending())
++		return;
++	start = os_nsecs();
++	while (!need_resched() && !timer_alarm_pending() && os_nsecs() - start < UM_IDLE_POLL_NS)
++		cpu_relax();
++	hit = need_resched();
++	worker_idle_result(state, hit);
++	if (uml_parallel_stats_enabled()) {
++		uml_parallel_elapsed(UML_PARALLEL_IDLE_POLL_NS, start);
++		uml_parallel_stat(UML_PARALLEL_IDLE_POLL, hit);
++	}
++}
++#endif
++
+ void arch_cpu_idle(void)
+ {
+ 	um_idle_sleep();
 diff --git a/arch/um/kernel/skas/Makefile b/arch/um/kernel/skas/Makefile
 index df602bfee..2eca096cf 100644
 --- a/arch/um/kernel/skas/Makefile
@@ -1256,7 +1405,7 @@ index 000000000..e9957b710
 +}
 +late_initcall(init_parallel_stats);
 diff --git a/arch/um/kernel/skas/stub.c b/arch/um/kernel/skas/stub.c
-index c98b295a2..5ffd3ebdb 100644
+index c98b295a2..9ddf33c3c 100644
 --- a/arch/um/kernel/skas/stub.c
 +++ b/arch/um/kernel/skas/stub.c
 @@ -32,9 +32,8 @@
@@ -1332,7 +1481,7 @@ index c98b295a2..5ffd3ebdb 100644
 +		int hit = STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_CHILD;
 +
 +		spin_result = 1 + hit;
-+		stub_futex_spin_result(&d->stub_spin, hit);
++		stub_futex_spin_result(&d->stub_spin, hit, d);
 +	}
  
  	if (STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_KERN) {
@@ -2271,10 +2420,16 @@ index bb764525e..bc096e9f7 100644
  }
  
 diff --git a/arch/um/os-Linux/internal.h b/arch/um/os-Linux/internal.h
-index bac9fcc8c..b06223707 100644
+index bac9fcc8c..751c8ce48 100644
 --- a/arch/um/os-Linux/internal.h
 +++ b/arch/um/os-Linux/internal.h
-@@ -26,7 +26,7 @@ int timer_alarm_pending(void);
+@@ -20,13 +20,12 @@ void check_tmpexec(void);
+  * signal.c
+  */
+ extern __thread int signals_enabled;
+-int timer_alarm_pending(void);
+ 
+ /*
   * skas/process.c
   */
  void wait_stub_done(int pid);
@@ -2417,7 +2572,7 @@ index 66eaddc05..1598b9d85 100644
 +	return queue_unmap(mm_idp, addr, len, true);
 +}
 diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
-index 5a80cdc27..5f86c3499 100644
+index 5a80cdc27..e69a2e2f7 100644
 --- a/arch/um/os-Linux/skas/process.c
 +++ b/arch/um/os-Linux/skas/process.c
 @@ -25,6 +25,7 @@
@@ -2600,7 +2755,7 @@ index 5a80cdc27..5f86c3499 100644
 +			bool hit = STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_KERN;
 +
 +			spin_result = 1 + hit;
-+			stub_futex_spin_result(&data->kern_spin, hit);
++			stub_futex_spin_result(&data->kern_spin, hit, data);
 +		}
  
  		/*

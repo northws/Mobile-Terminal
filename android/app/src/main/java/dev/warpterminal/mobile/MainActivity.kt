@@ -45,7 +45,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -306,7 +305,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
         TopAppBar(
             modifier = if (showHeader) Modifier else Modifier.height(0.dp),
             windowInsets = WindowInsets(0),
-            title = { if (showHeader) Text(stringResource(R.string.app_name), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = {},
             actions = {
                 if (ready) key(service.backendChoice) { FileActions(service.runtime, notices, visible = showHeader) }
                 if (showHeader) {

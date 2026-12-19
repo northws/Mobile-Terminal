@@ -54,7 +54,14 @@ def prepare(kernel, directory):
         define('STUB_SPIN_STREAK_MAX'), define('STUB_SPIN_BACKOFF'),
         function('stub_futex_spin_budget'), function('stub_futex_spin_result'),
     ])
+    extract('arch/um/kernel/process.c', [
+        define('UM_IDLE_POLL_NS'), define('UM_IDLE_MISSES'), define('UM_IDLE_BACKOFF'), r'^struct worker_idle_state \{.*?^\};',
+        function('worker_idle_probe'), function('worker_idle_result'),
+    ])
     (directory / 'extracted-adaptive.h').write_text('\n\n'.join(parts) + '\n', encoding='utf-8')
+    parts.clear()
+    extract('arch/um/kernel/process.c', [function('arch_cpu_idle_enter')])
+    (directory / 'extracted-idle.h').write_text(parts[0] + '\n', encoding='utf-8')
 
 
 def main():

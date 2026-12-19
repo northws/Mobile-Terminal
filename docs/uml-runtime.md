@@ -1,6 +1,6 @@
 # Android 上的 ARM64 User-Mode Linux
 
-> v0.4.0 正式包保留图形驱动、浏览器和 Electron 运行时，Chromium 默认打开空白页。「VirGL 加速」只启动渲染服务。下文的 beta 示例窗口、测试页、探针及 `mobile-terminal-verify`、`uml-docker-hello`、`uml-webgpu` 等验收工具仅适用于相应调试镜像。正式版启动方法见 [README](../README.md)。
+> v1.0.0 正式包保留图形驱动、浏览器和 Electron 运行时，Chromium 默认打开空白页。「VirGL 加速」只启动渲染服务。下文的 beta 示例窗口、测试页、探针及 `mobile-terminal-verify`、`uml-docker-hello`、`uml-webgpu` 等验收工具仅适用于相应调试镜像。正式版启动方法见 [README](../README.md)。
 
 ## systemd 与 Flatpak
 
@@ -230,7 +230,7 @@ uml-gpu-bench
 
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-新版同时检查 `desktop-gpu-v1`、`wayland-gpu-gl43-va1` 和 `dock-render-v1`。早期 Beta17 盘仍可使用原有图形协议，升级两份工具并重启后才能使用新版 Zink 和 VA-API。以下散列对应 v0.4.0 正式 APK，其他构建请先在构建机核对相应归档的 SHA-256。请在构建机把 `APK` 设为v0.4.0 正式安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。更新客体工具后，仍需自行选择是否[安装重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+新版同时检查 `desktop-gpu-v1`、`wayland-gpu-gl43-va1` 和 `dock-render-v1`。早期 Beta17 盘仍可使用原有图形协议，升级两份工具并重启后才能使用新版 Zink 和 VA-API。以下散列对应 v1.0.0 正式 APK，其他构建请先在构建机核对相应归档的 SHA-256。请在构建机把 `APK` 设为 v1.0.0 正式安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。更新客体工具后，仍需自行选择是否[安装重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -246,7 +246,7 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '8d28e1e0c3aaab501e1951d7fd8831347b3c9edd1b045e2326e6ffcc6c294105  virgl-guest.tar' | sha256sum -c -
+    echo '3a91c459b1c7a4b3888998dae4156adcc057e9775a43628a18106372363016ec  virgl-guest.tar' | sha256sum -c -
     echo 'bd4cb834710f4f8aed067ac30365b8d3e4eda6234ebfcdcd85e6fc7e3bfee5af  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
@@ -466,7 +466,7 @@ Xwayland 虽然声明了 MIT-SHM，UML 与 Android 仍然各有独立的 System 
 
 ### 旧磁盘安装
 
-Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它们。先正常关闭 UML 并备份磁盘，安装新版 APK。Beta4 旧盘要先在关机状态打开「客体 Vulkan ICD」，再点击「VirGL 加速」获取工具包。Beta1 至 Beta3 也请点击该入口，即使已有 `uml-gpu` 也需要更新。若启动了旧版齿轮，先从窗口菜单关闭。Beta1、Beta2 请等待约 20 秒，Android 会把随包工具放入私有控制目录。下列步骤针对本项目原始 Debian 12 ARM64 磁盘，先核对工具包摘要再安装。若已自行更换 Debian 版本或升级过 GLVND，请先核实包版本，避免降级。以下摘要适用于 v0.4.0 正式包，自行编译时使用对应 APK 的 `assets/generated/uml/virgl-guest.tar` 摘要。
+Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它们。先正常关闭 UML 并备份磁盘，安装新版 APK。Beta4 旧盘要先在关机状态打开「客体 Vulkan ICD」，再点击「VirGL 加速」获取工具包。Beta1 至 Beta3 也请点击该入口，即使已有 `uml-gpu` 也需要更新。若启动了旧版齿轮，先从窗口菜单关闭。Beta1、Beta2 请等待约 20 秒，Android 会把随包工具放入私有控制目录。下列步骤针对本项目原始 Debian 12 ARM64 磁盘，先核对工具包摘要再安装。若已自行更换 Debian 版本或升级过 GLVND，请先核实包版本，避免降级。以下摘要适用于 v1.0.0 正式包，自行编译时使用对应 APK 的 `assets/generated/uml/virgl-guest.tar` 摘要。
 
 ```sh
 (
@@ -474,7 +474,7 @@ Beta1 至 Beta4 磁盘继续使用原来的 PID 1，更新 APK 不会覆盖它�
     dir=$(mktemp -d)
     cd "$dir"
     cp /mnt/mobile-terminal-control/virgl-guest.tar .
-    echo '8d28e1e0c3aaab501e1951d7fd8831347b3c9edd1b045e2326e6ffcc6c294105  virgl-guest.tar' | sha256sum -c -
+    echo '3a91c459b1c7a4b3888998dae4156adcc057e9775a43628a18106372363016ec  virgl-guest.tar' | sha256sum -c -
     tar xf virgl-guest.tar
     bash install.sh
 )

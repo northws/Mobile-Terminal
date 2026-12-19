@@ -96,6 +96,7 @@ boot ncpus=4 workers=1 seccomp=off
 boot ncpus=4 workers=4 seccomp=auto futex=1
 boot ncpus=4 workers=4 seccomp=auto steady=spread steps=16 uml_parallel_metrics=1=1
 boot ncpus=4 workers=4 seccomp=auto steady=mixed steps=50
+boot ncpus=4 workers=4 seccomp=auto steady=barrier steps=32
 boot ncpus=4 workers=4 seccomp=auto steady=spread steps=8 prefault=0
 echo 512 > /proc/sys/kernel/pid_max
 echo "QEMU pid_max=$(cat /proc/sys/kernel/pid_max)"
@@ -122,11 +123,11 @@ log="$out/parallel-qemu${suffix}.log"
 timeout 540 qemu-system-aarch64 -M virt -cpu max -m 2048 -smp 4 -accel tcg,thread=multi \
     -nodefaults -display none -serial stdio -no-reboot -kernel "$kernel" -initrd "$temp/outer.gz" \
     -append 'console=ttyAMA0 rdinit=/init panic=-1 quiet' | tr -d '\r' > "$log" || { tail -30 "$log"; exit 1; }
-grep -E 'QEMU|outer page|test status|stress |Userspace mode|parallel stub|parallel PASS|futex PASS|steady PASS|FAIL|BUG:|WARNING:|Kernel panic|Unexpectedly|UML worker|loss status|Power down' "$log"
+grep -E 'QEMU|outer page|test status|stress |Userspace mode|parallel stub|parallel PASS|futex PASS|steady PASS|steady_config workload=barrier|FAIL|BUG:|WARNING:|Kernel panic|Unexpectedly|UML worker|loss status|Power down' "$log"
 grep -qx "outer page=$((page / 1024))" "$log"
-[[ $(grep -c '^test status=0$' "$log") == 11 && $(grep -c '^QEMU UML status=0$' "$log") == 11 ]]
-[[ $(grep -c '^UML parallel stub: worker pool active$' "$log") == 8 ]]
-[[ $(grep -c '^UML workers: active$' "$log") == 8 ]]
+[[ $(grep -c '^test status=0$' "$log") == 12 && $(grep -c '^QEMU UML status=0$' "$log") == 12 ]]
+[[ $(grep -c '^UML parallel stub: worker pool active$' "$log") == 9 ]]
+[[ $(grep -c '^UML workers: active$' "$log") == 9 ]]
 [[ $(grep -c '^UML CPUs online: 2$' "$log") == 4 ]]
 [[ $(grep -c 'Unexpectedly lost MM child' "$log") == 1 ]]
 grep -qx 'QEMU loss injection=0' "$log"
@@ -141,8 +142,21 @@ grep -qx 'QEMU pid_max=512' "$log"
 [[ $(grep -c '^stress PASS$' "$log") == 5 ]]
 grep -qx 'futex PASS' "$log"
 grep -Eq '^futex remap attempts=[0-9]+ unmapped_checks=64 passes=64$' "$log"
-[[ $(grep -c '^steady PASS$' "$log") == 3 ]]
+[[ $(grep -c '^steady PASS$' "$log") == 4 ]]
 grep -q '^steady_config workload=mixed ' "$log"
+grep -qx "steady_config workload=barrier online=4 allowed=4 width=4 rounds=1 steps=32 units=96 page=$page pin=1 fault_bytes=0 span_bytes=0 resident_bytes=0 digest=87a31731f322b018" "$log"
+awk '
+    /^steady_config / { barrier = ($2 == "workload=barrier") }
+    !barrier { next }
+    /^steady_sample / {
+        if (NF != 5 || $2 != "round=" (samples + 0) || $3 != "width=4" ||
+            $4 !~ /^wall_ns=[1-9][0-9]*$/ || $5 !~ /^e2e_ns=[1-9][0-9]*$/ ||
+            substr($4, 9) + 0 > substr($5, 8) + 0) bad = 1
+        samples++
+    }
+    /^steady PASS$/ { passed++; barrier = 0 }
+    END { exit !(samples == 2 && passed == 1 && !bad) }
+' "$log"
 [[ $(grep -Ec '^steady_pages round=[01] written=768 present=768$' "$log") == 2 ]]
 grep -q '^UML parallel stats: map_ptes n=' "$log"
 grep -qx 'UML parallel stub: unavailable (9 possible CPUs)' "$log"

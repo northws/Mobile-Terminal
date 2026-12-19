@@ -16,8 +16,8 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { UNITS = 96, MAX_WORKERS = 8, MAX_MEMORY_MIB = 128 };
-enum workload { COMPUTE, SYSCALL, PACKED, SPREAD, REVOKE, COLD, MIXED };
+enum { UNITS = 96, MAX_WORKERS = 8, MAX_MEMORY_MIB = 128, MAX_PHASES = 4096 };
+enum workload { COMPUTE, SYSCALL, PACKED, SPREAD, REVOKE, COLD, MIXED, BARRIER };
 
 struct config {
     enum workload workload;
@@ -32,6 +32,7 @@ struct worker {
     pid_t tid;
     uid_t uid;
     uint64_t first, last;
+    uint64_t task_sum;
     _Alignas(64) atomic_uint ack;
 };
 
@@ -41,7 +42,7 @@ struct latency {
 
 static struct config config;
 static volatile unsigned char *region, *resident;
-static pthread_barrier_t ready, finished;
+static pthread_barrier_t ready, finished, phase_done;
 static struct worker workers[MAX_WORKERS];
 static uint64_t output[UNITS], reference[UNITS];
 static struct latency *latencies;
@@ -88,13 +89,27 @@ static void bind_worker(struct worker *worker) {
     cookie = worker->tid;
 }
 
-static uint64_t compute(uint64_t value) {
-    for (unsigned step = 0; step < config.steps; ++step) {
+static uint64_t compute(uint64_t value, unsigned steps) {
+    for (unsigned step = 0; step < steps; ++step) {
         value ^= value << 13;
         value ^= value >> 7;
         value ^= value << 17;
     }
     return value;
+}
+
+static uint64_t short_task(unsigned phase, unsigned unit) {
+    return compute(phase * UNITS + unit + 1, 32);
+}
+
+static void run_barriers(struct worker *worker) {
+    uint64_t sum = 0;
+    for (unsigned phase = 0; phase < config.steps; ++phase) {
+        for (unsigned unit = worker->index; unit < UNITS; unit += config.width)
+            sum += short_task(phase, unit);
+        wait_for_barrier(&phase_done);
+    }
+    worker->task_sum = sum;
 }
 
 static unsigned char content(size_t unit, size_t page) {
@@ -140,7 +155,7 @@ static void run_units(struct worker *worker) {
         } else if (config.workload == MIXED) {
             mixed_calls(worker);
         } else {
-            output[unit] = compute(unit + 1);
+            output[unit] = compute(unit + 1, config.steps);
         }
     }
 }
@@ -208,6 +223,8 @@ static void *run_worker(void *argument) {
         worker->first = now();
         if (config.workload == REVOKE)
             run_revocations(worker, round);
+        else if (config.workload == BARRIER)
+            run_barriers(worker);
         else
             run_units(worker);
         worker->last = now();
@@ -234,6 +251,8 @@ static volatile unsigned char *allocate(size_t size) {
 static void start_workers(pthread_t handles[]) {
     check(!pthread_barrier_init(&ready, NULL, config.width + 1), "start barrier");
     check(!pthread_barrier_init(&finished, NULL, config.width + 1), "finish barrier");
+    if (config.workload == BARRIER)
+        check(!pthread_barrier_init(&phase_done, NULL, config.width), "phase barrier");
     for (unsigned index = 0; index < config.width; ++index) {
         workers[index].index = index;
         check(!pthread_create(&handles[index], NULL, run_worker, &workers[index]), "pthread_create");
@@ -244,6 +263,8 @@ static void stop_workers(pthread_t handles[]) {
     for (unsigned index = 0; index < config.width; ++index)
         check(!pthread_join(handles[index], NULL), "pthread_join");
     check(!pthread_barrier_destroy(&ready) && !pthread_barrier_destroy(&finished), "destroy barriers");
+    if (config.workload == BARRIER)
+        check(!pthread_barrier_destroy(&phase_done), "destroy phase barrier");
 }
 
 static void report(unsigned round, uint64_t duration) {
@@ -257,6 +278,12 @@ static void report(unsigned round, uint64_t duration) {
         check(workers[index].pid == pid && workers[index].tid > 0, "shared address space");
         for (unsigned other = 0; other < index; ++other)
             check(workers[index].tid != workers[other].tid, "distinct kernel thread IDs");
+        if (config.workload == BARRIER) {
+            uint64_t expected = 0;
+            for (unsigned unit = index; unit < UNITS; unit += config.width)
+                expected += reference[unit];
+            check(workers[index].task_sum == expected, "short-task result");
+        }
     }
     if (config.workload == COMPUTE || config.workload == COLD)
         check(!memcmp(output, reference, sizeof(output)), "fixed-work result");
@@ -325,7 +352,7 @@ static void steady_trials(void) {
 }
 
 int main(int argc, char **argv) {
-    static const char *const names[] = { "compute", "syscall", "packed", "spread", "revoke", "cold", "mixed" };
+    static const char *const names[] = { "compute", "syscall", "packed", "spread", "revoke", "cold", "mixed", "barrier" };
     if (argc < 6 || argc > 7) {
         fprintf(stderr, "usage: %s WORKLOAD WIDTH ROUNDS STEPS free|pin [RESIDENT_MIB]\n", argv[0]);
         return 2;
@@ -338,7 +365,7 @@ int main(int argc, char **argv) {
     config.width = number(argv[2], 1, MAX_WORKERS);
     check(UNITS % config.width == 0, "96 work units must divide evenly across workers");
     config.rounds = number(argv[3], 1, 100);
-    config.steps = number(argv[4], 1, 100000000);
+    config.steps = number(argv[4], 1, config.workload == BARRIER ? MAX_PHASES : 100000000);
     config.pin = !strcmp(argv[5], "pin");
     check(config.pin || !strcmp(argv[5], "free"), "placement");
     config.page = sysconf(_SC_PAGESIZE);
@@ -375,8 +402,14 @@ int main(int argc, char **argv) {
     uint64_t digest = 0;
     if (config.workload == COMPUTE || config.workload == COLD) {
         for (unsigned unit = 0; unit < UNITS; ++unit) {
-            reference[unit] = compute(unit + 1);
+            reference[unit] = compute(unit + 1, config.steps);
             digest ^= reference[unit];
+        }
+    } else if (config.workload == BARRIER) {
+        for (unsigned unit = 0; unit < UNITS; ++unit) {
+            for (unsigned phase = 0; phase < config.steps; ++phase)
+                reference[unit] += short_task(phase, unit);
+            digest += reference[unit];
         }
     }
     printf("steady_config workload=%s online=%ld allowed=%d width=%u rounds=%u steps=%u units=%u "

@@ -1,6 +1,34 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 python3 "$root/scripts/test-uml-affinity.py"
+python3 - "$root/scripts/test-uml-parallel.py" <<'PY'
+from contextlib import redirect_stdout
+from io import StringIO
+import runpy
+import sys
+
+report = runpy.run_path(sys.argv[1])['report_scheduling']
+samples = [
+    'schedstat 10 1.00 1.00 10=500,50,5 11=100,20,1 12=100,30,1',
+    'schedstat 10 1.10 1.10 10=550,55,6 12=130,40,4 11=120,28,2',
+    'schedstat 10 1.20 1.20 10=600,60,7 11=130,29,3 12=135,20,5',
+    'schedstat 10 1.30 1.30 10=650,65,8 11=140,30,4 13=140,30,4',
+    'schedstat 10 1.40 1.40 10=700,70,9 11=145,40,5 12=150,40,6',
+]
+output = StringIO()
+with redirect_stdout(output):
+    report(samples, '10', ['11', '12'])
+assert output.getvalue().splitlines() == [
+    'host_schedule role=controller windows=1 cpu_ns=50 queue_ns=5 slices=1',
+    'host_schedule role=workers windows=1 cpu_ns=50 queue_ns=18 slices=4',
+]
+try:
+    report(samples[2:], '10', ['11', '12'])
+except SystemExit as error:
+    assert 'No complete scheduling counters' in str(error)
+else:
+    raise AssertionError('Mismatched thread IDs must break the sample window')
+PY
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 cc -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-parallel.c" -o "$temp/parallel"
@@ -22,6 +50,8 @@ timeout 70 "$temp/stress"
 timeout 70 "$temp/futex"
 timeout 30 "$temp/steady" compute "$workers" 1 80000 pin
 timeout 30 "$temp/steady" cold "$workers" 1 1600 pin 8
+timeout 30 "$temp/steady" barrier 1 1 32 free
+timeout 30 "$temp/steady" barrier "$workers" 1 32 pin
 for workload in packed spread syscall mixed revoke; do
     timeout 30 "$temp/steady" "$workload" "$workers" 1 16 free
 done

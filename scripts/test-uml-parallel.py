@@ -20,15 +20,19 @@ observe() {
             while [ -e "/proc/$group/task/$group" ] && [ ! -f done ]; do
                 read start rest < /proc/uptime
                 sample=""
+                scheduling=""
                 for stat in "$@"; do
                     tid=${stat%/schedstat}
                     tid=${tid##*/}
-                    [ "$tid" != "$group" ] || continue
-                    read runtime rest < "$stat" || break 2
-                    sample="$sample $tid=$runtime"
+                    read runtime queued slices rest < "$stat" || break 2
+                    scheduling="$scheduling $tid=$runtime,$queued,$slices"
+                    if [ "$tid" != "$group" ]; then
+                        sample="$sample $tid=$runtime"
+                    fi
                 done
                 read end rest < /proc/uptime
                 echo "host $group $start $end$sample"
+                echo "schedstat $group $start $end$scheduling"
                 sleep 0.10
             done
         done
@@ -38,6 +42,42 @@ observe() {
 observe > samples 2>/dev/null &
 observer=$!
 '''
+
+
+def report_scheduling(lines, group, tids):
+    expected = {group, *tids}
+    previous = None
+    windows = 0
+    totals = {'controller': [0, 0, 0], 'workers': [0, 0, 0]}
+    for line in lines:
+        if not line.startswith(f'schedstat {group} '):
+            continue
+        _, _, start, end, *values = line.split()
+        current = {}
+        for value in values:
+            tid, _, counters = value.partition('=')
+            fields = counters.split(',')
+            if len(fields) != 3 or not all(field.isdecimal() for field in fields):
+                break
+            current[tid] = tuple(map(int, fields))
+        if len(values) != len(expected) or current.keys() != expected:
+            previous = None
+            continue
+        if previous:
+            first, before = previous
+            deltas = {tid: [new - old for new, old in zip(current[tid], before[tid])] for tid in expected}
+            elapsed = round((float(end) - first + 0.01) * 1000)
+            if elapsed >= 90 and all(min(row) >= 0 for row in deltas.values()):
+                windows += 1
+                for tid, row in deltas.items():
+                    counters = totals['controller' if tid == group else 'workers']
+                    for index, delta in enumerate(row):
+                        counters[index] += delta
+        previous = float(start), current
+    if not windows:
+        raise SystemExit('No complete scheduling counters. Check Android /proc schedstat support.')
+    for role, (runtime, queued, slices) in totals.items():
+        print(f'host_schedule role={role} windows={windows} cpu_ns={runtime} queue_ns={queued} slices={slices}')
 
 
 def report_overlap(lines, cpus, require_overlap=True):
@@ -68,6 +108,7 @@ def report_overlap(lines, cpus, require_overlap=True):
     duration = sum(sample[2] for sample in selected)
     print(f'sampled_tgid={group} windows={len(selected)} worker_cpu_ns={runtime} '
           f'window_sum_upper_ms={duration} overlap_lower={runtime / (duration * 1_000_000):.2f}')
+    report_scheduling(lines, group, tids)
     if require_overlap and sum(sample[0] >= 1.2 for sample in selected) < 2:
         raise SystemExit('Need two Android samples with worker CPU time at least 1.2 times wall time.')
 
@@ -182,7 +223,7 @@ def main():
     workload.add_argument('--stress', action='store_true')
     workload.add_argument('--futex', action='store_true')
     workload.add_argument('--workload', choices=['compute', 'syscall', 'openmp', 'cold', 'fault'])
-    workload.add_argument('--steady', choices=['compute', 'syscall', 'mixed', 'packed', 'spread', 'revoke', 'cold'])
+    workload.add_argument('--steady', choices=['compute', 'syscall', 'mixed', 'packed', 'spread', 'revoke', 'cold', 'barrier'])
     parser.add_argument('--prefault-kib', type=int, help='Limit anonymous fault-around in KiB (0 disables)')
     parser.add_argument('--width', type=int, choices=[1, 2, 3, 4, 6, 8])
     parser.add_argument('--resident-mib', type=int, default=0)
@@ -207,8 +248,7 @@ def main():
     args.width = args.width if args.width is not None else args.cpus
     if args.steady and (args.width > args.cpus or 96 % args.width):
         parser.error('Select a --width at most --cpus that divides 96 evenly')
-    if args.observe and (args.mode != 'on' or args.width < 2 or args.stress or args.futex or active_workload == 'cold'
-                         or (args.steady and args.steady not in ('compute', 'syscall', 'mixed'))):
+    if args.observe and (args.mode != 'on' or args.width < 2 or args.stress or args.futex or active_workload == 'cold'):
         parser.error('--observe requires a parallel benchmark with at least two CPUs')
     if args.label and not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', args.label):
         parser.error('Invalid variant label')
@@ -216,6 +256,8 @@ def main():
         parser.error('--metrics and --tune require a patched kernel')
     if args.steady == 'revoke' and args.steps is not None and not 2 <= args.steps <= 10000:
         parser.error('Revocation trials require 2 to 10,000 events per round')
+    if args.steady == 'barrier' and args.steps is not None and args.steps > 4096:
+        parser.error('Barrier trials allow at most 4,096 phases per round')
     adb = [os.getenv('WARP_ADB', 'adb')]
     if args.adb_port:
         adb += ['-P', str(args.adb_port)]
@@ -233,7 +275,7 @@ def main():
         parser.error('UML page size must be at least the host page size')
     if args.steps is None:
         if args.steady:
-            steps = {'syscall': 1000, 'mixed': 1000, 'cold': 1600, 'revoke': 128,
+            steps = {'syscall': 1000, 'mixed': 1000, 'cold': 1600, 'revoke': 128, 'barrier': 256,
                      'packed': 320 * 1024 // guest, 'spread': 320 * 1024 // guest}
             args.steps = steps.get(args.steady, 2666666)
         else:
@@ -338,7 +380,7 @@ exit "$status"'''
         if args.metrics and not any(line.startswith('UML parallel stats: ') for line in lines):
             raise SystemExit('Missing UML parallel metrics. Build the instrumented kernel or omit --metrics.')
         if args.observe:
-            report_overlap(lines, args.cpus, require_overlap=args.steady not in ('syscall', 'mixed'))
+            report_overlap(lines, args.cpus, require_overlap=args.steady in (None, 'compute'))
     finally:
         cleanup = f'rm -rf -- {remote}'
         try:

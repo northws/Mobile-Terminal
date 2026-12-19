@@ -2,19 +2,23 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
-## beta：UML 进程内多线程并行（实验）
+## v1.0.0：UML 进程内多线程并行（实验）
+
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.0.0) · [升级与性能验证](docs/verification.md)
+
+主界面不再在左上角显示 Mobile Terminal，文件、更多、设置等操作仍在原处。系统应用名、通知和独立窗口标题不变。
 
 ARM64 UML 可以让同一个进程的 pthread 和 OpenMP 线程同时执行用户代码。首次安装时，或关闭 UML 后进入「设置 → 资源与磁盘」，先选 4 核，打开「进程内多线程并行（实验）」并保存。启动后在资源页核对在线核数、运行模式和线程池状态。要求 2–8 个 vCPU 和 SECCOMP。默认关闭，已有 Debian 盘无需更换。仅建议用于可信程序。
 
-相对已经开启并行的 `d21b013`，本轮优化 4 KiB 匿名写页的预取窗口和执行线程的等待时间。荣耀 MagicPad3 Pro（Android 17）上，8 vCPU、8 线程首次写入 30 MiB 的连续 / 离散用时分别降低 21.6% / 18.6%；96,000 次 `gettid` 从 171.7 降到 75.3 ms，五种混合调用从 180.5 降到 79.4 ms。不是线程越多越快：同为 8 vCPU，4 线程 `gettid` 仍只要 69.6 ms。4 核写页仍不及关闭并行，短写、频繁撤销映射也可能变慢。混合负载建议先试 4 核。
+频繁同步的任务可以先试 4 个工作线程。相对同样开启并行的 `bfbab85`，荣耀 MagicPad3 Pro（Android 17）上，256 阶段的四线程屏障测试在 4 vCPU 下由 15.63 降到 10.88 ms，8 vCPU 下由 29.60 降到 8.65 ms（只绑客体核）；8 vCPU 自由调度时由 27.53 降到 12.58 ms。这里复用同一进程的线程，测的是整轮计算和同步，不是应用整体加速比。
+
+八线程 `gettid` 和混合系统调用的耗时分别降低 4.7% 和 3.6%。首次写页没有稳定改善，八线程权限切换慢了 6.6%。短轮询也可能增加功耗，因此不调整默认核数或开关。纯计算与频繁同步应分别测量，技术细节和历次结果见[真机验证](docs/verification.md)。
 
 桌面交互另测[真实 Chromium 原生 Wayland 窗口](docs/uml-chromium.md#chromium-亲和性对照)，不要用纯计算结果推断浏览器响应。测试可用 `python3 scripts/test-uml-chromium-affinity.py --cpus 6 --pairs 3` 复现，要求已安装隔离预览包和配套测试 APK，运行前请关闭该预览包的会话。
 
-这是 `beta` 分支的改动，不在已发布的 v0.4.0 中。重新构建请使用干净的 `WARP_UPSTREAM_DIR`，按锁定版本运行 `bash scripts/build-uml --core-only`，不要将新补丁叠到旧并行内核上。详见[实现、gVisor 对照与复现](docs/uml-parallel.md)、[独立启动对照脚本](scripts/test-uml-review.py)和[真机验证](docs/verification.md)。
+本版已包含并行内核，无需另装补丁。固定 8 个 vCPU 时，本次真机上纯计算以 6 个线程最快；频繁同步以 4 个线程最快。首次写页的映射提交主要是小批次，单纯扩大批容量没有依据。详见[实测和限制](docs/verification.md)与[实现、gVisor 对照及复现](docs/uml-parallel.md)。重新构建请使用干净的 `WARP_UPSTREAM_DIR`，按锁定版本运行 `bash scripts/build-uml --core-only`，不要将新补丁叠到旧并行内核上。
 
 ## v0.4.0 端口映射与应用图标
-
-[下载 ARM64 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v0.4.0) · [验证记录](docs/verification.md)
 
 - UML 关机后，打开「设置 → 端口映射」，把 Android 端口 `18081` 映射到 UML 端口 `8080`。启动 UML 后，本机浏览器可用 `http://127.0.0.1:18081` 访问监听 `10.0.2.15:8080` 的网页服务。仅支持本机 IPv4 TCP，其他 Android 应用也能访问。详见[示例与排错](docs/uml-runtime.md#端口映射)。
 - 程序坞会在 Adwaita 和 Breeze 的更多目录查找图标。Konsole 和 KDE 系统设置在旧盘缺少图标时也能显示终端和齿轮图标。以上两项直接升级 APK 即可使用。
@@ -56,7 +60,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
 
-从 v0.2.15 或 v0.3.0 升级请先关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境可继续使用。`dev.warpterminal.mobile.beta` 为独立应用，正式版不会接管其数据。请在卸载 beta 前导出所需文件。
+从 v0.2.15、v0.3.0 或 v0.4.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用；旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 为独立应用，正式版不会接管其数据。请在卸载 beta 前导出所需文件。
 
 ### 界面和设置
 

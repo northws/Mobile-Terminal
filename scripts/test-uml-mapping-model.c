@@ -519,6 +519,14 @@ static void adaptive_prefault(void)
     }
 }
 
+static void check_spin_backoff(struct stub_spin_state *state, const struct stub_data *worker)
+{
+    check(!state->streak && state->backoff == 16, "miss resets the spin streak for 16 waits");
+    for (unsigned int waited = 0; waited < 16; waited++)
+        check(stub_futex_spin_budget(state, worker) == 0 && state->backoff == 15 - waited, "exactly 16 waits park");
+    check(stub_futex_spin_budget(state, worker) == worker->spin_ticks, "reprobe uses the normal budget");
+}
+
 static void adaptive_spin(void)
 {
     struct stub_data worker = {.spin_ticks = 10, .burst_ticks = 32};
@@ -527,9 +535,9 @@ static void adaptive_spin(void)
     struct stub_spin_state state = {};
 
     check(stub_futex_spin_budget(&state, &worker) == 10, "spin starts with the normal budget");
-    stub_futex_spin_result(&state, 1);
+    stub_futex_spin_result(&state, 1, &worker);
     check(stub_futex_spin_budget(&state, &worker) == 10, "one hit keeps the normal budget");
-    stub_futex_spin_result(&state, 1);
+    stub_futex_spin_result(&state, 1, &worker);
     check(stub_futex_spin_budget(&state, &worker) == 32, "two hits allow the worker burst");
     worker_spin_after_stop(&worker, 1);
     for (unsigned int grant = 0; grant < 32; grant++) {
@@ -543,20 +551,168 @@ static void adaptive_spin(void)
     check(worker.burst_holdoff == 32, "another stop renews holdoff");
     worker.burst_holdoff = 0;
     for (unsigned int hit = 0; hit < 32; hit++)
-        stub_futex_spin_result(&state, 1);
+        stub_futex_spin_result(&state, 1, &worker);
     check(state.streak == 16 && stub_futex_spin_budget(&state, &worker) == 32, "spin streak saturates");
     check(stub_futex_spin_budget(&state, &override) == 3, "explicit budget disables the burst");
     check(stub_futex_spin_budget(&state, &disabled) == 0, "zero budget overrides a burst");
 
-    stub_futex_spin_result(&state, 0);
-    check(!state.streak && state.backoff == 16, "miss resets the spin streak for 16 waits");
+    state = (struct stub_spin_state){.streak = 7};
+    stub_futex_spin_result(&state, 0, &worker);
     check(stub_futex_spin_budget(&state, &disabled) == 0 && state.backoff == 16, "disabled budget leaves backoff unchanged");
-    for (unsigned int waited = 0; waited < 16; waited++)
-        check(stub_futex_spin_budget(&state, &worker) == 0 && state.backoff == 15 - waited, "exactly 16 waits park");
-    check(stub_futex_spin_budget(&state, &worker) == 10, "reprobe uses the normal budget");
-    stub_futex_spin_result(&state, 1);
+    check_spin_backoff(&state, &worker);
+
+    state = (struct stub_spin_state){.streak = 7};
+    stub_futex_spin_result(&state, 1, &worker);
+    check(state.streak == 8 && stub_futex_spin_budget(&state, &worker) == 32, "eight hits retain the burst before a miss");
+    stub_futex_spin_result(&state, 0, &worker);
+    check(!state.streak && !state.backoff, "eight hits permit an immediate reprobe after a miss");
+    check(stub_futex_spin_budget(&state, &worker) == 10, "immediate reprobe uses the normal budget");
+    stub_futex_spin_result(&state, 0, &worker);
+    check_spin_backoff(&state, &worker);
+    stub_futex_spin_result(&state, 1, &worker);
     check(stub_futex_spin_budget(&state, &worker) == 10, "burst requires a new streak after a miss");
+    stub_futex_spin_result(&state, 1, &worker);
+    check(stub_futex_spin_budget(&state, &worker) == 32, "two new hits restore the burst");
+
+    state = (struct stub_spin_state){.streak = 8};
+    worker_spin_after_stop(&worker, 4);
+    check(worker.burst_holdoff == 32 && stub_futex_spin_budget(&state, &worker) == 10, "revocation holds off a burst");
+    stub_futex_spin_result(&state, 0, &worker);
+    check_spin_backoff(&state, &worker);
+
+    state = (struct stub_spin_state){.streak = 8};
+    stub_futex_spin_result(&state, 0, &override);
+    check_spin_backoff(&state, &override);
 }
+
+static void adaptive_idle(void)
+{
+    struct worker_idle_state state = {};
+
+    check(UM_IDLE_MISSES >= 1 && UM_IDLE_MISSES <= 64 && UM_IDLE_BACKOFF >= 1 && UM_IDLE_BACKOFF <= 64,
+          "idle miss and backoff limits");
+    check(!worker_idle_probe(&state) && !state.armed && !state.misses && !state.backoff, "idle starts unarmed");
+    for (unsigned int miss = 1; miss < UM_IDLE_MISSES; miss++) {
+        state.armed = true;
+        check(worker_idle_probe(&state) && !state.armed, "an arm permits one idle probe");
+        check(!worker_idle_probe(&state), "the idle probe consumes the arm");
+        worker_idle_result(&state, false);
+        check(state.misses == miss && !state.backoff, "idle does not back off before the miss limit");
+    }
+    state.armed = true;
+    check(worker_idle_probe(&state), "an idle hit can interrupt the miss streak");
+    worker_idle_result(&state, true);
+    check(!state.misses && !state.backoff, "idle hit clears the miss streak");
+
+    for (unsigned int miss = 1; miss <= UM_IDLE_MISSES; miss++) {
+        state.armed = true;
+        check(worker_idle_probe(&state) && !state.armed, "idle still probes after an intervening hit");
+        worker_idle_result(&state, false);
+        check(state.misses == (miss < UM_IDLE_MISSES ? miss : 0) &&
+              state.backoff == (miss < UM_IDLE_MISSES ? 0 : UM_IDLE_BACKOFF),
+              "consecutive idle misses at the limit start backoff");
+    }
+    for (unsigned int remaining = UM_IDLE_BACKOFF; remaining > 0; remaining--) {
+        check(!worker_idle_probe(&state) && state.backoff == remaining, "unarmed idle does not consume backoff");
+        state.armed = true;
+        check(!worker_idle_probe(&state) && !state.armed && state.backoff == remaining - 1,
+              "each armed idle skip consumes one backoff slot");
+    }
+    check(!worker_idle_probe(&state), "ending idle backoff does not arm a probe");
+    state.armed = true;
+    check(worker_idle_probe(&state) && !state.armed, "the next armed idle resumes probing after backoff");
+    worker_idle_result(&state, true);
+    check(!state.misses && !state.backoff, "idle resumes with no misses or backoff");
+}
+
+#define NSEC_PER_USEC 1000
+
+static struct worker_idle_state worker_idle;
+static struct {
+    unsigned int timer_at, resched_at, relaxes, clock_reads, polls, elapsed_records;
+    unsigned long long elapsed;
+    bool hit;
+} idle_model;
+
+static unsigned long long idle_clock(void)
+{
+    idle_model.clock_reads++;
+    return 1ULL + idle_model.relaxes;
+}
+
+static void idle_relax(void)
+{
+    check(idle_model.relaxes < UM_IDLE_POLL_NS, "idle polling runs beyond its time budget");
+    idle_model.relaxes++;
+}
+
+static void idle_record_elapsed(unsigned long long start)
+{
+    idle_model.elapsed_records++;
+    idle_model.elapsed = idle_clock() - start;
+}
+
+static void idle_record_poll(bool hit)
+{
+    idle_model.polls++;
+    idle_model.hit = hit;
+}
+
+#define this_cpu_ptr(state) (state)
+#define need_resched() (idle_model.relaxes >= idle_model.resched_at)
+#define timer_alarm_pending() (idle_model.relaxes >= idle_model.timer_at)
+#define cpu_relax() idle_relax()
+#define os_nsecs() idle_clock()
+#define uml_parallel_stats_enabled() true
+#undef uml_parallel_elapsed
+#define uml_parallel_elapsed(event, start) idle_record_elapsed(start)
+#define uml_parallel_stat(event, hit) idle_record_poll(hit)
+#include "extracted-idle.h"
+#undef uml_parallel_stat
+#undef uml_parallel_elapsed
+#undef uml_parallel_stats_enabled
+#undef os_nsecs
+#undef cpu_relax
+#undef timer_alarm_pending
+#undef need_resched
+#undef this_cpu_ptr
+
+static void idle_poll_trials(void)
+{
+    static const struct {
+        const char *description;
+        bool armed, hit;
+        unsigned int backoff, timer_at, resched_at, elapsed;
+    } trials[] = {
+        {"unarmed idle does not read the clock", false, false, 1, ~0U, ~0U, 0},
+        {"idle backoff does not read the clock", true, false, 1, ~0U, ~0U, 0},
+        {"pending timer avoids idle polling", true, false, 0, 0, ~0U, 0},
+        {"pending reschedule avoids idle polling", true, false, 0, ~0U, 0, 0},
+        {"timer interrupts idle polling", true, false, 0, 2, ~0U, 2},
+        {"reschedule interrupts idle polling", true, true, 0, ~0U, 3, 3},
+        {"idle polling stops at its budget", true, false, 0, ~0U, ~0U, UM_IDLE_POLL_NS},
+    };
+
+    for (unsigned int index = 0; index < ARRAY_SIZE(trials); index++) {
+        const typeof(trials[0]) *trial = &trials[index];
+        worker_idle = (struct worker_idle_state){.armed = trial->armed, .misses = UM_IDLE_MISSES - 1,
+                                                .backoff = trial->backoff};
+        idle_model = (typeof(idle_model)){.timer_at = trial->timer_at, .resched_at = trial->resched_at};
+        arch_cpu_idle_enter();
+        check(!worker_idle.armed && idle_model.relaxes == trial->elapsed, trial->description);
+        if (trial->elapsed) {
+            check(idle_model.clock_reads > 0 && idle_model.polls == 1 && idle_model.elapsed_records == 1 &&
+                  idle_model.elapsed == trial->elapsed && idle_model.hit == trial->hit &&
+                  !worker_idle.misses && worker_idle.backoff == (trial->hit ? 0 : UM_IDLE_BACKOFF), trial->description);
+        } else {
+            check(!idle_model.clock_reads && !idle_model.polls && !idle_model.elapsed_records &&
+                  worker_idle.misses == UM_IDLE_MISSES - 1 &&
+                  worker_idle.backoff == (trial->armed ? 0 : trial->backoff), trial->description);
+        }
+    }
+}
+
+#undef NSEC_PER_USEC
 
 int main(void)
 {
@@ -575,7 +731,9 @@ int main(void)
            totals.reused, totals.pte);
     adaptive_prefault();
     adaptive_spin();
-    printf("PASS adaptive pages=%lu prefault=%s futex-spin\n", PAGE_SIZE,
+    adaptive_idle();
+    idle_poll_trials();
+    printf("PASS adaptive pages=%lu prefault=%s futex-spin idle-poll\n", PAGE_SIZE,
            PAGE_SHIFT == 12 ? "legacy-and-write-stream" : "legacy");
     return 0;
 }
