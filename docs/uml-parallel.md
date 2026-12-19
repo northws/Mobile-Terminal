@@ -67,14 +67,18 @@ Android 同一 TGID：worker 0         worker 1            worker N-1
 3. 退出双锁后，唯一提交者再交给控制线程执行。单纯达到扫描上限不强制发出半空批次；普通缺页若队列有余量，可顺带合并最多三批新到范围，不跨越撤销或重建。关闭发放期间，新的页表修改会再次标记，旧提交返回时不再写 PTE。即使页号已经改变，也必须处理新标记才能恢复执行。该路径依赖锁定上游 `phys_mapping` 只引用 UML 整个运行期间有效的 `physmem_fd`；若引入可关闭的其他后备，需先改造生命周期管理。
 4. 提交失败终止对应 stub。提交结束释放 `syncing`，在完整内存屏障后唤醒等待者。所有调用者必须重新选槽和复查状态。构建检查禁止拆分 PTE 锁，要求 `CONFIG_MMU_GATHER_RCU_TABLE_FREE=y`，并检查 `.syscall_stub` 不超过一个客体页。
 
-**并发缺页预取。** 已升级的 `mm` 按客体线程记录下一预期地址和连续命中级别，随任务迁移，在创建线程和 `exec` 后清零。4 KiB 并行路径的窗口从 0、4、16、32 页改为 0、16、32 页。首次访问和非连续访问仍不预取，第二次连续命中可能多分配 12 页，不适合只写相邻两页后就跳走的负载。16 KiB 和单 stub 路径保持原窗口。始终服从 `prefault=` 字节上限、匿名 VMA 边界、userfaultfd、空 PTE 和批次余量检查。
+**并发首次写页。** 已建池的 `mm` 按客体线程记录顺序流，状态随任务迁移，在创建和 `exec` 时清零。4 KiB 匿名写入不再每次多取固定页数：第一处缺页只处理当前页；下一处恰好命中前一窗口末端时，默认把从流起点算起的覆盖长度扩展到 16、32、64、128 页，此后每次最多再覆盖 64 页（含本次缺页）。保留 `prefault=` 字节上限、匿名 VMA 末端、userfaultfd、空 PTE 和命令槽余量检查。提前遇到非空 PTE 或出错时不发布预测末端。单 stub、16 KiB 和读预取沿用原有阶梯。
+
+同一线程开始新流时，只用上一流**再次发生相邻缺页**所确认的跨度作为提示。这不是已写页计数。首个缺页仍不预取，第二个缺页最多扩到 64 页。刚好到达短流的历史跨度后，先试探 16 页，再向下一个二次幂边界扩展。读缺页清空写历史。这样可减少长流的交接，又避免把一次长预取直接当作下一次需求。长短流交替仍可能多占页，尤其是连续写两页就跳走的负载。`prefault=0` 可以关闭推测分配。
+
+**高频系统调用。** 每个执行槽的 UML 端与 stub 端各自判断 futex 所有权交接是否在自旋期内命中。默认上限 10 µs；连续两次命中后才允许 32 µs，一次超时就清零并跳过后续 16 次自旋。`resume_worker` 在原有锁内检查停组代号；每次观察到新一代撤销，接下来 32 次发放都禁止加长等待，避免大量 `mprotect` 与同步唤醒争用宿主 CPU。映射控制线程、单 stub 及显式给出的 `seccomp_spin=` 不启用这一加速，`seccomp_spin=0` 仍完全禁用自旋。没有缓存系统调用结果，也没有改变 futex 所有权协议或跳过客体内核。
 
 **故障与退出。** 停组等待上限为 2 秒，启动及控制交接使用约 5 秒的截止时间。正常计算没有这一时间上限。失联时不猜测寄存器状态或强行复用 worker；终止受影响的宿主进程，唤醒所有等待者，让对应的客体任务得到致命信号。正常销毁时先把资源交给 `SIGCHLD` 回收队列，确认宿主线程组退出后才释放共享页。命中待回收队列后跳过活动 `mm` 扫描。单独的 `ptrace` 路径继续使用上游单核策略。
 
 ## 代价与兼容性
 
 - 每个已升级且仍存活的 `mm` 额外创建 `N` 个宿主线程，`N` 是本次 UML 的可能 CPU 数，不是编译上限 64。4 KiB 页内核每个 worker 使用 4 页，16 KiB 页内核每个使用 2 页。4 核分别多用 64 / 128 KiB 客体物理内存，8 核多用 128 / 256 KiB，另有宿主线程和内核元数据。ARM64 预留的 stub 虚拟地址范围按最多 8 个 worker 计算，不等于为每个进程预分配物理页。池保留到 `mm` 销毁，不在短暂降到单线程时反复重建。
-- 第一次创建线程需要替换 stub 和重放页表。大量 `fork`、`mprotect`、`munmap`、内存回收或极短任务可能抵消收益。比较时同时看 `wall_us` 与包含创建和回收的 `e2e_us`。过多 vCPU 会增加宿主调度压力；没有改变全局线程数、自旋预算、Android 亲和性或网络 RPS。
+- 第一次创建线程需要替换 stub 和重放页表。大量 `fork`、`mprotect`、`munmap`、内存回收或极短任务可能抵消收益。比较时同时看 `wall_us` 与包含创建和回收的 `e2e_us`。过多 vCPU 会增加宿主调度压力；长自旋可能多占 CPU。没有改变全局线程数、Android 亲和性或网络 RPS。
 - 内核与 `stub_exe` 共享初始化布局，必须使用同一次构建的同页大小配对。开关和内核来自 APK，不依赖新盘。独立的 Chromium 修复位于 [uml-gpu](../scripts/uml-gpu)，旧盘要更新该工具才会生效。只在 Wayland 自动模式、忽略 `OMP_NUM_THREADS` 后的 `nproc > 4` 且真实允许集合为 `0-N`、`N >= 4` 时才收窄到 `1-3`，不会把受限父进程扩展到更多 CPU。
 
 ## 如何选择核数
@@ -120,10 +124,15 @@ python3 scripts/test-uml-parallel.py --cpus 4 --mode on --futex
 
 [steady 探针](../scripts/test-uml-steady.c)另用 96 个等量单元，允许 1、2、3、4、6、8 线程，在固定 vCPU 数内改变宽度。`packed` 和 `spread` 均按线程编号轮转分工、每轮新写 30 MiB 匿名内存，前者连续排列，后者每个单元起点相隔 8 MiB。计时后每页比对，虚拟跨度不是物理驻留量。`revoke` 默认每轮做 128 次权限切换，轮换一个线程验证访问结果，所有线程确认后才开始下一次。`cold` 每轮在新进程内创建线程，按 `e2e_median_us` 比较；其他项目按 `wall_median_us` 比较。不要与旧的 32 单元成绩直接合并。
 
-[矩阵脚本](../scripts/test-uml-review.py)交错轮换配置和负载的顺序，默认每组独立启动 3 次，每次预热 1 轮、正式 9 轮。以下 `$old` 指保存了 `546c84f` 内核和匹配 stub 的目录；将本轮生成的 `parallel-initrd.gz` 也放入其中。若设置了自定义构建目录，相应调整 `new`。不要并发运行两个 ADB 矩阵。输出目录保留原始日志、输入哈希、启动中位数和撤销延迟 CSV，输入未改变时可用原命令续跑。`matrix.json` 含设备序列号和本机路径，请勿直接公开。
+`syscall` 固定做 96,000 次 `SYS_gettid`，`mixed` 同总量轮换 `gettid/getpid/getuid/clock_gettime/sched_getaffinity`，直接发起系统调用并检查结果。写页用例可通过 `--unit-kib` 调整每个单元大小（默认 320 KiB），`--prefault-kib 0` 禁用预取。每轮停止计时后先用 `mincore` 统计客体驻留页，再读回校验；`startup-summary.csv` 中的 `pages_written/pages_median/pages_max` 分别为每轮写入页数、实测轮驻留页中位数和最大值，不能当作 Android 整个进程的 RSS。
+
+[矩阵脚本](../scripts/test-uml-review.py)交错轮换配置和负载的顺序，默认每组独立启动 3 次，每次预热 1 轮、正式 9 轮。以下 `$old` 指保存了 `d21b013` 内核和匹配 stub 的目录；将本轮生成的 `parallel-initrd.gz` 也放入其中。若设置了自定义构建目录，相应调整 `new`。不要并发运行两个 ADB 矩阵。输出目录保留原始日志、输入哈希、启动中位数和撤销延迟 CSV，输入未改变时可用原命令续跑。`matrix.json` 含设备序列号和本机路径，请勿直接公开。
 
 ```bash
 new=build/uml
+python3 scripts/test-uml-review.py --cpus 8 --pin --variant base="$old" --variant final="$new" \
+    --case revoke --case syscall --case mixed --case packed --case spread --case compute \
+    --case syscall:4 --case mixed:4 --output build/parallel8
 python3 scripts/test-uml-review.py --cpus 4 --pin --variant reference="$old" --variant final="$new" --output build/review4
 python3 scripts/test-uml-review.py --cpus 4 --pin --mode off --case compute --case syscall --case packed \
     --variant reference="$old" --variant final="$new" --output build/review-off
@@ -144,7 +153,7 @@ python3 scripts/test-uml-parallel.py --cpus 8 --width 4 --steady syscall --steps
 - `promote_*_ns` 区分内存分配、启动进程、握手、清理、页表重放。`promote_first_ns` 从发布池到首次发放运行权，已包含重放，不能再加一次。
 - `map_ptes/map_dirty` 记录检查和实际排队的 PTE 项，`map_ranges/map_overflow` 记录扫描区间数和索引溢出。`map_lock_ns` 只计取得两把锁后的扫描时间，`map_wait_ns` 是等待提交者的时间。`map_batch_commands/fds/final` 按提交原因分别计数，耗时见 `map_command_ns/map_fd_ns/map_final_ns`。
 - `stop_active/stop_reuse/stop_error` 记录发信号的槽数、复用和失败。`stop_ns` 包含等同代确认，`stop_lock_ns` 只计第一段写锁。`resume_early/retry/copy` 区分提前跳过、锁内拒绝和复制次数。
-- `kernel_*` 和 `stub_*` 按交接两端分别统计尝试自旋时的命中、futex 调用、实际睡眠和从交还执行权到被观察的延迟。`--observe` 的 `sampled_tgid` 累加相同 worker 集合的有效窗口，不包括映射控制线程。`--steady syscall` 只报告采样结果，不要求系统调用密集程序达到计算基准的并行阈值。浏览器指标另见[亲和性对照](uml-chromium.md#chromium-亲和性对照)。
+- `kernel_*` 和 `stub_*` 分别统计执行槽两端的自旋命中、futex 调用、实际睡眠和从交还执行权到被观察的延迟。`map_kernel_*` 和 `map_stub_*` 单列映射控制线程的应答，避免混入执行槽。`--observe` 的 `sampled_tgid` 累加相同 worker 集合的有效窗口，不包括映射控制线程。`--steady syscall` 和 `--steady mixed` 只报告采样结果，不要求系统调用密集程序达到计算基准的并行阈值。浏览器指标另见[亲和性对照](uml-chromium.md#chromium-亲和性对照)。
 
 ### 模拟和隔离 APK
 

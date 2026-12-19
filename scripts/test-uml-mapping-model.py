@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check dirty-range tracking and contiguous PFNs using the patched UML sources."""
+"""Check mapping, prefetch and adaptive spin using the patched UML sources."""
 import argparse
 import os
 from pathlib import Path
@@ -9,7 +9,8 @@ import tempfile
 
 
 def function(name):
-    return rf'^(?:(?:static|inline|bool|void|pte_t) )+{name}\([^)]*\)\n\{{.*?^\}}'
+    types = r'(?:static|inline|__always_inline|unsigned|long|int|bool|void|pte_t)'
+    return rf'^(?:{types}[ \t\n]+)+{name}\([^)]*\)\n\{{.*?^\}}'
 
 
 def define(name):
@@ -30,6 +31,7 @@ def prepare(kernel, directory):
     extract('arch/um/include/shared/skas/mm_id.h', [
         define('STUB_MAX_RANGES'), r'^struct stub_range \{.*?^\};', r'^struct stub_ranges \{.*?^\};',
     ])
+    extract('arch/um/include/shared/skas/stub-data.h', [r'^struct stub_spin_state \{.*?^\};'])
     (directory / 'extracted-types.h').write_text('\n\n'.join(parts) + '\n', encoding='utf-8')
     parts.clear()
     extract('arch/um/include/asm/page.h', [define('pte_copy'), define('pte_set_bits')])
@@ -39,6 +41,20 @@ def prepare(kernel, directory):
         define('_PAGE_NEEDSYNC'), define('PFN_PTE_SHIFT'), function('pte_mkneedsync'), function('set_pte'), function('set_ptes'),
     ])
     (directory / 'extracted.h').write_text('\n\n'.join(parts) + '\n', encoding='utf-8')
+    parts.clear()
+    extract('arch/um/kernel/trap.c', [
+        define('UM_PREFAULT_MAX_PAGES'), r'^static const unsigned int um_prefault_ramp\[\] = \{.*?^\};',
+        define('UM_PREFAULT_LEVEL_MAX'), define('UM_WRITE_INITIAL'), define('UM_WRITE_WINDOW'),
+        r'^static unsigned long um_prefault_bytes __read_mostly =\n[^;]*;',
+        r'^static unsigned long um_write_prefault_bytes __read_mostly =\n[^;]*;',
+        function('um_write_prefault'), function('um_prefault_around'),
+    ])
+    extract('arch/um/kernel/skas/mmu.c', [function('worker_spin_after_stop')])
+    extract('arch/um/include/shared/skas/stub-futex.h', [
+        define('STUB_SPIN_STREAK_MAX'), define('STUB_SPIN_BACKOFF'),
+        function('stub_futex_spin_budget'), function('stub_futex_spin_result'),
+    ])
+    (directory / 'extracted-adaptive.h').write_text('\n\n'.join(parts) + '\n', encoding='utf-8')
 
 
 def main():

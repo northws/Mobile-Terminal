@@ -130,6 +130,20 @@ def summarize_steady(lines, args, guest):
         samples[trial] = wall, total
     if set(samples) != set(range(args.rounds + 1)):
         raise SystemExit('Missing steady samples')
+    pages = {}
+    for row in fields_for(lines, 'steady_pages'):
+        trial, written, present = (int(row[field]) for field in ('round', 'written', 'present'))
+        if (not dirty_bytes or trial in pages or written != dirty_bytes // guest or
+                not written <= present <= expected['span_bytes'] // guest or
+                (args.prefault_kib == 0 and present != written)):
+            raise SystemExit(f'Invalid first-write residency: {row}')
+        pages[trial] = present
+    if dirty_bytes:
+        if pages.keys() != samples.keys():
+            raise SystemExit('Missing first-write residency. Rebuild the test initramfs.')
+        del pages[0]
+        print(f'steady_pages_summary pages_written={dirty_bytes // guest} '
+              f'pages_median={median(pages.values()):g} pages_max={max(pages.values())}')
     wall, total = zip(*(samples[trial] for trial in range(1, args.rounds + 1)))
     print(f'steady_summary workload={args.steady} width={args.width} samples={len(wall)} '
           f'wall_median_us={median(wall) / 1000:g} wall_range_us={min(wall) / 1000:g}..{max(wall) / 1000:g} '
@@ -168,7 +182,8 @@ def main():
     workload.add_argument('--stress', action='store_true')
     workload.add_argument('--futex', action='store_true')
     workload.add_argument('--workload', choices=['compute', 'syscall', 'openmp', 'cold', 'fault'])
-    workload.add_argument('--steady', choices=['compute', 'syscall', 'packed', 'spread', 'revoke', 'cold'])
+    workload.add_argument('--steady', choices=['compute', 'syscall', 'mixed', 'packed', 'spread', 'revoke', 'cold'])
+    parser.add_argument('--prefault-kib', type=int, help='Limit anonymous fault-around in KiB (0 disables)')
     parser.add_argument('--width', type=int, choices=[1, 2, 3, 4, 6, 8])
     parser.add_argument('--resident-mib', type=int, default=0)
     parser.add_argument('--observe', action='store_true')
@@ -178,6 +193,9 @@ def main():
     args = parser.parse_args()
     args.workload = args.workload or 'compute'
     active_workload = args.steady or args.workload
+    if args.prefault_kib is not None and (active_workload not in ('packed', 'spread', 'fault') or
+                                          not 0 <= args.prefault_kib <= 1024):
+        parser.error('--prefault-kib requires a first-write workload and a value in 0..1024')
     if args.rounds is None:
         args.rounds = 9 if args.steady else 5
     if not 0 <= args.resident_mib <= 128 or (args.resident_mib and active_workload != 'cold'):
@@ -190,7 +208,7 @@ def main():
     if args.steady and (args.width > args.cpus or 96 % args.width):
         parser.error('Select a --width at most --cpus that divides 96 evenly')
     if args.observe and (args.mode != 'on' or args.width < 2 or args.stress or args.futex or active_workload == 'cold'
-                         or (args.steady and args.steady not in ('compute', 'syscall'))):
+                         or (args.steady and args.steady not in ('compute', 'syscall', 'mixed'))):
         parser.error('--observe requires a parallel benchmark with at least two CPUs')
     if args.label and not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', args.label):
         parser.error('Invalid variant label')
@@ -215,7 +233,7 @@ def main():
         parser.error('UML page size must be at least the host page size')
     if args.steps is None:
         if args.steady:
-            steps = {'syscall': 1000, 'cold': 1600, 'revoke': 128,
+            steps = {'syscall': 1000, 'mixed': 1000, 'cold': 1600, 'revoke': 128,
                      'packed': 320 * 1024 // guest, 'spread': 320 * 1024 // guest}
             args.steps = steps.get(args.steady, 2666666)
         else:
@@ -245,6 +263,8 @@ def main():
             option += f' uml_parallel_tune={args.tune}'
         if args.spin_us is not None:
             option += f' seccomp_spin={args.spin_us}'
+        if args.prefault_kib is not None:
+            option += f' prefault={args.prefault_kib * 1024}'
         if args.resident_mib:
             option += f' resident={args.resident_mib}'
         if args.steady:
@@ -318,7 +338,7 @@ exit "$status"'''
         if args.metrics and not any(line.startswith('UML parallel stats: ') for line in lines):
             raise SystemExit('Missing UML parallel metrics. Build the instrumented kernel or omit --metrics.')
         if args.observe:
-            report_overlap(lines, args.cpus, require_overlap=args.steady != 'syscall')
+            report_overlap(lines, args.cpus, require_overlap=args.steady not in ('syscall', 'mixed'))
     finally:
         cleanup = f'rm -rf -- {remote}'
         try:

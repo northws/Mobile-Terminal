@@ -5,22 +5,8 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const SharedImageReport = require('./benchmark-uml-chromium.cjs');
-const {checkViewport, checkSampleViewport, benchmarkEnv, videoPage} = SharedImageReport;
-const {browserAffinity, latencyDistribution, withAffinityLoad} = SharedImageReport;
-const fixtureProfile = '/tmp/affinity-test';
-const processes = {
-    readdirSync: () => ['self', '10', '11', '12', '13'],
-    readFileSync(file) {
-        if (file === '/proc/13/status') return 'Cpus_allowed_list:\t1-3\n';
-        if (file === '/proc/10/cmdline') throw Error('Process already exited');
-        const profile = file === '/proc/11/cmdline' ? fixtureProfile + '-other' : fixtureProfile;
-        const child = file === '/proc/12/cmdline' ? '--type=renderer' : '';
-        return ['chrome', '--user-data-dir=' + profile, '--remote-debugging-pipe', child].join('\0');
-    },
-    readlinkSync: () => '/usr/lib/chromium/chromium',
-};
-assert.equal(browserAffinity(fixtureProfile, processes), '1-3');
-assert.throws(() => browserAffinity('/tmp/missing', processes), /Cannot find/);
+const {checkViewport, checkSampleViewport, benchmarkEnv, videoPage, browserAffinity} = SharedImageReport;
+const {latencyDistribution, withAffinityLoad} = SharedImageReport;
 assert.deepEqual(latencyDistribution([2, 1, 3, -0.1]), {p50:1, p95:3, p99:3, max:3});
 for (const invalid of [[], [NaN], [-1]]) assert.throws(() => latencyDistribution(invalid), /Invalid browser clock/);
 for (const override of ['0', '1']) {
@@ -39,6 +25,25 @@ assert.doesNotThrow(() => checkViewport({height:695}, 680));
 assert.throws(() => checkViewport({height:321}, 680), /viewport height/);
 assert.throws(() => checkViewport({}, 680), /viewport height/);
 assert.throws(() => checkViewport({height:695}, NaN), /viewport height/);
+const profile = '/tmp/uml-browser.test';
+const chromiumArgs = ['--user-data-dir=/home/desktop/chromium', '--ozone-platform=wayland',
+    '--remote-debugging-pipe', '--user-data-dir=' + profile];
+const browser = {type:'browser', id:107};
+const renderer = {type:'renderer', id:205};
+const proc = {readFileSync:(file, encoding) => {
+    assert.equal(file, '/proc/107/status');
+    assert.equal(encoding, 'utf8');
+    return 'Tgid:\t107\nPid:\t107\nCpus_allowed_list:\t1-3\n';
+}};
+assert.equal(browserAffinity([renderer, browser], chromiumArgs, profile, proc), '1-3');
+assert.throws(() => browserAffinity([renderer], chromiumArgs, profile, proc), /one Chromium browser/);
+assert.throws(() => browserAffinity([browser, {...browser, id:108}], chromiumArgs, profile, proc), /one Chromium browser/);
+assert.throws(() => browserAffinity([{...browser, id:'107/..'}], chromiumArgs, profile, proc), /one Chromium browser/);
+assert.throws(() => browserAffinity([browser], [...chromiumArgs, '--user-data-dir=/tmp/other'], profile, proc), /private Wayland/);
+assert.throws(() => browserAffinity([browser], chromiumArgs.filter(arg => arg !== '--ozone-platform=wayland'), profile, proc), /private Wayland/);
+assert.throws(() => browserAffinity([browser], chromiumArgs, profile, {
+    readFileSync:() => 'Tgid:\t106\nPid:\t107\nCpus_allowed_list:\t0-5\n',
+}), /DevTools browser affinity/);
 const complete = 'UML-MediaCodec mode=6 frames=96 shared=96 pixel_bytes=0';
 const run = new SharedImageReport();
 run.add('unrelated output');
@@ -145,6 +150,12 @@ async function checkVideoPage() {
         assert.equal(invalid.status, 416);
         const head = await fetch(`${origin}/sample.mp4`, {method:'HEAD'});
         assert.equal(head.headers.get('content-length'), '8');
+        server.close();
+        server = await videoPage(file, true);
+        const fixture = await (await fetch(`http://127.0.0.1:${server.address().port}/`)).text();
+        assert.ok(fixture.includes('<title>Chromium input timing</title>'));
+        assert.ok(fixture.includes('<button>Chromium input timing</button>'));
+        assert.ok(fixture.includes('<video muted playsinline preload="auto" src="/sample.mp4"'));
     } finally {
         server?.close();
         await fs.rm(directory, {recursive:true});

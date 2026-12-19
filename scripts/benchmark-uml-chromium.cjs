@@ -2,18 +2,17 @@
 // private to a newly launched browser, and never inspect an existing profile.
 'use strict';
 const fs = require('node:fs');
-const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {once} = require('node:events');
 // Use a real <video> document and keep its fixture on the same origin so the
 // paused color check can read canvas without bypassing Chromium's file policy.
-async function videoPage(file) {
+async function videoPage(file, affinity = false) {
     const size = fs.statSync(file).size;
     const server = require('node:http').createServer((req, res) => {
         if (req.method === 'GET' && req.url === '/') {
             res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'});
-            res.end('<!doctype html><title>UML video test</title><style>' +
+            res.end(affinity ? affinityFixture(true) : '<!doctype html><title>UML video test</title><style>' +
                 'body{margin:0;background:black;display:grid;place-items:center;height:100dvh}' +
                 'video{max-width:100vw;max-height:100dvh}</style>' +
                 '<video preload="auto" muted playsinline src="/sample.mp4"></video>');
@@ -74,6 +73,8 @@ function benchmarkEnv(mode, env) {
 }
 function installAffinityProbe() {
     const tile = document.querySelector('button');
+    const video = document.querySelector('video');
+    let playback;
     const view = {width:innerWidth, height:innerHeight, dpr:devicePixelRatio};
     const frames = [], samples = [];
     let previous, nextFrame, finish, inputCount = 0;
@@ -98,12 +99,33 @@ function installAffinityProbe() {
         }));
     });
     window.umlAffinity = {
-        start() {
+        async start() {
+            if (video) {
+                const before = video.getVideoPlaybackQuality();
+                const start = performance.now();
+                playback = new Promise(resolve => {
+                    video.onended = () => {
+                        const end = video.getVideoPlaybackQuality();
+                        resolve({width:video.videoWidth, height:video.videoHeight, duration:video.duration,
+                            elapsedMs:Math.round(performance.now() - start),
+                            playbackFrames:end.totalVideoFrames - before.totalVideoFrames,
+                            playbackDropped:end.droppedVideoFrames - before.droppedVideoFrames});
+                    };
+                    video.onerror = () => resolve(null);
+                });
+                try {
+                    await video.play();
+                } catch (error) {
+                    throw Error(video.error?.message || error.message);
+                }
+            }
             nextFrame = requestAnimationFrame(frame);
             const rect = tile.getBoundingClientRect();
             return {x:rect.x + rect.width / 2, y:rect.y + rect.height / 2};
         },
-        stop(expected) {
+        async stop(expected) {
+            const result = await playback;
+            if (video && !result) throw Error('Video playback failed');
             return new Promise((resolve, reject) => {
                 const timer = setTimeout(() => reject(Error('Input did not reach the renderer')), 5000);
                 finish = () => {
@@ -112,19 +134,21 @@ function installAffinityProbe() {
                     cancelAnimationFrame(nextFrame);
                     visibility();
                     document.removeEventListener('visibilitychange', visibility);
-                    resolve({frames, samples, minViewportHeight, viewportResized, pageHidden, inputCount});
+                    resolve({view, frames, samples, minViewportHeight, viewportResized, pageHidden, inputCount, video:result});
                 };
                 finish();
             });
         },
     };
 }
-function affinityFixture() {
+function affinityFixture(includeVideo = false) {
     return '<!doctype html><meta charset="utf-8"><title>Chromium input timing</title><style>' +
         'body{margin:0}button{display:block;width:100vw;height:100vh;border:0;color:white;' +
         'font-size:24px;background:repeating-linear-gradient(121deg,#224c71,#25788a 24%,#224c71 48%)}' +
         'button.alternate{background:repeating-linear-gradient(64deg,#3f3979,#7c4760 24%,#3f3979 48%)}</style>' +
-        '<button>Chromium input timing</button>';
+        '<button>Chromium input timing</button>' + (includeVideo ?
+            '<video muted playsinline preload="auto" src="/sample.mp4" ' +
+            'style="position:fixed;inset:10%;width:80%;height:80%;pointer-events:none"></video>' : '');
 }
 function latencyDistribution(values) {
     if (!values.length || values.some(value => !Number.isFinite(value) || value < -0.5)) {
@@ -197,22 +221,23 @@ function processAffinity(pid, proc = fs) {
     const status = proc.readFileSync('/proc/' + pid + '/status', 'utf8');
     return /^Cpus_allowed_list:[ \t]*(\S+)/m.exec(status)?.[1];
 }
-function browserAffinity(profile, proc = fs) {
-    const entries = proc.readdirSync('/proc').filter(entry => /^\d+$/.test(entry));
-    for (const entry of entries) {
-        const root = '/proc/' + entry;
-        try {
-            const args = proc.readFileSync(root + '/cmdline').toString().split('\0');
-            if (!args.includes('--user-data-dir=' + profile) || !args.includes('--remote-debugging-pipe') ||
-                args.some(argument => argument.startsWith('--type='))) continue;
-            const executable = path.basename(proc.readlinkSync(root + '/exe'));
-            if (executable === 'chromium' || executable === 'chrome') {
-                const cpus = processAffinity(entry, proc);
-                if (cpus) return cpus;
-            }
-        } catch { continue; }
+function browserAffinity(processInfo, arguments_, profile, proc = fs) {
+    const profiles = arguments_.filter(argument => argument.startsWith('--user-data-dir='));
+    if (profiles.at(-1) !== '--user-data-dir=' + profile || !arguments_.includes('--remote-debugging-pipe') ||
+        !arguments_.includes('--ozone-platform=wayland')) {
+        throw Error('DevTools did not identify the private Wayland Chromium profile');
     }
-    throw Error('Cannot find the new Chromium process for this test profile');
+    const browsers = processInfo.filter(process => process.type === 'browser');
+    if (browsers.length !== 1 || !Number.isSafeInteger(browsers[0].id) || browsers[0].id <= 1) {
+        throw Error('DevTools did not identify one Chromium browser process');
+    }
+    const pid = browsers[0].id;
+    const status = proc.readFileSync('/proc/' + pid + '/status', 'utf8');
+    const leader = /^Tgid:[ \t]*(\d+)$/m.exec(status)?.[1];
+    const task = /^Pid:[ \t]*(\d+)$/m.exec(status)?.[1];
+    const cpus = /^Cpus_allowed_list:[ \t]*(\S+)/m.exec(status)?.[1];
+    if (leader !== String(pid) || task !== leader || !cpus) throw Error('Cannot verify the DevTools browser affinity');
+    return cpus;
 }
 // This script is copied into the guest by itself. Keep the mode 6 report
 // reader self-contained and export it for the host-side regression test.
@@ -249,6 +274,7 @@ if (require.main !== module) {
     return;
 }
 const mode = process.argv[2] || 'cn';
+const affinityMode = mode === 'affinity' || mode === 'uml-affinity';
 const commands = new Map([
     ['www', '--chromium'], ['cn', '--chromium'], ['webgpu', '--chromium-webgpu'],
     ['uml-www', '--chromium-uml'], ['uml-cn', '--chromium-uml'],
@@ -262,7 +288,7 @@ const commands = new Map([
 if (!commands.has(mode)) throw Error(`Expected one of ${[...commands.keys()].join(', ')}`);
 let clip;
 let fixtureServer;
-if (mode.endsWith('video')) {
+if (mode.endsWith('video') || (affinityMode && process.argv[3])) {
     const file = process.argv[3];
     if (!file?.startsWith('/') || !fs.statSync(file).isFile()) throw Error('Expected an absolute MP4 file path');
     clip = file;
@@ -275,6 +301,7 @@ const minViewportHeight = Number(process.env.UML_BENCH_MIN_VIEWPORT_HEIGHT || 0)
 const report = new SharedImageReport();
 const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
+    ...(affinityMode ? ['--enable-automation'] : []),
     ...(angleVulkan ? ['--use-angle=vulkan'] : []),
     '--disable-default-apps', '--no-default-browser-check', 'about:blank'],
     {env: benchmarkEnv(mode, process.env),
@@ -453,7 +480,7 @@ async function run() {
         }
         throw Error('WebGPU test timed out');
     }
-    if (clip) {
+    if (clip && !affinityMode) {
         fixtureServer = await videoPage(clip);
         await rpc('Media.enable', {}, session);
         await rpc('Page.navigate', {url:`http://127.0.0.1:${fixtureServer.address().port}/`}, session);
@@ -557,16 +584,41 @@ async function run() {
         if (decoder !== 'MediaCodecVideoDecoder' || String(platform) !== 'true') throw Error('MediaCodec not verified');
         return;
     }
-    if (mode === 'affinity' || mode === 'uml-affinity') {
+    if (affinityMode) {
         const policy = process.env.UML_CHROMIUM_AFFINITY || 'auto';
         if (!['auto', 'off'].includes(policy)) throw Error('Use UML_CHROMIUM_AFFINITY=auto or off');
         const initial = processAffinity('self');
         if (!initial) throw Error('Could not read the runner CPU affinity');
-        const browser = browserAffinity(profile);
-        if (policy === 'auto' && browser !== '1-3') throw Error('Automatic affinity requires at least 5 allowed CPUs and native Wayland');
-        if (policy === 'off' && browser !== initial) throw Error('The browser did not inherit the runner CPU mask');
-        await rpc('Page.navigate', {url:'data:text/html,' + encodeURIComponent(affinityFixture())}, session);
+        const {processInfo} = await rpc('SystemInfo.getProcessInfo');
+        const {product} = await rpc('Browser.getVersion');
+        const {arguments:browserArguments} = await rpc('Browser.getBrowserCommandLine');
+        const browser = browserAffinity(processInfo, browserArguments, profile);
+        if (policy === 'auto' && browser !== '1-3') throw Error('Expected auto browser mask 1-3, got ' + browser);
+        if (policy === 'off' && browser !== initial) throw Error('Expected off browser mask ' + initial + ', got ' + browser);
+        if (clip) {
+            const copy = profile + '/fixture.mp4';
+            fs.copyFileSync(clip, copy);
+            const hash = require('node:crypto').createHash('sha256');
+            for await (const chunk of fs.createReadStream(copy)) hash.update(chunk);
+            const digest = hash.digest('hex');
+            console.log('fixture', fs.statSync(copy).size, digest);
+            media.set('clipHash', digest);
+            fixtureServer = await videoPage(copy, true);
+            await rpc('Media.enable', {}, session);
+        }
+        const url = clip ? `http://127.0.0.1:${fixtureServer.address().port}/` :
+            'data:text/html,' + encodeURIComponent(affinityFixture());
+        await rpc('Page.navigate', {url}, session);
         for (let attempt = 0; attempt < 16 && !await evaluate('!!document.querySelector("button")'); attempt++) await sleep(100);
+        const surfaceReady = process.env.UML_BENCH_WAYLAND_READY;
+        if (surfaceReady) {
+            console.log('affinity-waiting-surface');
+            const deadline = performance.now() + 30000;
+            while (!fs.existsSync(surfaceReady)) {
+                if (performance.now() >= deadline) throw Error('Android Wayland surface was not ready');
+                await sleep(100);
+            }
+        }
         await waitForViewport();
         await evaluate('(' + installAffinityProbe.toString() + ')()');
         const count = 120;
@@ -586,7 +638,17 @@ async function run() {
         if (report.inputCount !== count || new Set(report.samples.map(sample => sample.input)).size !== count) {
             throw Error('Input event count did not match the sample size');
         }
+        if (clip) {
+            const video = report.video;
+            video.decoder = media.get('kVideoDecoderName');
+            video.sha256 = media.get('clipHash');
+            video.platform = media.get('kIsPlatformVideoDecoder');
+            if (!video.decoder || !video.width || !video.height || !(video.playbackFrames > video.playbackDropped &&
+                video.playbackDropped >= 0)) throw Error('Missing decoded video frames or decoder identity');
+        }
         console.log('affinity', JSON.stringify({mode, policy, runnerCpus:initial, browserCpus:browser, inputs:count,
+            video:report.video,
+            product, viewport:report.view, compositing:gpu.gpu_compositing, raster:gpu.rasterization,
             handlerMs:latencyDistribution(report.samples.map(sample => sample.handler)),
             secondRafMs:latencyDistribution(report.samples.map(sample => sample.frame)), frameIntervals:report.frames.length,
             frameIntervalMs:latencyDistribution(report.frames), framesOver33Ms:report.frames.filter(gap => gap > 33.33).length,

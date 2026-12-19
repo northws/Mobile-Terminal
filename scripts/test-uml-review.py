@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 
-WORKLOADS = ('packed', 'spread', 'compute', 'syscall', 'revoke', 'cold')
+WORKLOADS = ('packed', 'spread', 'compute', 'syscall', 'mixed', 'revoke', 'cold')
 WIDTHS = (1, 2, 3, 4, 6, 8)
 
 
@@ -91,7 +91,11 @@ def record_summary(folder, plan):
         if (len(config) != 1 or len(summary) != 1 or summary[0].get('width') != str(trial['width']) or
                 summary[0].get('workload') != trial['workload'] or 'steady PASS' not in lines):
             raise SystemExit(f'Invalid completed startup: {path}')
-        rows.append({**metadata, **config[0], **summary[0]})
+        residency = list(summary_fields(lines, 'steady_pages_summary'))
+        if len(residency) != int(trial['workload'] in ('packed', 'spread')):
+            raise SystemExit(f'Invalid residency summary: {path}')
+        pages = residency[0] if residency else dict(pages_written='', pages_median='', pages_max='')
+        rows.append({**metadata, **config[0], **summary[0], **pages})
         for row in summary_fields(lines, 'steady_latency_summary'):
             tails.append({**metadata, **row})
     for name, records in [('startup-summary.csv', rows), ('latency-summary.csv', tails)]:
@@ -107,6 +111,8 @@ def main():
     parser.add_argument('--variant', action='append', required=True, type=parse_variant)
     parser.add_argument('--tune', action='append', type=parse_tune, default=[], metavar='LABEL=MASK')
     parser.add_argument('--case', action='append', type=parse_case)
+    parser.add_argument('--unit-kib', type=int, default=320, help='KiB per first-write unit')
+    parser.add_argument('--prefault-kib', type=int, help='Limit fault-around for first-write trials')
     parser.add_argument('--cpus', type=int, default=4, choices=range(2, 9))
     parser.add_argument('--rounds', type=int, default=9, choices=range(1, 101), metavar='1..100')
     parser.add_argument('--starts', type=int, default=3, choices=range(1, 13), metavar='1..12')
@@ -131,6 +137,13 @@ def main():
         parser.error('Workload/width combinations must be unique. Select widths that divide 96 up to the vCPU count.')
     if args.resident_mib and not any(workload == 'cold' for workload, _ in cases):
         parser.error('--resident-mib requires a cold case')
+    if args.unit_kib < 1 or args.unit_kib % args.guest_kib or 96 * args.unit_kib > 128 * 1024:
+        parser.error('Specify a positive, guest-page-aligned --unit-kib with a total of at most 128 MiB')
+    if args.prefault_kib is not None and not 0 <= args.prefault_kib <= 1024:
+        parser.error('--prefault-kib must be in 0..1024')
+    if (args.prefault_kib is not None or args.unit_kib != 320) and not any(
+            workload in ('packed', 'spread') for workload, _ in cases):
+        parser.error('First-write options require a packed or spread case')
     plan = build_plan(cases, args.variant, args.starts, tunes)
     if args.dry_run:
         print(json.dumps(plan, indent=2))
@@ -140,6 +153,7 @@ def main():
     runner = Path(__file__).resolve().with_name('test-uml-parallel.py')
     settings = dict(cpus=args.cpus, rounds=args.rounds, guest_kib=args.guest_kib, mode=args.mode,
                     pin=args.pin, metrics=args.metrics, resident_mib=args.resident_mib, spin_us=args.spin_us,
+                    unit_kib=args.unit_kib, prefault_kib=args.prefault_kib,
                     adb_serial=os.getenv('ANDROID_SERIAL'), adb_port=args.adb_port, plan=plan,
                     runner_sha256=hashlib.sha256(runner.read_bytes()).hexdigest(),
                     artifacts={label: identity(directory, args.guest_kib) for label, directory in args.variant})
@@ -168,6 +182,10 @@ def main():
                 command.extend((flag, str(value)))
         if args.pin:
             command.append('--pin')
+        if workload in ('packed', 'spread'):
+            command.extend(('--steps', str(args.unit_kib // args.guest_kib)))
+            if args.prefault_kib is not None:
+                command.extend(('--prefault-kib', str(args.prefault_kib)))
         if args.metrics:
             command.append('--metrics')
         pending = path.with_suffix('.partial')

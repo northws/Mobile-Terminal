@@ -7,11 +7,16 @@
 #include "extracted-types.h"
 
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
+#define PAGE_MASK (~(PAGE_SIZE - 1))
 #define min(left, right) ((left) < (right) ? (left) : (right))
 #define max(left, right) ((left) > (right) ? (left) : (right))
+#define min_t(type, left, right) min((type)(left), (type)(right))
+#define clamp(value, lower, upper) min(max(value, lower), upper)
+#define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 #define scoped_guard(kind, lock) for (bool scoped = ((void)(lock), true); scoped; scoped = false)
 #define guard(kind) (void)
 #define WRITE_ONCE(target, value) ((target) = (value))
+#define READ_ONCE(target) (target)
 #define smp_store_release(target, value) (*(target) = (value))
 #define smp_mb() ((void)0)
 #define preempt_disable() ((void)0)
@@ -37,6 +42,8 @@ struct mm_id { struct stub_pool *pool; };
 struct mm_context {
     struct mm_id id;
     unsigned long sync_tlb_range_from, sync_tlb_range_to, stop_seq, stop_done;
+    unsigned long prefault_next;
+    unsigned int prefault_level;
     unsigned int revocations, sync_tlb_lock;
     bool workers_quiet, clear_holes, rebuild;
 };
@@ -77,6 +84,77 @@ static void uml_parallel_stat(unsigned int event, unsigned int value)
 }
 
 #include "extracted.h"
+
+#define __read_mostly
+#ifndef __always_inline
+#define __always_inline inline
+#endif
+#define FAULT_FLAG_WRITE 1U
+#define FAULT_FLAG_ALLOW_RETRY 2U
+#define FAULT_FLAG_KILLABLE 4U
+#define FAULT_FLAG_INTERRUPTIBLE 8U
+#define FAULT_FLAG_TRIED 16U
+#define RETRY_FLAGS (FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE | FAULT_FLAG_INTERRUPTIBLE | FAULT_FLAG_TRIED)
+#define VM_FAULT_RETRY 1U
+#define VM_FAULT_COMPLETED 2U
+#define VM_FAULT_ERROR 4U
+#define WARN_ON_ONCE(condition) (condition)
+#define pgd_addr_end(address, end) (end)
+#define p4d_addr_end(address, end) (end)
+#define pud_addr_end(address, end) (end)
+#define pmd_addr_end(address, end) min(((address) | (2UL * 1024 * 1024 - 1)) + 1, (end))
+
+typedef unsigned int vm_fault_t;
+struct thread_struct {
+    unsigned long prefault_next;
+    unsigned int prefault_level;
+    uint8_t write_span, write_proven, write_hint;
+};
+struct task_struct { struct thread_struct thread; };
+struct vm_area_struct { unsigned long vm_start, vm_end; bool anonymous, userfault; };
+struct stub_data {
+    unsigned int spin_ticks, burst_ticks, burst_holdoff;
+    unsigned long burst_stop;
+};
+
+static struct task_struct model_task;
+static struct task_struct *const current = &model_task;
+static unsigned long next_fault, stop_before, fail_at;
+static unsigned int simulated_faults;
+static int slots_remaining = 96;
+static vm_fault_t failure;
+
+static unsigned int roundup_pow_of_two(unsigned int value)
+{
+    return 1U << (32 - __builtin_clz(value - 1));
+}
+
+static bool vma_is_anonymous(const struct vm_area_struct *vma) { return vma->anonymous; }
+static bool userfaultfd_armed(const struct vm_area_struct *vma) { return vma->userfault; }
+static int syscall_stub_free_slots(struct mm_id *id) { (void)id; return slots_remaining; }
+
+static unsigned int um_prefault_scan(struct mm_struct *mm, unsigned long address,
+                                    unsigned long end, bool *stop)
+{
+    (void)mm;
+    check(address < end && end <= pmd_addr_end(address, end), "prefault scan segment");
+    *stop = stop_before && stop_before < end;
+    if (*stop)
+        end = max(stop_before, address);
+    return (end - address) >> PAGE_SHIFT;
+}
+
+static vm_fault_t handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
+                                  unsigned int flags, void *registers)
+{
+    check(!registers && address == next_fault && address < vma->vm_end && !(flags & RETRY_FLAGS),
+          "speculative fault range or retry flags");
+    next_fault += PAGE_SIZE;
+    simulated_faults++;
+    return address == fail_at ? failure : 0;
+}
+
+#include "extracted-adaptive.h"
 
 struct oracle {
     unsigned long base;
@@ -320,6 +398,166 @@ static void pfn_trial(unsigned int count)
     totals.pte++;
 }
 
+static unsigned long fault_address(unsigned int page)
+{
+    return 2 * PAGE_SIZE + page * PAGE_SIZE;
+}
+
+static void prefault_trial(struct mm_struct *mm, struct vm_area_struct *vma, unsigned int page,
+                           unsigned int flags, unsigned int extra, bool keep_lock)
+{
+    unsigned long address = fault_address(page);
+    next_fault = address + PAGE_SIZE;
+    simulated_faults = 0;
+    check(um_prefault_around(mm, vma, address + 1, flags | RETRY_FLAGS) == keep_lock, "prefault lock ownership");
+    check(simulated_faults == extra, "prefault window length");
+}
+
+static void legacy_prefault(struct mm_struct *mm, struct vm_area_struct *vma, unsigned long *next)
+{
+    const unsigned int ends[] = {1, 6, 23, 56};
+    unsigned int page = 0;
+    for (unsigned int index = 0; index < ARRAY_SIZE(ends); index++) {
+        prefault_trial(mm, vma, page, FAULT_FLAG_WRITE, ends[index] - page - 1, true);
+        check(*next == fault_address(ends[index]), "legacy next address");
+        page = ends[index];
+    }
+}
+
+static void adaptive_prefault(void)
+{
+    struct stub_pool pool = {};
+    struct mm_struct mm = {};
+    struct thread_struct *thread = &current->thread;
+    struct vm_area_struct vma = {.vm_start = fault_address(0), .vm_end = fault_address(8192), .anonymous = true};
+    legacy_prefault(&mm, &vma, &mm.context.prefault_next);
+    mm.context.id.pool = &pool;
+    if (PAGE_SHIFT != 12) {
+        legacy_prefault(&mm, &vma, &thread->prefault_next);
+        check(!thread->write_span && !thread->write_hint, "large-page write history disabled");
+        return;
+    }
+
+    const unsigned int ends[] = {1, 16, 32, 64, 128, 192, 256, 320};
+    unsigned int page = 0;
+    for (unsigned int index = 0; index < ARRAY_SIZE(ends); index++) {
+        prefault_trial(&mm, &vma, page, FAULT_FLAG_WRITE, ends[index] - page - 1, true);
+        check(thread->prefault_next == fault_address(ends[index]) && thread->write_span == min(ends[index], 128U),
+              "write stream boundaries and saturation");
+        page = ends[index];
+    }
+    prefault_trial(&mm, &vma, 512, FAULT_FLAG_WRITE, 0, true);
+    check(thread->write_hint == 128 && !thread->write_proven && thread->write_span == 1, "reuse proven write span");
+    prefault_trial(&mm, &vma, 513, FAULT_FLAG_WRITE, 62, true);
+    check(thread->prefault_next == fault_address(576) && thread->write_span == 64, "clamp reused span to 64 pages");
+    prefault_trial(&mm, &vma, 600, FAULT_FLAG_WRITE, 0, true);
+    prefault_trial(&mm, &vma, 650, FAULT_FLAG_WRITE, 0, true);
+    check(!thread->write_hint && !thread->write_proven && thread->write_span == 1, "short stream clears stale hint");
+    prefault_trial(&mm, &vma, 651, FAULT_FLAG_WRITE, 14, true);
+
+    struct vm_area_struct next_vma = vma;
+    next_vma.vm_start = fault_address(666);
+    prefault_trial(&mm, &next_vma, 666, FAULT_FLAG_WRITE, 0, true);
+    check(thread->write_span == 1 && thread->prefault_next == fault_address(667), "adjacent VMA starts a new stream");
+    prefault_trial(&mm, &next_vma, 667, FAULT_FLAG_WRITE, 14, true);
+    prefault_trial(&mm, &next_vma, 682, 0, 32, true);
+    check(!thread->write_span && !thread->write_hint && !thread->write_proven, "read resets write history");
+    prefault_trial(&mm, &next_vma, 715, FAULT_FLAG_WRITE, 0, true);
+
+    *thread = (struct thread_struct){};
+    vma.vm_end = fault_address(48);
+    prefault_trial(&mm, &vma, 0, FAULT_FLAG_WRITE, 0, true);
+    prefault_trial(&mm, &vma, 1, FAULT_FLAG_WRITE, 14, true);
+    prefault_trial(&mm, &vma, 16, FAULT_FLAG_WRITE, 15, true);
+    prefault_trial(&mm, &vma, 32, FAULT_FLAG_WRITE, 15, true);
+    check(thread->prefault_next == vma.vm_end && thread->write_span == 48, "VMA cap bounds speculative faults");
+    vma.vm_end = next_vma.vm_end;
+    prefault_trial(&mm, &vma, 96, FAULT_FLAG_WRITE, 0, true);
+    prefault_trial(&mm, &vma, 97, FAULT_FLAG_WRITE, 30, true);
+    prefault_trial(&mm, &vma, 128, FAULT_FLAG_WRITE, 15, true);
+    check(thread->write_hint == 32 && thread->write_proven == 32, "reuse at a proven 32-page boundary");
+
+    *thread = (struct thread_struct){};
+    prefault_trial(&mm, &vma, 300, FAULT_FLAG_WRITE, 0, true);
+    slots_remaining = 5;
+    prefault_trial(&mm, &vma, 301, FAULT_FLAG_WRITE, 4, true);
+    slots_remaining = 96;
+    prefault_trial(&mm, &vma, 306, FAULT_FLAG_WRITE, 1, true);
+    check(thread->write_span == 8, "resume a truncated window at the next power of two");
+    stop_before = fault_address(311);
+    prefault_trial(&mm, &vma, 308, FAULT_FLAG_WRITE, 2, true);
+    check(!thread->prefault_next && thread->write_span == 8, "early scan stop does not publish an unfilled window");
+    stop_before = 0;
+    prefault_trial(&mm, &vma, 311, FAULT_FLAG_WRITE, 0, true);
+    fail_at = fault_address(313);
+    failure = VM_FAULT_ERROR;
+    prefault_trial(&mm, &vma, 312, FAULT_FLAG_WRITE, 1, true);
+    check(!thread->prefault_next && thread->write_span == 1, "speculative fault error clears next address");
+    fail_at = 0;
+
+    prefault_trial(&mm, &vma, 506, FAULT_FLAG_WRITE, 0, true);
+    prefault_trial(&mm, &vma, 507, FAULT_FLAG_WRITE, 14, true);
+    fail_at = fault_address(523);
+    failure = VM_FAULT_RETRY;
+    prefault_trial(&mm, &vma, 522, FAULT_FLAG_WRITE, 1, false);
+    check(!thread->prefault_next && thread->write_span == 16, "retry relinquishes mmap lock without advancing write span");
+    fail_at = 0;
+
+    um_write_prefault_bytes = 2 * PAGE_SIZE;
+    prefault_trial(&mm, &vma, 800, FAULT_FLAG_WRITE, 0, true);
+    prefault_trial(&mm, &vma, 801, FAULT_FLAG_WRITE, 2, true);
+    check(thread->write_span == 4, "write byte limit clamps traffic");
+    um_prefault_bytes = um_write_prefault_bytes = 0;
+    prefault_trial(&mm, &vma, 804, FAULT_FLAG_WRITE, 0, true);
+
+    for (unsigned int span = 0; span <= 128; span++) {
+        for (unsigned int hint = 0; hint <= 128; hint++) {
+            *thread = (struct thread_struct){.write_span = span, .write_hint = hint, .write_proven = 77};
+            unsigned int extra = um_write_prefault(thread, true);
+            check(extra < 64 && (!span ? !extra : thread->write_proven == span), "bounded write prefetch with any reachable span and hint");
+        }
+    }
+}
+
+static void adaptive_spin(void)
+{
+    struct stub_data worker = {.spin_ticks = 10, .burst_ticks = 32};
+    const struct stub_data disabled = {.burst_ticks = 32};
+    const struct stub_data override = {.spin_ticks = 3};
+    struct stub_spin_state state = {};
+
+    check(stub_futex_spin_budget(&state, &worker) == 10, "spin starts with the normal budget");
+    stub_futex_spin_result(&state, 1);
+    check(stub_futex_spin_budget(&state, &worker) == 10, "one hit keeps the normal budget");
+    stub_futex_spin_result(&state, 1);
+    check(stub_futex_spin_budget(&state, &worker) == 32, "two hits allow the worker burst");
+    worker_spin_after_stop(&worker, 1);
+    for (unsigned int grant = 0; grant < 32; grant++) {
+        check(stub_futex_spin_budget(&state, &worker) == 10, "recent revocation suppresses burst");
+        worker_spin_after_stop(&worker, 1);
+    }
+    check(stub_futex_spin_budget(&state, &worker) == 32, "quiet grants restore burst");
+    worker_spin_after_stop(&worker, 2);
+    worker_spin_after_stop(&worker, 2);
+    worker_spin_after_stop(&worker, 3);
+    check(worker.burst_holdoff == 32, "another stop renews holdoff");
+    worker.burst_holdoff = 0;
+    for (unsigned int hit = 0; hit < 32; hit++)
+        stub_futex_spin_result(&state, 1);
+    check(state.streak == 16 && stub_futex_spin_budget(&state, &worker) == 32, "spin streak saturates");
+    check(stub_futex_spin_budget(&state, &override) == 3, "explicit budget disables the burst");
+    check(stub_futex_spin_budget(&state, &disabled) == 0, "zero budget overrides a burst");
+
+    stub_futex_spin_result(&state, 0);
+    check(!state.streak && state.backoff == 16, "miss resets the spin streak for 16 waits");
+    check(stub_futex_spin_budget(&state, &disabled) == 0 && state.backoff == 16, "disabled budget leaves backoff unchanged");
+    for (unsigned int waited = 0; waited < 16; waited++)
+        check(stub_futex_spin_budget(&state, &worker) == 0 && state.backoff == 15 - waited, "exactly 16 waits park");
+    check(stub_futex_spin_budget(&state, &worker) == 10, "reprobe uses the normal budget");
+    stub_futex_spin_result(&state, 1);
+    check(stub_futex_spin_budget(&state, &worker) == 10, "burst requires a new streak after a miss");
+}
+
 int main(void)
 {
     directed();
@@ -335,5 +573,9 @@ int main(void)
            "blocked=%lu empty=%lu reused=%lu pfn_trials=%lu\n", PAGE_SIZE, SEED, RANDOM_GROUPS, totals.marks,
            totals.consumed, totals.overflow, totals.disjoint, totals.fallback, totals.blocked, totals.empty,
            totals.reused, totals.pte);
+    adaptive_prefault();
+    adaptive_spin();
+    printf("PASS adaptive pages=%lu prefault=%s futex-spin\n", PAGE_SIZE,
+           PAGE_SHIFT == 12 ? "legacy-and-write-stream" : "legacy");
     return 0;
 }

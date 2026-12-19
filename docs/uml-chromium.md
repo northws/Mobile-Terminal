@@ -136,6 +136,22 @@ uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-video /tmp/clip
 
 ### Chromium 亲和性对照
 
+**真机自动化。** 先安装同一代码版本用 `-PwarpIsolatedTest=true` 生成的调试 APK 和 Android 测试 APK。关闭 Mobile Terminal (Test) 的已有会话，保持平板解锁、方向不变，不要遮挡或切走测试窗口。以下命令使用 `ANDROID_SERIAL` 选择设备，可另传 `--adb-port`。每次测试在预览包内创建独立的 16 GiB 稀疏 Debian 盘，启动前台 Activity 和实际 Wayland 合成器，结束时要求 UML 退出码为 0、ext4 为 clean 且无需回放日志。仅对专用测试包运行，不会替换正式应用的盘。
+
+```bash
+python3 scripts/test-uml-chromium-affinity.py --cpus 6 --pairs 3 --output build/wayland-input.json
+python3 scripts/test-uml-chromium-affinity.py --cpus 6 --pairs 3 --mode uml-affinity \
+    --video /path/to/720p30.mp4 --output build/wayland-video.json
+```
+
+`--pairs 3` 的顺序为 auto、off、off、auto、auto、off。改变的是浏览器亲和性，不是 UML 并行开关。默认 3 GiB 内存和 4 个同一 Node 进程的计算线程。私有 CDP 管道核实新 profile、Wayland 启动参数和唯一浏览器 PID，再查 `/proc/<pid>/status`，不扫描其他浏览器。客体等到真实 `GraphicsView` 绑定且有焦点才开始测量；Android 核对单顶层窗口、无 X11 surface 和合成帧计数增长。每轮统计 120 次 CDP 指针输入的处理延迟及第二次页面回调的 P50/P95/P99。不是手指触屏到屏幕显示的端到端延迟。
+
+`--video` 额外上传一段不超过 32 MiB 的本地 MP4，建议 20 秒 H.264、720p30。临时客体回环 HTTP 提供带 Range 的同源视频；点击和播放共享同一页面，后台计算持续到二者都完成。`playbackDropped/playbackFrames` 是从调用 `play()` 前到 `ended` 的 `getVideoPlaybackQuality()` 计数增量，既不是 rAF 长间隔次数，也不是面板丢帧。比较时须核对片源 SHA-256、解码器、平台标识与视口。两种测试的交互结果不能直接合并。见[真机数据与局限](verification.md)。
+
+重编版 `uml-affinity` 视频组还要求 CDP 的解码器为 `MediaCodecVideoDecoder` 且平台标识为真。可用 `--workers 1` 与默认 4 线程对照，或用 `--first off` 反转先后顺序。本次 720p30 在叠加点击和后台计算时掉帧严重，即使降低计算线程数也未消除，不建议把该组合当作纯播放场景。
+
+**手动复现。**
+
 在 ARM64 真机上固定 6 或 8 个客体 vCPU、内存、屏幕方向和原生 Wayland 窗口尺寸。先从程序坞启动 Wayland 应用以开启图形连接，退出该窗口后将 [benchmark-uml-chromium.cjs](../scripts/benchmark-uml-chromium.cjs) 拷贝到客体 `/tmp/benchmark-uml-chromium.cjs`。用同一个内核和并行配置交错运行 `auto` 与 `off`，每种至少重复三轮。每次使用独立的浏览器配置，保持测试窗口在前台。随 Debian 安装的 Chromium 用 `affinity`，重编版用 `uml-affinity`。
 
 ```sh

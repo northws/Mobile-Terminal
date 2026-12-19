@@ -112,15 +112,18 @@ index 88ea84343..c0041aee0 100644
  
  #define __HAVE_ARCH_PTE_SAME
 diff --git a/arch/um/include/asm/processor-generic.h b/arch/um/include/asm/processor-generic.h
-index ee8e398f7..1a2c0af43 100644
+index ee8e398f7..fe2134fd8 100644
 --- a/arch/um/include/asm/processor-generic.h
 +++ b/arch/um/include/asm/processor-generic.h
-@@ -32,6 +32,8 @@ struct thread_struct {
+@@ -32,6 +32,11 @@ struct thread_struct {
  	} request;
  
  	void *segv_continue;
 +	unsigned long prefault_next;
 +	unsigned int prefault_level;
++	u8 write_span;
++	u8 write_proven;
++	u8 write_hint;
  
  	/* Contains variable sized FP registers */
  	struct pt_regs regs;
@@ -202,10 +205,10 @@ index 49d3b8b54..c1755ee74 100644
  #endif
 diff --git a/arch/um/include/shared/skas/parallel-stats.h b/arch/um/include/shared/skas/parallel-stats.h
 new file mode 100644
-index 000000000..4fb4f76f5
+index 000000000..404f7a723
 --- /dev/null
 +++ b/arch/um/include/shared/skas/parallel-stats.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,82 @@
 +#ifndef __UM_PARALLEL_STATS_H
 +#define __UM_PARALLEL_STATS_H
 +
@@ -244,7 +247,15 @@ index 000000000..4fb4f76f5
 +	EVENT(STUB_SPIN, stub_spin) \
 +	EVENT(STUB_FUTEX, stub_futex) \
 +	EVENT(STUB_PARK, stub_park) \
-+	EVENT(STUB_WAKE_NS, stub_wake_ns)
++	EVENT(STUB_WAKE_NS, stub_wake_ns) \
++	EVENT(MAP_KERNEL_SPIN, map_kernel_spin) \
++	EVENT(MAP_KERNEL_FUTEX, map_kernel_futex) \
++	EVENT(MAP_KERNEL_PARK, map_kernel_park) \
++	EVENT(MAP_KERNEL_WAKE_NS, map_kernel_wake_ns) \
++	EVENT(MAP_STUB_SPIN, map_stub_spin) \
++	EVENT(MAP_STUB_FUTEX, map_stub_futex) \
++	EVENT(MAP_STUB_PARK, map_stub_park) \
++	EVENT(MAP_STUB_WAKE_NS, map_stub_wake_ns)
 +
 +#define UML_PARALLEL_ENUM(symbol, name) UML_PARALLEL_##symbol,
 +enum uml_parallel_event {
@@ -281,7 +292,7 @@ index 000000000..4fb4f76f5
 +
 +#endif
 diff --git a/arch/um/include/shared/skas/stub-data.h b/arch/um/include/shared/skas/stub-data.h
-index 516a77de3..2189039cc 100644
+index 516a77de3..9f676eaa7 100644
 --- a/arch/um/include/shared/skas/stub-data.h
 +++ b/arch/um/include/shared/skas/stub-data.h
 @@ -78,6 +78,14 @@ struct stub_spin_state {
@@ -308,15 +319,18 @@ index 516a77de3..2189039cc 100644
  };
  
  #define STUB_NEXT_SYSCALL(s) \
-@@ -128,6 +138,7 @@ struct stub_data {
+@@ -128,6 +138,10 @@ struct stub_data {
  	long err;
  
  	int syscall_data_len;
 +	int host_tid;
++	unsigned int burst_ticks;
++	unsigned int burst_holdoff;
++	unsigned long burst_stop;
  
  	/*
  	 * The handoff word, alone in a 64-byte slot. Both sides poll it now
-@@ -170,6 +181,10 @@ struct stub_data {
+@@ -170,6 +184,10 @@ struct stub_data {
  	unsigned int spin_ticks;
  	struct stub_spin_state kern_spin;	/* written by the kernel side only */
  	struct stub_spin_state stub_spin;	/* written by the stub only */
@@ -328,10 +342,10 @@ index 516a77de3..2189039cc 100644
  	/* seccomp architecture specific state restore */
  	struct stub_data_arch arch_data;
 diff --git a/arch/um/include/shared/skas/stub-futex.h b/arch/um/include/shared/skas/stub-futex.h
-index 43f318dcd..33985284d 100644
+index 43f318dcd..5ded98162 100644
 --- a/arch/um/include/shared/skas/stub-futex.h
 +++ b/arch/um/include/shared/skas/stub-futex.h
-@@ -43,6 +43,39 @@ stub_futex_hand_over(volatile unsigned int *futex, unsigned int to)
+@@ -43,17 +43,53 @@ stub_futex_hand_over(volatile unsigned int *futex, unsigned int to)
  	return stub_futex_xchg(futex, to) & STUB_FUTEX_WAITER;
  }
  
@@ -371,16 +385,45 @@ index 43f318dcd..33985284d 100644
  /*
   * How long this wait may spin, in stub_cycles() ticks. Zero means "go park".
   */
+ static __always_inline unsigned long
+-stub_futex_spin_budget(struct stub_spin_state *s, unsigned int spin_ticks)
++stub_futex_spin_budget(struct stub_spin_state *s, const struct stub_data *data)
+ {
+-	if (!spin_ticks)
++	if (!data->spin_ticks)
+ 		return 0;
+ 
++	if (s->streak >= 2 && data->burst_ticks &&
++	    !__atomic_load_n(&data->burst_holdoff, __ATOMIC_RELAXED))
++		return data->burst_ticks;
+ 	if (s->streak)
+-		return spin_ticks;
++		return data->spin_ticks;
+ 
+ 	/* Recent miss: sleep for a while before probing the spin again. */
+ 	if (s->backoff) {
+@@ -61,7 +97,7 @@ stub_futex_spin_budget(struct stub_spin_state *s, unsigned int spin_ticks)
+ 		return 0;
+ 	}
+ 
+-	return spin_ticks;
++	return data->spin_ticks;
+ }
+ 
+ /* Record the outcome of an actually-attempted spin. */
 diff --git a/arch/um/kernel/exec.c b/arch/um/kernel/exec.c
-index 13812fa97..20fdae7c3 100644
+index 13812fa97..f8d0b2619 100644
 --- a/arch/um/kernel/exec.c
 +++ b/arch/um/kernel/exec.c
-@@ -23,6 +23,8 @@
+@@ -23,6 +23,11 @@
  void flush_thread(void)
  {
  	arch_flush_thread(&current->thread.arch);
 +	current->thread.prefault_next = 0;
 +	current->thread.prefault_level = 0;
++	current->thread.write_span = 0;
++	current->thread.write_proven = 0;
++	current->thread.write_hint = 0;
  
  	get_safe_registers(current_pt_regs()->regs.gp,
  			   current_pt_regs()->regs.fp);
@@ -411,7 +454,7 @@ index df602bfee..2eca096cf 100644
  
  # Stub executable
 diff --git a/arch/um/kernel/skas/mmu.c b/arch/um/kernel/skas/mmu.c
-index 2ef58ee9b..ed6ab6a98 100644
+index 2ef58ee9b..9ba8fd0b5 100644
 --- a/arch/um/kernel/skas/mmu.c
 +++ b/arch/um/kernel/skas/mmu.c
 @@ -5,15 +5,20 @@
@@ -617,7 +660,7 @@ index 2ef58ee9b..ed6ab6a98 100644
  	/*
  	 * Killing a stub is cheap; waiting for it to die is not, and this path
  	 * runs twice for every guest execve. os_kill_ptraced_process() with
-@@ -163,31 +215,330 @@ void destroy_context(struct mm_struct *mm)
+@@ -163,31 +215,343 @@ void destroy_context(struct mm_struct *mm)
  	 * registered at all (see arch/um/os-Linux/signal.c), so there is nobody
  	 * to hand to and the synchronous path stays.
  	 */
@@ -885,6 +928,18 @@ index 2ef58ee9b..ed6ab6a98 100644
 +	return &pool->workers[raw_smp_processor_id()];
 +}
 +
++static void worker_spin_after_stop(struct stub_data *data, unsigned long stop)
++{
++	if (!data->burst_ticks)
++		return;
++	if (data->burst_stop != stop) {
++		data->burst_stop = stop;
++		WRITE_ONCE(data->burst_holdoff, 32);
++	} else if (data->burst_holdoff) {
++		WRITE_ONCE(data->burst_holdoff, data->burst_holdoff - 1);
++	}
++}
++
 +int resume_worker(struct mm_id *leader, struct mm_id *worker)
 +{
 +	struct mm_context *ctx = &current->mm->context;
@@ -894,6 +949,7 @@ index 2ef58ee9b..ed6ab6a98 100644
 +		return -ESRCH;
 +	if (ctx->sync_tlb_range_to || ctx->syncing || ctx->revocations)
 +		return -EAGAIN;
++	worker_spin_after_stop((void *)worker->stack, ctx->stop_seq);
 +	if (unlikely(uml_parallel_stats_enabled()) && READ_ONCE(leader->pool->promotion_ready_at))
 +		uml_parallel_elapsed(UML_PARALLEL_PROMOTE_FIRST_NS, xchg(&leader->pool->promotion_ready_at, 0));
 +	os_resume_worker(worker);
@@ -963,7 +1019,7 @@ index 2ef58ee9b..ed6ab6a98 100644
  }
  
  static irqreturn_t mm_sigchld_irq(int irq, void* dev)
-@@ -204,7 +555,8 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
+@@ -204,7 +568,8 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
  		 * search below is for a stub that died without being asked to,
  		 * and a handed-over one is no longer on mm_list to be found.
  		 */
@@ -973,7 +1029,7 @@ index 2ef58ee9b..ed6ab6a98 100644
  
  		/*
  		* A child died, check if we have an MM with the PID. This is
-@@ -213,33 +565,10 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
+@@ -213,33 +578,10 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
  		* See wait_stub_done_seccomp for more details.
  		*/
  		list_for_each_entry(mm_context, &mm_list, list) {
@@ -1009,7 +1065,7 @@ index 2ef58ee9b..ed6ab6a98 100644
  
  				/*
  				 * NOTE: Currently executing syscalls by
-@@ -273,6 +602,12 @@ static int __init init_child_tracking(void)
+@@ -273,6 +615,12 @@ static int __init init_child_tracking(void)
  
  	spin_lock_init(&mm_list_lock);
  	INIT_LIST_HEAD(&mm_list);
@@ -1200,7 +1256,7 @@ index 000000000..e9957b710
 +}
 +late_initcall(init_parallel_stats);
 diff --git a/arch/um/kernel/skas/stub.c b/arch/um/kernel/skas/stub.c
-index c98b295a2..67a93a118 100644
+index c98b295a2..5ffd3ebdb 100644
 --- a/arch/um/kernel/skas/stub.c
 +++ b/arch/um/kernel/skas/stub.c
 @@ -32,9 +32,8 @@
@@ -1261,9 +1317,12 @@ index c98b295a2..67a93a118 100644
  	/*
  	 * Hand the word to the kernel. The exchange's release ordering
  	 * publishes everything written above (signal, offsets, arch state)
-@@ -147,9 +161,13 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+@@ -145,11 +159,15 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 	 * Wait for the kernel's reply: spin within the budget first, so a fast
+ 	 * reply is observed without ever entering FUTEX_WAIT.
  	 */
- 	budget = stub_futex_spin_budget(&d->stub_spin, d->spin_ticks);
+-	budget = stub_futex_spin_budget(&d->stub_spin, d->spin_ticks);
++	budget = stub_futex_spin_budget(&d->stub_spin, d);
  	futex_val = stub_futex_spin(&d->futex, FUTEX_IN_KERN, budget);
 -	if (budget)
 -		stub_futex_spin_result(&d->stub_spin,
@@ -2091,20 +2150,66 @@ index 1f175716b..76ad02451 100644
  		um_tlb_mark_sync(mm, vma->vm_start, vma->vm_end);
  }
 diff --git a/arch/um/kernel/trap.c b/arch/um/kernel/trap.c
-index bb764525e..790abb6dc 100644
+index bb764525e..bc096e9f7 100644
 --- a/arch/um/kernel/trap.c
 +++ b/arch/um/kernel/trap.c
-@@ -287,6 +287,9 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+@@ -195,12 +195,17 @@ static const unsigned int um_prefault_ramp[] = {
+ };
+ #define UM_PREFAULT_LEVEL_MAX (ARRAY_SIZE(um_prefault_ramp) - 1)
+ 
++#define UM_WRITE_INITIAL 16U
++#define UM_WRITE_WINDOW 64U
+ static unsigned long um_prefault_bytes __read_mostly =
+ 	UM_PREFAULT_MAX_PAGES * PAGE_SIZE;
++static unsigned long um_write_prefault_bytes __read_mostly =
++	UM_WRITE_WINDOW * PAGE_SIZE;
+ 
+ static int __init um_prefault_setup(char *str)
+ {
+ 	um_prefault_bytes = memparse(str, &str);
++	um_write_prefault_bytes = um_prefault_bytes;
+ 	return 1;
+ }
+ __setup("prefault=", um_prefault_setup);
+@@ -273,6 +278,27 @@ static unsigned int um_prefault_scan(struct mm_struct *mm, unsigned long addr,
+ 	return 0;
+ }
+ 
++static unsigned int um_write_prefault(struct thread_struct *thread, bool sequential)
++{
++	unsigned int span = thread->write_span;
++	unsigned int hint = thread->write_hint;
++
++	if (!sequential || !span) {
++		thread->write_hint = thread->write_proven;
++		thread->write_proven = 0;
++		thread->write_span = 0;
++		return 0;
++	}
++	thread->write_proven = span;
++	if (span == 1)
++		return clamp(hint, UM_WRITE_INITIAL, UM_WRITE_WINDOW) - 2;
++	if (span == hint && span <= UM_WRITE_WINDOW)
++		return UM_WRITE_INITIAL - 1;
++	if (span >= 2 * UM_WRITE_WINDOW)
++		return UM_WRITE_WINDOW - 1;
++	return min_t(unsigned int, roundup_pow_of_two(span + 1) - span, UM_WRITE_WINDOW) - 1;
++}
++
+ /*
+  * Called with mmap_read_lock held, right after the primary fault succeeded
+  * and before the single handoff that will publish it to the stub.
+@@ -287,6 +313,9 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
  {
  	unsigned long addr, end;
  	unsigned int level = 0, nr;
 +	unsigned long *next = &mm->context.prefault_next;
 +	unsigned int *ramp = &mm->context.prefault_level;
-+	bool pooled;
++	bool pooled, stream_write;
  	int slots;
  
  	if (!um_prefault_bytes)
-@@ -303,11 +306,18 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+@@ -303,14 +332,32 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
  	 * ramp, so the first fault of any stream (and every fault of a random
  	 * workload) prefaults nothing.
  	 */
@@ -2125,16 +2230,46 @@ index bb764525e..790abb6dc 100644
 +	WRITE_ONCE(*ramp, level);
  
  	nr = um_prefault_ramp[level];
- 	nr = min_t(unsigned long, nr, um_prefault_bytes >> PAGE_SHIFT);
-@@ -332,7 +342,7 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+-	nr = min_t(unsigned long, nr, um_prefault_bytes >> PAGE_SHIFT);
++	stream_write = pooled && PAGE_SHIFT == 12 && (flags & FAULT_FLAG_WRITE);
++	if (stream_write) {
++		nr = um_write_prefault(&current->thread, level && address != vma->vm_start);
++		nr = min_t(unsigned long, nr, um_write_prefault_bytes >> PAGE_SHIFT);
++	} else {
++		if (pooled) {
++			current->thread.write_span = 0;
++			current->thread.write_proven = 0;
++			current->thread.write_hint = 0;
++		}
++		nr = min_t(unsigned long, nr, um_prefault_bytes >> PAGE_SHIFT);
++	}
+ 
+ 	/*
+ 	 * Anonymous pages land at arbitrary physmem offsets, so map() almost
+@@ -332,7 +379,10 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
  		end = addr;
  
  	/* Next fault of a sequential stream lands one page past the window. */
 -	WRITE_ONCE(mm->context.prefault_next, end);
-+	WRITE_ONCE(*next, end);
++	if (!stream_write)
++		WRITE_ONCE(*next, end);
++	else
++		*next = 0;
  
  	/*
  	 * FAULT_FLAG_ALLOW_RETRY must go: VM_FAULT_RETRY releases the mmap
+@@ -391,6 +441,11 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+ 		addr = seg_end;
+ 	}
+ 
++	if (stream_write && addr == end) {
++		*next = end;
++		current->thread.write_span = min_t(unsigned long, 2 * UM_WRITE_WINDOW,
++			current->thread.write_span + ((end - address) >> PAGE_SHIFT));
++	}
+ 	return true;
+ }
+ 
 diff --git a/arch/um/os-Linux/internal.h b/arch/um/os-Linux/internal.h
 index bac9fcc8c..b06223707 100644
 --- a/arch/um/os-Linux/internal.h
@@ -2282,7 +2417,7 @@ index 66eaddc05..1598b9d85 100644
 +	return queue_unmap(mm_idp, addr, len, true);
 +}
 diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
-index 5a80cdc27..c777075db 100644
+index 5a80cdc27..5f86c3499 100644
 --- a/arch/um/os-Linux/skas/process.c
 +++ b/arch/um/os-Linux/skas/process.c
 @@ -25,6 +25,7 @@
@@ -2293,7 +2428,24 @@ index 5a80cdc27..c777075db 100644
  #include <ptrace_user.h>
  #include <registers.h>
  #include <skas.h>
-@@ -158,14 +159,110 @@ __uml_setup("seccomp_spin=", uml_seccomp_spin_setup,
+@@ -130,13 +131,16 @@ void wait_stub_done(int pid)
+  * paying even that on every wait.
+  */
+ #define SECCOMP_SPIN_DEFAULT_US 10
++#define SECCOMP_SPIN_BURST_US 32
+ 
+ static unsigned long seccomp_spin_us = SECCOMP_SPIN_DEFAULT_US;
++static bool seccomp_spin_override;
+ 
+ static int __init uml_seccomp_spin_setup(char *line, int *add)
+ {
+ 	*add = 0;
+ 	seccomp_spin_us = strtoul(line, NULL, 0);
++	seccomp_spin_override = true;
+ 
+ 	/*
+ 	 * Anything beyond a scheduling quantum defeats the purpose and risks
+@@ -158,14 +162,111 @@ __uml_setup("seccomp_spin=", uml_seccomp_spin_setup,
  "    the polling when the peer keeps being slow. 0 disables polling.\n"
  "    Default: 10 (SECCOMP_SPIN_DEFAULT_US).\n\n");
  
@@ -2371,30 +2523,31 @@ index 5a80cdc27..c777075db 100644
 +}
 +
 +static void record_seccomp_wait(struct stub_data *data, unsigned int spin,
-+			       unsigned int futex_calls, unsigned int parks)
++			       unsigned int futex_calls, unsigned int parks, bool mapping)
 +{
 +	unsigned long long wake_ns = parks ? stub_futex_grant_ns(data) : 0;
 +
 +	if (spin)
-+		uml_parallel_record(UML_PARALLEL_KERNEL_SPIN, spin == 2);
-+	uml_parallel_record(UML_PARALLEL_KERNEL_FUTEX, futex_calls);
-+	uml_parallel_record(UML_PARALLEL_KERNEL_PARK, parks);
++		uml_parallel_record(mapping ? UML_PARALLEL_MAP_KERNEL_SPIN : UML_PARALLEL_KERNEL_SPIN, spin == 2);
++	uml_parallel_record(mapping ? UML_PARALLEL_MAP_KERNEL_FUTEX : UML_PARALLEL_KERNEL_FUTEX, futex_calls);
++	uml_parallel_record(mapping ? UML_PARALLEL_MAP_KERNEL_PARK : UML_PARALLEL_KERNEL_PARK, parks);
 +	if (wake_ns)
-+		uml_parallel_record(UML_PARALLEL_KERNEL_WAKE_NS, wake_ns);
++		uml_parallel_record(mapping ? UML_PARALLEL_MAP_KERNEL_WAKE_NS : UML_PARALLEL_KERNEL_WAKE_NS, wake_ns);
 +	if (data->stub_wait.valid) {
 +		if (data->stub_wait.spin)
-+			uml_parallel_record(UML_PARALLEL_STUB_SPIN, data->stub_wait.spin == 2);
-+		uml_parallel_record(UML_PARALLEL_STUB_FUTEX, data->stub_wait.futex_calls);
-+		uml_parallel_record(UML_PARALLEL_STUB_PARK, data->stub_wait.parks);
++			uml_parallel_record(mapping ? UML_PARALLEL_MAP_STUB_SPIN : UML_PARALLEL_STUB_SPIN, data->stub_wait.spin == 2);
++		uml_parallel_record(mapping ? UML_PARALLEL_MAP_STUB_FUTEX : UML_PARALLEL_STUB_FUTEX, data->stub_wait.futex_calls);
++		uml_parallel_record(mapping ? UML_PARALLEL_MAP_STUB_PARK : UML_PARALLEL_STUB_PARK, data->stub_wait.parks);
 +		if (data->stub_wait.wake_ns)
-+			uml_parallel_record(UML_PARALLEL_STUB_WAKE_NS, data->stub_wait.wake_ns);
++			uml_parallel_record(mapping ? UML_PARALLEL_MAP_STUB_WAKE_NS : UML_PARALLEL_STUB_WAKE_NS, data->stub_wait.wake_ns);
 +	}
 +}
 +
 +int wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  {
  	struct stub_data *data = (void *)mm_idp->stack;
-+	bool collect_stats = data->stats_enabled && !wait_sigsys;
++	bool record_mapping = mm_idp->pool && !running && wait_sigsys;
++	bool collect_stats = data->stats_enabled && (!wait_sigsys || record_mapping);
  	unsigned long budget;
  	unsigned int futex_val;
 +	long long deadline = wait_sigsys ? os_nsecs() + 5000000000LL : 0;
@@ -2405,7 +2558,7 @@ index 5a80cdc27..c777075db 100644
  		const char byte = 0;
  		struct iovec iov = {
  			.iov_base = (void *)&byte,
-@@ -195,20 +292,13 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -195,20 +296,13 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  				memcpy(CMSG_DATA(cmsg), mm_idp->syscall_fd_map,
  				       fds_size);
  
@@ -2431,8 +2584,13 @@ index 5a80cdc27..c777075db 100644
  		}
  
  		/*
-@@ -221,9 +311,12 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
- 						data->spin_ticks);
+@@ -217,13 +311,15 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+ 		 * flip the word, so the spin can only cost its bounded budget
+ 		 * before the PID checks below run as they always did.
+ 		 */
+-		budget = stub_futex_spin_budget(&data->kern_spin,
+-						data->spin_ticks);
++		budget = stub_futex_spin_budget(&data->kern_spin, data);
  		futex_val = stub_futex_spin(&data->futex, FUTEX_IN_CHILD,
  					    budget);
 -		if (budget)
@@ -2447,7 +2605,7 @@ index 5a80cdc27..c777075db 100644
  
  		/*
  		 * Going to sleep: advertise it via the waiter bit so the
-@@ -248,7 +341,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -248,7 +344,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  			 * Either way, if PID is negative, then we have no
  			 * choice but to kill the task.
  			 */
@@ -2456,7 +2614,7 @@ index 5a80cdc27..c777075db 100644
  				goto out_kill;
  
  			/*
-@@ -259,10 +352,14 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -259,10 +355,14 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  			 * sleeping through the wake, and the acquire re-read
  			 * below picks the flip up.
  			 */
@@ -2475,16 +2633,16 @@ index 5a80cdc27..c777075db 100644
  				printk(UM_KERN_ERR "%s : FUTEX_WAIT failed, errno = %d\n",
  				       __func__, errno);
  				goto out_kill;
-@@ -273,6 +370,8 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -273,6 +373,8 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  
  		if (__READ_ONCE(mm_idp->pid) < 0)
  			goto out_kill;
 +		if (collect_stats)
-+			record_seccomp_wait(data, spin_result, futex_calls, parks);
++			record_seccomp_wait(data, spin_result, futex_calls, parks, record_mapping);
  
  		running = 0;
  
-@@ -289,8 +388,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -289,8 +391,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  	 * out-of-bounds read that looks like a crash somewhere else.
  	 */
  	if (sizeof(data->sigstack) < sizeof(mcontext_t) ||
@@ -2496,7 +2654,7 @@ index 5a80cdc27..c777075db 100644
  		goto out_kill;
  	}
  
-@@ -300,7 +400,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -300,7 +403,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  		goto out_kill;
  	}
  
@@ -2505,7 +2663,7 @@ index 5a80cdc27..c777075db 100644
  
  out_kill:
  	/*
-@@ -310,7 +410,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -310,7 +413,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  	 * "failed to wait for stub, pid = -1" describes the symptom rather
  	 * than the cause, which is a boot argument away.
  	 */
@@ -2516,7 +2674,7 @@ index 5a80cdc27..c777075db 100644
  		printk(UM_KERN_ERR
  		       "%s : the stub is gone. If this happened at startup, the "
  		       "host refused to exec it from a memfd; pass "
-@@ -320,9 +422,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -320,9 +425,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  		printk(UM_KERN_ERR
  		       "%s : failed to wait for stub, pid = %d, errno = %d\n",
  		       __func__, mm_idp->pid, errno);
@@ -2527,7 +2685,7 @@ index 5a80cdc27..c777075db 100644
  }
  
  extern unsigned long current_stub_stack(void);
-@@ -359,7 +459,7 @@ extern char __syscall_stub_start[];
+@@ -359,7 +462,7 @@ extern char __syscall_stub_start[];
  static int stub_exe_fd;
  
  struct tramp_data {
@@ -2536,7 +2694,7 @@ index 5a80cdc27..c777075db 100644
  	/* 0 is inherited, 1 is the kernel side */
  	int sockpair[2];
  };
-@@ -422,6 +522,7 @@ static void cloexec_all_fds(void)
+@@ -422,6 +525,7 @@ static void cloexec_all_fds(void)
  static int userspace_tramp(void *data)
  {
  	struct tramp_data *tramp_data = data;
@@ -2544,7 +2702,7 @@ index 5a80cdc27..c777075db 100644
  	char *const argv[] = { "uml-userspace", NULL };
  	unsigned long long offset;
  	struct stub_init_data init_data = {
-@@ -432,6 +533,12 @@ static int userspace_tramp(void *data)
+@@ -432,6 +536,12 @@ static int userspace_tramp(void *data)
  	int ret;
  
  	if (using_seccomp) {
@@ -2557,7 +2715,7 @@ index 5a80cdc27..c777075db 100644
  		init_data.signal_handler = STUB_CODE +
  					   (unsigned long) stub_signal_interrupt -
  					   (unsigned long) __syscall_stub_start;
-@@ -449,9 +556,19 @@ static int userspace_tramp(void *data)
+@@ -449,9 +559,19 @@ static int userspace_tramp(void *data)
  					      &offset);
  	init_data.stub_code_offset = MMAP_OFFSET(offset);
  
@@ -2578,7 +2736,7 @@ index 5a80cdc27..c777075db 100644
  
  	/*
  	 * Avoid leaking unneeded FDs to the stub by setting CLOEXEC on all FDs
-@@ -641,11 +758,12 @@ int start_userspace(struct mm_id *mm_id)
+@@ -641,11 +761,12 @@ int start_userspace(struct mm_id *mm_id)
  {
  	struct stub_data *proc_data = (void *)mm_id->stack;
  	struct tramp_data tramp_data = {
@@ -2593,7 +2751,7 @@ index 5a80cdc27..c777075db 100644
  
  	/* setup a temporary stack page */
  	stack = mmap(NULL, UM_KERN_PAGE_SIZE,
-@@ -666,6 +784,7 @@ int start_userspace(struct mm_id *mm_id)
+@@ -666,32 +787,53 @@ int start_userspace(struct mm_id *mm_id)
  		err = -errno;
  		printk(UM_KERN_ERR "%s : socketpair failed, errno = %d\n",
  		       __func__, errno);
@@ -2601,17 +2759,40 @@ index 5a80cdc27..c777075db 100644
  		return err;
  	}
  
-@@ -687,11 +806,33 @@ int start_userspace(struct mm_id *mm_id)
- 	proc_data->spin_ticks = have_stub_cycles ?
- 		seccomp_spin_us * stub_cycles_per_us() : 0;
- 	}
+ 	if (using_seccomp) {
++		unsigned long ticks_per_us = have_stub_cycles ? stub_cycles_per_us() : 0;
++		unsigned int worker_ticks = seccomp_spin_us * ticks_per_us;
++
+ 		proc_data->futex = FUTEX_IN_CHILD;
+-		/*
+-		 * Convert the microsecond budget into counter ticks once per
+-		 * stub, before it first runs; the stub cannot compute this
+-		 * itself without re-reading the counter frequency on every
+-		 * trap. stub_cycles_per_us() is 0 where no constant-rate EL0
+-		 * counter is available (x86), which disables the spin but
+-		 * keeps the waiter-bit protocol.
+-		 */
+-		/*
+-	 * No usable cycle counter means no bounded spin: the budget would be
+-	 * meaningless and the register read is not even guaranteed to be legal.
+-	 * See check_stub_cycles().
+-	 */
+-	proc_data->spin_ticks = have_stub_cycles ?
+-		seccomp_spin_us * stub_cycles_per_us() : 0;
++		proc_data->spin_ticks = worker_ticks;
++		if (mm_id->pool) {
++			for (unsigned int index = 0; index < mm_id->pool->count; index++) {
++				struct stub_data *worker = (void *)mm_id->pool->workers[index].stack;
++
++				worker->spin_ticks = worker_ticks;
++				if (!seccomp_spin_override && worker_ticks)
++					worker->burst_ticks = SECCOMP_SPIN_BURST_US * ticks_per_us;
++			}
++		}
++	}
 +	if (using_seccomp && uml_parallel_stats_enabled()) {
 +		unsigned int frequency = 0;
- 
--	mm_id->pid = clone(userspace_tramp, (void *) sp,
--		    CLONE_VFORK | CLONE_VM | SIGCHLD,
--		    (void *)&tramp_data);
--	if (mm_id->pid < 0) {
++
 +#ifdef __aarch64__
 +		if (have_stub_cycles) {
 +			unsigned long counter_frequency;
@@ -2631,15 +2812,19 @@ index 5a80cdc27..c777075db 100644
 +			}
 +			phase = uml_parallel_now();
 +		}
-+	}
-+
+ 	}
+ 
+-	mm_id->pid = clone(userspace_tramp, (void *) sp,
+-		    CLONE_VFORK | CLONE_VM | SIGCHLD,
+-		    (void *)&tramp_data);
+-	if (mm_id->pid < 0) {
 +	pid = clone(userspace_tramp, (void *)sp,
 +		    CLONE_VFORK | CLONE_VM | SIGCHLD, &tramp_data);
 +	if (pid < 0) {
  		err = -errno;
  		printk(UM_KERN_ERR "%s : clone failed, errno = %d\n",
  		       __func__, errno);
-@@ -699,8 +840,35 @@ int start_userspace(struct mm_id *mm_id)
+@@ -699,8 +841,34 @@ int start_userspace(struct mm_id *mm_id)
  	}
  
  	if (using_seccomp) {
@@ -2663,7 +2848,6 @@ index 5a80cdc27..c777075db 100644
 +				if (err)
 +					goto out_kill;
 +				worker->tid = data->host_tid;
-+				data->spin_ticks = proc_data->spin_ticks;
 +				if (worker->tid < 2 || worker->tid == worker->pid) {
 +					err = -EINVAL;
 +					goto out_kill;

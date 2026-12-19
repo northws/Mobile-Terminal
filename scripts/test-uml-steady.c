@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 enum { UNITS = 96, MAX_WORKERS = 8, MAX_MEMORY_MIB = 128 };
-enum workload { COMPUTE, SYSCALL, PACKED, SPREAD, REVOKE, COLD };
+enum workload { COMPUTE, SYSCALL, PACKED, SPREAD, REVOKE, COLD, MIXED };
 
 struct config {
     enum workload workload;
@@ -30,6 +30,7 @@ struct worker {
     unsigned index;
     pid_t pid;
     pid_t tid;
+    uid_t uid;
     uint64_t first, last;
     _Alignas(64) atomic_uint ack;
 };
@@ -83,6 +84,7 @@ static void bind_worker(struct worker *worker) {
     }
     worker->pid = getpid();
     worker->tid = gettid();
+    worker->uid = getuid();
     cookie = worker->tid;
 }
 
@@ -99,6 +101,33 @@ static unsigned char content(size_t unit, size_t page) {
     return (unit + page) % 251 + 1;
 }
 
+static void mixed_calls(const struct worker *worker) {
+    struct timespec stamp;
+    cpu_set_t mask;
+    for (unsigned step = 0; step < config.steps; ++step) {
+        switch (step % 5) {
+        case 0:
+            check(syscall(SYS_gettid) == worker->tid, "mixed gettid");
+            break;
+        case 1:
+            check(syscall(SYS_getpid) == worker->pid, "mixed getpid");
+            break;
+        case 2:
+            check(syscall(SYS_getuid) == worker->uid, "mixed getuid");
+            break;
+        case 3:
+            check(!syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &stamp) &&
+                  stamp.tv_nsec >= 0 && stamp.tv_nsec < 1000000000, "mixed clock");
+            break;
+        case 4:
+            CPU_ZERO(&mask);
+            check(syscall(SYS_sched_getaffinity, 0, sizeof(mask), &mask) > 0 &&
+                  CPU_ISSET(config.cpus[worker->index], &mask), "mixed affinity");
+            break;
+        }
+    }
+}
+
 static void run_units(struct worker *worker) {
     for (unsigned unit = worker->index; unit < UNITS; unit += config.width) {
         if (config.workload == PACKED || config.workload == SPREAD) {
@@ -108,6 +137,8 @@ static void run_units(struct worker *worker) {
         } else if (config.workload == SYSCALL) {
             for (unsigned step = 0; step < config.steps; ++step)
                 check(syscall(SYS_gettid) == worker->tid, "gettid");
+        } else if (config.workload == MIXED) {
+            mixed_calls(worker);
         } else {
             output[unit] = compute(unit + 1);
         }
@@ -262,6 +293,9 @@ static void cold_trial(unsigned round) {
 
 static void steady_trials(void) {
     pthread_t handles[MAX_WORKERS];
+    size_t pages = config.span / config.page;
+    unsigned char *residency = pages ? malloc(pages) : NULL;
+    check(!pages || residency, "residency allocation");
     start_workers(handles);
     for (unsigned round = 0; round <= config.rounds; ++round) {
         if (config.span && config.workload != REVOKE)
@@ -274,6 +308,12 @@ static void steady_trials(void) {
         uint64_t duration = now() - start;
         report(round, duration);
         if (config.span && config.workload != REVOKE) {
+            check(!mincore((void *)region, config.span, residency), "residency check");
+            size_t present = 0;
+            for (size_t page = 0; page < pages; ++page)
+                present += residency[page] & 1;
+            check(present >= (size_t)UNITS * config.steps, "missing resident pages");
+            printf("steady_pages round=%u written=%zu present=%zu\n", round, (size_t)UNITS * config.steps, present);
             for (unsigned unit = 0; unit < UNITS; ++unit)
                 for (unsigned page = 0; page < config.steps; ++page)
                     check(region[unit * config.stride + page * config.page] == content(unit, page), "faulted page content");
@@ -281,10 +321,11 @@ static void steady_trials(void) {
         }
     }
     stop_workers(handles);
+    free(residency);
 }
 
 int main(int argc, char **argv) {
-    static const char *const names[] = { "compute", "syscall", "packed", "spread", "revoke", "cold" };
+    static const char *const names[] = { "compute", "syscall", "packed", "spread", "revoke", "cold", "mixed" };
     if (argc < 6 || argc > 7) {
         fprintf(stderr, "usage: %s WORKLOAD WIDTH ROUNDS STEPS free|pin [RESIDENT_MIB]\n", argv[0]);
         return 2;

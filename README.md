@@ -6,7 +6,9 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 ARM64 UML 可以让同一个进程的 pthread 和 OpenMP 线程同时执行用户代码。首次安装时，或关闭 UML 后进入「设置 → 资源与磁盘」，先选 4 核，打开「进程内多线程并行（实验）」并保存。启动后在资源页核对在线核数、运行模式和线程池状态。要求 2–8 个 vCPU 和 SECCOMP。默认关闭，已有 Debian 盘无需更换。仅建议用于可信程序。
 
-本轮修复并行 `FUTEX_WAKE_OP` 丢计数和连续多页映射的 PFN 步长，减少并发缺页时的扫描和宿主交接。荣耀 MagicPad3 Pro（Android 17）4 vCPU、4 线程固定总量整数计算，关闭与开启的中位数分别为 539.246 和 136.591 ms。开启后，同进程 16 MiB zlib 压缩相对单线程在 4 / 6 核分别提速 3.03 / 3.30 倍。建议混合负载先试 4 核，长时间计算再试 6 核。首次写页、频繁切换权限或高频系统调用不一定受益。
+相对已经开启并行的 `d21b013`，本轮优化 4 KiB 匿名写页的预取窗口和执行线程的等待时间。荣耀 MagicPad3 Pro（Android 17）上，8 vCPU、8 线程首次写入 30 MiB 的连续 / 离散用时分别降低 21.6% / 18.6%；96,000 次 `gettid` 从 171.7 降到 75.3 ms，五种混合调用从 180.5 降到 79.4 ms。不是线程越多越快：同为 8 vCPU，4 线程 `gettid` 仍只要 69.6 ms。4 核写页仍不及关闭并行，短写、频繁撤销映射也可能变慢。混合负载建议先试 4 核。
+
+桌面交互另测[真实 Chromium 原生 Wayland 窗口](docs/uml-chromium.md#chromium-亲和性对照)，不要用纯计算结果推断浏览器响应。测试可用 `python3 scripts/test-uml-chromium-affinity.py --cpus 6 --pairs 3` 复现，要求已安装隔离预览包和配套测试 APK，运行前请关闭该预览包的会话。
 
 这是 `beta` 分支的改动，不在已发布的 v0.4.0 中。重新构建请使用干净的 `WARP_UPSTREAM_DIR`，按锁定版本运行 `bash scripts/build-uml --core-only`，不要将新补丁叠到旧并行内核上。详见[实现、gVisor 对照与复现](docs/uml-parallel.md)、[独立启动对照脚本](scripts/test-uml-review.py)和[真机验证](docs/verification.md)。
 
