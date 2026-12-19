@@ -1,6 +1,13 @@
 # Mobile Terminal 验证记录
 
-## beta：ChatGPT 桌面应用与宿主映射耗尽，2026-12-20
+## v1.0.1：正式包验证，2026-12-20
+
+- `dev.warpterminal.mobile`，`versionName=1.0.1`，`versionCode=38`。正式 APK `mobile-terminal-arm64-release.apk`，1,161,412,519 字节，SHA-256 `fe789e27917264f89a372bc4c478436b6df0ae91902a654250611b8d64f9a50f`。v3 签名证书 SHA-256 `08612573c1273a83517e1764520bb20b367d517fe2a2268ec6b072886223b509`，与 v1.0.0 一致。应用不可调试，包含 Baseline Profile，`zipalign -c -P 16 4` 通过。
+- 从 Git 导出源码，复用已验证的原生库和基础镜像，用 `scripts/build-release` 重建正式模板、客体工具包和终端后端。Release JVM 测试 47 项全部通过。`e2fsck -fn` 和 `verify-uml-apk.py --release` 通过，核对 9 个可执行文件及模板 SHA-256 `3c56bfca12c7c8d646e5f7498ee0bf75ae118c7acffe724fe4735af53514ae1c`。
+- 正式包的两套内核、两套 stub、console 和 umnetx 与下节实测预览包和独立测试文件逐字节一致。另从正式 APK 提取内核、stub 和 console，在同一台 4 KiB Android 平板上以 4 vCPU 启动独立 UML。4 / 16 KiB 客体各完成两轮 70,000 页映射压力，各记录两次恢复并正常关机。权限检查子进程按预期收到 SIGSEGV，父进程返回 0。这不是 16 KiB Android 宿主测试。
+- ChatGPT 测试在独立预览包中进行，未覆盖安装用户的正式包或替换用户盘。另做 36 次独立 UML 预取对照和 Android 共享文件回收实验，见[内存调研](uml-memory.md)。两项实验均未改变正式内核的默认策略。
+
+## v1.0.1：ChatGPT 桌面应用与宿主映射耗尽，2026-12-20
 
 **荣耀 MagicPad3 Pro 13.3（HONOR YLP-W00，Android 17 / API 37，4 KiB 宿主页）上，旧版在 150 秒内连续出现五轮接近宿主映射上限的进程退出。新版两次打开后，均未再观察到这一循环。** 使用 `dev.warpterminal.mobile.beta.preview`，保留原 32 GiB Debian 盘、4 vCPU、8 GiB 客体内存、SECCOMP、`parallel_stub=1` 和原生 Wayland，使用程序坞 `chatgpt.desktop` 入口。未调高宿主上限。详见[补丁机制和复现命令](uml-parallel.md#宿主映射与物理页连续性)。
 

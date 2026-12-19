@@ -2,13 +2,15 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
-## beta：UML 桌面应用映射修复
+## v1.0.1：修复 UML 桌面应用因映射耗尽反复重启
 
-本分支减少 Android 上的单进程映射碎片，并在映射耗尽时按需重建。修复随 APK 中的 ARM64 UML 内核生效，不用更换 Debian 盘、开启多核或修改系统参数。已在荣耀 MagicPad3 Pro 的 ChatGPT 桌面应用复测。[原理与压力测试](docs/uml-parallel.md#宿主映射与物理页连续性) · [验证记录](docs/verification.md)。下方 v1.0.0 正式版尚未包含此补丁。
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.0.1) · [升级与性能验证](docs/verification.md)
+
+如果 ChatGPT 等桌面应用打开不久就重启并提示 OOM，即使 Android 仍有可用内存，也可能是单个进程的映射数量已到上限。新版 ARM64 UML 内核减少物理页复用时的映射碎片，并在宿主映射耗尽时按需重建。在荣耀 MagicPad3 Pro 上两次打开 ChatGPT，分别观察约 15 和 6 分钟，未再出现原有重启循环。此修复不能防止实际内存不足造成的退出。
+
+从 v1.0.0 升级时，备份重要文件，正常关闭 UML 后覆盖安装，再启动 UML。无需换盘、增加内存、开启多核或修改 Android 系统参数。[修复原理](docs/uml-parallel.md#宿主映射与物理页连续性) · [内存回收与预取调研](docs/uml-memory.md)
 
 ## v1.0.0：UML 进程内多线程并行（实验）
-
-[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.0.0) · [升级与性能验证](docs/verification.md)
 
 主界面不再在左上角显示 Mobile Terminal，文件、更多、设置等操作仍在原处。系统应用名、通知和独立窗口标题不变。
 
@@ -64,7 +66,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
 
-从 v0.2.15、v0.3.0 或 v0.4.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用；旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 为独立应用，正式版不会接管其数据。请在卸载 beta 前导出所需文件。
+从 v0.2.15、v0.3.0、v0.4.0 或 v1.0.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
 
 ### 界面和设置
 
