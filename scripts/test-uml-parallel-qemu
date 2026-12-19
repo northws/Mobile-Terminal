@@ -98,6 +98,11 @@ boot ncpus=4 workers=4 seccomp=auto steady=spread steps=16 uml_parallel_metrics=
 boot ncpus=4 workers=4 seccomp=auto steady=mixed steps=50
 boot ncpus=4 workers=4 seccomp=auto steady=barrier steps=32
 boot ncpus=4 workers=4 seccomp=auto steady=spread steps=8 prefault=0
+limit=$(cat /proc/sys/vm/max_map_count)
+echo 4096 > /proc/sys/vm/max_map_count
+echo "QEMU map limit=$(cat /proc/sys/vm/max_map_count)"
+boot ncpus=4 workers=4 seccomp=auto map_pressure=small
+echo "$limit" > /proc/sys/vm/max_map_count
 echo 512 > /proc/sys/kernel/pid_max
 echo "QEMU pid_max=$(cat /proc/sys/kernel/pid_max)"
 boot ncpus=4 workers=4 seccomp=auto stress=2
@@ -125,9 +130,13 @@ timeout 540 qemu-system-aarch64 -M virt -cpu max -m 2048 -smp 4 -accel tcg,threa
     -append 'console=ttyAMA0 rdinit=/init panic=-1 quiet' | tr -d '\r' > "$log" || { tail -30 "$log"; exit 1; }
 grep -E 'QEMU|outer page|test status|stress |Userspace mode|parallel stub|parallel PASS|futex PASS|steady PASS|steady_config workload=barrier|FAIL|BUG:|WARNING:|Kernel panic|Unexpectedly|UML worker|loss status|Power down' "$log"
 grep -qx "outer page=$((page / 1024))" "$log"
-[[ $(grep -c '^test status=0$' "$log") == 12 && $(grep -c '^QEMU UML status=0$' "$log") == 12 ]]
-[[ $(grep -c '^UML parallel stub: worker pool active$' "$log") == 9 ]]
-[[ $(grep -c '^UML workers: active$' "$log") == 9 ]]
+[[ $(grep -c '^test status=0$' "$log") == 13 && $(grep -c '^QEMU UML status=0$' "$log") == 13 ]]
+[[ $(grep -c '^UML parallel stub: worker pool active$' "$log") == 10 ]]
+[[ $(grep -c '^UML workers: active$' "$log") == 10 ]]
+grep -qx 'QEMU map limit=4096' "$log"
+grep -qx 'map pressure PASS' "$log"
+grep -qx "map_pressure pass=2 pages=6144 page=$page" "$log"
+grep -qx 'UML host mappings recycled after ENOMEM' "$log"
 [[ $(grep -c '^UML CPUs online: 2$' "$log") == 4 ]]
 [[ $(grep -c 'Unexpectedly lost MM child' "$log") == 1 ]]
 grep -qx 'QEMU loss injection=0' "$log"
@@ -165,4 +174,4 @@ grep -qx 'Userspace mode: ptrace' "$log"
 grep -qx 'UML CPUs online: 1' "$log"
 grep -qx 'UML parallel stub: unavailable (1 possible CPUs)' "$log"
 grep -qx 'test online=0' "$log"
-if grep -Eq 'BUG:|WARNING:|Kernel panic|worker stop failed|^FAIL ' "$log"; then exit 1; fi
+if grep -Eq 'BUG:|WARNING:|Kernel panic|worker stop failed|UML ran out of memory|stub syscall type .* failed|^FAIL ' "$log"; then exit 1; fi

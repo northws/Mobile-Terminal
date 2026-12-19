@@ -2,6 +2,10 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta：UML 桌面应用映射修复
+
+本分支减少 Android 上的单进程映射碎片，并在映射耗尽时按需重建。修复随 APK 中的 ARM64 UML 内核生效，不用更换 Debian 盘、开启多核或修改系统参数。已在荣耀 MagicPad3 Pro 的 ChatGPT 桌面应用复测。[原理与压力测试](docs/uml-parallel.md#宿主映射与物理页连续性) · [验证记录](docs/verification.md)。下方 v1.0.0 正式版尚未包含此补丁。
+
 ## v1.0.0：UML 进程内多线程并行（实验）
 
 [下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.0.0) · [升级与性能验证](docs/verification.md)

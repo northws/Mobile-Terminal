@@ -19,6 +19,8 @@ aarch64-linux-gnu-gcc -static -pthread -O2 -Wall -Wextra -Werror \
     "$root/scripts/test-uml-steady.c" -o "$temp/steady"
 aarch64-linux-gnu-gcc -static -pthread -O2 -Wall -Wextra -Werror \
     "$root/scripts/test-uml-futex.c" -o "$temp/futex"
+aarch64-linux-gnu-gcc -static -pthread -O2 -Wall -Wextra -Werror \
+    "$root/scripts/test-uml-map-pressure.c" -o "$temp/map-pressure"
 cat > "$temp/init" <<'SH'
 #!/bin/sh
 export PATH=/bin
@@ -53,6 +55,9 @@ elif [ "${stress:-0}" = 1 ]; then
     /bin/stress
 elif [ "${futex:-0}" = 1 ]; then
     /bin/futex
+elif [ "${map_pressure:-0}" != 0 ]; then
+    ulimit -c 0
+    /bin/map-pressure "$map_pressure"
 elif [ -n "${steady:-}" ]; then
     /bin/steady "$steady" "${workers:-4}" "${rounds:-9}" "$steps" "${placement:-free}" ${resident:+"$resident"}
 else
@@ -78,6 +83,7 @@ file /bin/parallel $temp/parallel 0755 0 0
 file /bin/stress $temp/stress 0755 0 0
 file /bin/steady $temp/steady 0755 0 0
 file /bin/futex $temp/futex 0755 0 0
+file /bin/map-pressure $temp/map-pressure 0755 0 0
 file /init $temp/init 0755 0 0
 EOF
 "$generator" "$temp/manifest" | gzip -1 > "$out/parallel-initrd.gz"

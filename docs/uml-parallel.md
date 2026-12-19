@@ -81,6 +81,29 @@ Android 同一 TGID：worker 0         worker 1            worker N-1
 
 **故障与退出。** 停组等待上限为 2 秒，启动及控制交接使用约 5 秒的截止时间。正常计算没有这一时间上限。失联时不猜测寄存器状态或强行复用 worker；终止受影响的宿主进程，唤醒所有等待者，让对应的客体任务得到致命信号。正常销毁时先把资源交给 `SIGCHLD` 回收队列，确认宿主线程组退出后才释放共享页。命中待回收队列后跳过活动 `mm` 扫描。单独的 `ptrace` 路径继续使用上游单核策略。
 
+## 宿主映射与物理页连续性
+
+ARM64 UML 用同一个后备文件表示客体物理内存。执行进程通过 `MAP_SHARED | MAP_FIXED` 把客体页映射到对应的用户虚拟地址。相邻页只有在权限、文件和偏移等条件都相容时才能合并。若物理页次序颠倒，增加一批中的请求数也不会减少持久的宿主虚拟内存区域（VMA）。达到宿主的 [vm.max_map_count](https://docs.kernel.org/admin-guide/sysctl/vm.html#max-map-count) 上限时，即使还有可用内存，[mmap 也会返回 ENOMEM](https://man7.org/linux/man-pages/man2/mmap.2.html#ERRORS)。调整客体内同名参数不能改变 Android 的上限。
+
+[uml-host-maps.patch](../upstream/uml-host-maps.patch) 在并行补丁之后应用，支持单执行线程和共享地址空间工作线程。它不改变页大小、客体进程的映射布局或用户选择的核数。
+
+1. **减少离散分配。** ARM64 UML 为每 CPU 缓存补充可移动的单页时，如果请求至少有 8 页、整块空闲页充足且补充后仍能保留高水位，尝试从同一迁移类型的伙伴链表取 8 页，按物理页号递增放入缓存。取不到的部分走原分配器。归还的可移动单页排到队尾，避免连续释放后反向复用。每页仍单独检查、分配、计费和回收。该策略可以惠及匿名页和使用这一分配路径的文件缓存页，不承诺所有文件映射都连续。
+2. **在宿主映射耗尽时恢复。** ARM64 stub 的 `mmap` 或 `munmap` 返回 `-ENOMEM` 时，尝试解除本执行进程中从零到 stub 代码起点之前的用户映射。stub 代码、控制页、信号栈以及 UML 内核持有的共享后备文件保留。解除成功后，原 `munmap` 的范围已经清除，原 `mmap` 按相同的地址、权限、文件和偏移重试一次。清除或重试失败仍走原错误路径。其他错误不触发回收。这里的上限是每条失败命令一次，同一应用运行期间可能发生多次。
+3. **按访问重建。** 客体的页表和内容仍然有效。当用户访问发生缺页，Linux 按原有规则处理权限和写时复制。若 PTE 无待同步标记，UML 在页表锁内检查同一 VMA 和 PMD 中从故障地址开始最多 8 页，遇到空洞、未访问或不可读的页就停止。将需要重建的页交回原映射提交路径，逐页计算权限和偏移。多个工作线程仍由原有同步协议统一提交。SECCOMP 成功回收后在 UML 启动日志记录 `UML host mappings recycled after ENOMEM`，不记录应用内容。
+
+回收会让热点页重新缺页，极端离散访问可能变慢。实际内存不足、Android 系统回收和应用自身堆耗尽仍需独立诊断。`UML ran out of memory on the host side!` 是最终失败提示，单凭这行不能确定是否命中映射上限。
+
+在 Linux 构建环境中使用锁定的 NDK 和静态 ARM64 BusyBox。真机脚本使用独立的 512 MiB UML 和临时 initramfs，不使用应用的 Debian 盘。多设备时设置 `ANDROID_SERIAL`，非默认 ADB 服务端口可传 `--adb-port`。
+
+```bash
+bash scripts/build-uml --core-only
+bash scripts/build-uml-parallel-test "$BUSYBOX_ARM64"
+python3 scripts/test-uml-parallel.py --map-pressure --cpus 4 --mode on
+python3 scripts/test-uml-parallel.py --map-pressure --cpus 4 --mode off
+```
+
+`map_distribution` 统计 32 MiB 匿名区按虚拟地址排列的连续物理页段数，先测首次分配，再测两次 `MADV_DONTNEED` 后重写。`map_pressure` 隔页读取 70,000 个零页，两轮访问期间另一个线程反复检查共享别名。之后验证私有页、共享写入、`fork` 写时复制和 `PROT_NONE`。最后一个子进程预期收到 `SIGSEGV`，父进程必须完成检查并报告 `map pressure PASS`。`host_map_recycles` 是观察到的恢复日志数，宿主上限较高时可以为零。下方 QEMU 脚本会在一次性外层虚拟机中暂时将上限设为 4,096，用 6,144 个离散页触发恢复，并校验恢复日志。它不会改动 Android 或开发机的内核参数。
+
 ## 代价与兼容性
 
 - 每个已升级且仍存活的 `mm` 额外创建 `N` 个宿主线程，`N` 是本次 UML 的可能 CPU 数，不是编译上限 64。4 KiB 页内核每个 worker 使用 4 页，16 KiB 页内核每个使用 2 页。4 核分别多用 64 / 128 KiB 客体物理内存，8 核多用 128 / 256 KiB，另有宿主线程和内核元数据。ARM64 预留的 stub 虚拟地址范围按最多 8 个 worker 计算，不等于为每个进程预分配物理页。池保留到 `mm` 销毁，不在短暂降到单线程时反复重建。

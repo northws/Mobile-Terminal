@@ -37,7 +37,7 @@ done
 
 checkout uml-kernel "$UML_KERNEL_REPO" "$kernel_revision"
 checkout umnetx "$UMNETX_REPO" "$net_revision"
-for kernel_patch in "$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents,uml-sync-file,uml-vgem-syncobj,uml-parallel-stub}.patch; do
+for kernel_patch in "$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents,uml-sync-file,uml-vgem-syncobj,uml-parallel-stub,uml-host-maps}.patch; do
     if ! git -C "$kernel_repo" apply --reverse --check "$kernel_patch" 2>/dev/null; then
         git -C "$kernel_repo" apply "$kernel_patch"
     fi

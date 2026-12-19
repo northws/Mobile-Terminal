@@ -1,0 +1,159 @@
+diff --git a/arch/um/include/shared/skas/stub-data.h b/arch/um/include/shared/skas/stub-data.h
+index 9f676eaa7..8dc897a08 100644
+--- a/arch/um/include/shared/skas/stub-data.h
++++ b/arch/um/include/shared/skas/stub-data.h
+@@ -167,6 +167,7 @@ struct stub_data {
+ 
+ 	/* data shared with signal handler (only used in seccomp mode) */
+ 	short restart_wait;
++	unsigned short map_recycled;
+ 	int signal;
+ 	unsigned short si_offset;
+ 	unsigned short mctx_offset;
+diff --git a/arch/um/kernel/skas/stub.c b/arch/um/kernel/skas/stub.c
+index 9ddf33c3c..2fd8603be 100644
+--- a/arch/um/kernel/skas/stub.c
++++ b/arch/um/kernel/skas/stub.c
+@@ -10,6 +10,21 @@
+ #include <sys/socket.h>
+ #include <errno.h>
+ 
++static __always_inline int recycle_user_maps(struct stub_data *data, unsigned long result)
++{
++#ifdef __aarch64__
++	if (result == (unsigned long)-ENOMEM) {
++		unsigned long limit = (unsigned long)get_stub_data() - UM_KERN_PAGE_SIZE;
++
++		if (!stub_syscall2(__NR_munmap, 0, limit)) {
++			data->map_recycled = 1;
++			return 1;
++		}
++	}
++#endif
++	return 0;
++}
++
+ /*
+  * Known security issues
+  *
+@@ -58,6 +73,10 @@ static __always_inline int syscall_handler(struct stub_data *d, int *fd_map, int
+ 					    sc->mem.prot,
+ 					    MAP_SHARED | MAP_FIXED,
+ 					    fd, sc->mem.offset);
++			if (recycle_user_maps(d, res))
++				res = stub_syscall6(STUB_MMAP_NR, sc->mem.addr,
++						    sc->mem.length, sc->mem.prot,
++						    MAP_SHARED | MAP_FIXED, fd, sc->mem.offset);
+ 			if (res != sc->mem.addr) {
+ 				d->err = res;
+ 				d->syscall_data_len = i;
+@@ -67,7 +86,7 @@ static __always_inline int syscall_handler(struct stub_data *d, int *fd_map, int
+ 		case STUB_SYSCALL_MUNMAP:
+ 			res = stub_syscall2(__NR_munmap,
+ 					    sc->mem.addr, sc->mem.length);
+-			if (res) {
++			if (res && !recycle_user_maps(d, res)) {
+ 				d->err = res;
+ 				d->syscall_data_len = i;
+ 				return -1;
+diff --git a/arch/um/kernel/trap.c b/arch/um/kernel/trap.c
+index bc096e9f7..1fda83c54 100644
+--- a/arch/um/kernel/trap.c
++++ b/arch/um/kernel/trap.c
+@@ -449,6 +449,32 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+ 	return true;
+ }
+ 
++static void um_refill_user_maps(struct vm_area_struct *vma, pmd_t *pmd,
++				unsigned long address)
++{
++	struct mm_struct *mm = vma->vm_mm;
++	unsigned long start = address & PAGE_MASK;
++	unsigned long end = min(vma->vm_end, pmd_addr_end(start, start + 8 * PAGE_SIZE));
++	spinlock_t *lock;
++	pte_t *entries = pte_offset_map_lock(mm, pmd, start, &lock);
++
++	if (!entries)
++		return;
++	for (unsigned long addr = start; addr < end; addr += PAGE_SIZE) {
++		pte_t *entry = entries + ((addr - start) >> PAGE_SHIFT);
++		pte_t value = ptep_get(entry);
++
++		if (!pte_present(value) || !pte_young(value) || !pte_read(value)) {
++			end = addr;
++			break;
++		}
++		*entry = pte_mkneedsync(value);
++	}
++	if (end > start)
++		um_tlb_mark_range(mm, start, end, false);
++	pte_unmap_unlock(entries, lock);
++}
++
+ /*
+  * Note this is constrained to return 0, -EFAULT, -EACCES, -ENOMEM by
+  * segv().
+@@ -523,6 +549,8 @@ int handle_page_fault(unsigned long address, unsigned long ip,
+ 		pte = pte_offset_kernel(pmd, address);
+ 	} while (!pte_present(*pte));
+ 	err = 0;
++	if (is_user && !pte_needsync(ptep_get(pte)))
++		um_refill_user_maps(vma, pmd, address);
+ 
+ 	/*
+ 	 * The fault is resolved but not yet published to the stub -- that
+diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
+index e69a2e2f7..23073d261 100644
+--- a/arch/um/os-Linux/skas/process.c
++++ b/arch/um/os-Linux/skas/process.c
+@@ -397,6 +397,11 @@ int wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+ 		goto out_kill;
+ 	}
+ 
++	if (data->map_recycled && !data->err) {
++		data->map_recycled = 0;
++		os_info("UML host mappings recycled after ENOMEM\n");
++	}
++
+ 	if (wait_sigsys && data->signal != SIGSYS) {
+ 		printk(UM_KERN_ERR "%s : expected SIGSYS but got %d",
+ 		       __func__, data->signal);
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index ee902a468..f23298773 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -2534,7 +2534,21 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
+ 	} else {
+ 		spin_lock_irqsave(&zone->lock, flags);
+ 	}
+-	for (i = 0; i < count; ++i) {
++	i = 0;
++	if (IS_ENABLED(CONFIG_UML_ARM64) && !order && migratetype == MIGRATE_MOVABLE &&
++	    count >= 8 && zone_page_state(zone, NR_FREE_PAGES_BLOCKS) > high_wmark_pages(zone) &&
++	    zone_watermark_ok(zone, 0, high_wmark_pages(zone) + count, ZONE_MOVABLE, 0)) {
++		while (count - i >= 8) {
++			struct page *run = __rmqueue_smallest(zone, 3, MIGRATE_MOVABLE);
++
++			if (!run)
++				break;
++			for (int index = 0; index < 8; index++)
++				list_add_tail(&run[index].pcp_list, list);
++			i += 8;
++		}
++	}
++	for (; i < count; ++i) {
+ 		struct page *page = __rmqueue(zone, order, migratetype,
+ 					      alloc_flags, &rmqm);
+ 		if (unlikely(page == NULL))
+@@ -2848,7 +2862,10 @@ static bool free_frozen_page_commit(struct zone *zone,
+ 	pcp->alloc_factor >>= 1;
+ 	__count_vm_events(PGFREE, 1 << order);
+ 	pindex = order_to_pindex(migratetype, order);
+-	list_add(&page->pcp_list, &pcp->lists[pindex]);
++	if (IS_ENABLED(CONFIG_UML_ARM64) && !order && migratetype == MIGRATE_MOVABLE)
++		list_add_tail(&page->pcp_list, &pcp->lists[pindex]);
++	else
++		list_add(&page->pcp_list, &pcp->lists[pindex]);
+ 	pcp->count += 1 << order;
+ 
+ 	batch = READ_ONCE(pcp->batch);

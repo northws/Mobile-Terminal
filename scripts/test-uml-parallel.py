@@ -222,6 +222,7 @@ def main():
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument('--stress', action='store_true')
     workload.add_argument('--futex', action='store_true')
+    workload.add_argument('--map-pressure', action='store_true', help='Exercise at least 70,000 separate host mappings')
     workload.add_argument('--workload', choices=['compute', 'syscall', 'openmp', 'cold', 'fault'])
     workload.add_argument('--steady', choices=['compute', 'syscall', 'mixed', 'packed', 'spread', 'revoke', 'cold', 'barrier'])
     parser.add_argument('--prefault-kib', type=int, help='Limit anonymous fault-around in KiB (0 disables)')
@@ -248,7 +249,8 @@ def main():
     args.width = args.width if args.width is not None else args.cpus
     if args.steady and (args.width > args.cpus or 96 % args.width):
         parser.error('Select a --width at most --cpus that divides 96 evenly')
-    if args.observe and (args.mode != 'on' or args.width < 2 or args.stress or args.futex or active_workload == 'cold'):
+    if args.observe and (args.mode != 'on' or args.width < 2 or args.stress or args.futex or
+                         args.map_pressure or active_workload == 'cold'):
         parser.error('--observe requires a parallel benchmark with at least two CPUs')
     if args.label and not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', args.label):
         parser.error('Invalid variant label')
@@ -313,6 +315,8 @@ def main():
             option += f' steady={args.steady}'
         if args.futex:
             option += ' futex=1'
+        if args.map_pressure:
+            option += ' map_pressure=1'
         if args.metrics:
             option += ' uml_parallel_metrics=1=1 metrics_snapshot=1'
         placement = 'pin' if args.pin else 'free'
@@ -336,6 +340,8 @@ exit "$status"'''
             raise SystemExit(f'ADB or UML console exited with status {process.returncode}')
         expected = '0' if args.cpus == 1 else f'0-{args.cpus - 1}'
         result = 'stress PASS' if args.stress else 'futex PASS' if args.futex else 'steady PASS' if args.steady else 'parallel PASS'
+        if args.map_pressure:
+            result = 'map pressure PASS'
         required = ['Userspace mode: SECCOMP', f'test online={expected}', 'test status=0', 'reboot: Power down', result]
         pool = 'UML parallel stub: worker pool active'
         if args.mode != 'stock':
@@ -353,6 +359,13 @@ exit "$status"'''
             required.append(f'cold resident_bytes={args.resident_mib * 1024 * 1024}')
         if args.stress:
             required.append(f'stress cpus={args.cpus} page={guest}')
+        elif args.map_pressure:
+            required.extend(f'map_pressure pass={number} pages=70000 page={guest}' for number in (1, 2))
+            layouts = list(fields_for(lines, 'map_distribution'))
+            if len(layouts) != 3 or any(int(row['pages']) != (32 << 20) // guest or
+                                       not 0 < int(row['runs']) <= int(row['pages']) for row in layouts):
+                raise SystemExit('Invalid physical run measurements')
+            print('host_map_recycles=' + str(lines.count('UML host mappings recycled after ENOMEM')))
         elif args.futex:
             required += [f'futex cpus={min(args.cpus, 4)} page={guest}',
                          'futex atomic private/shared/alias counts PASS', 'futex wake comparison PI robust COW PASS']
@@ -370,12 +383,12 @@ exit "$status"'''
             raise SystemExit(f'Missing UML output: {missing}')
         if any(
                 re.search(r'BUG:|WARNING:|Kernel panic|Unexpectedly lost|worker (startup|stop) failed|'
-                          r'UML workers: serial fallback|^FAIL ', line)
+                          r'UML workers: serial fallback|UML ran out of memory|lost UML worker|stub syscall type .* failed|^FAIL ', line)
                 for line in lines):
             raise SystemExit('UML verification failed')
         if args.steady:
             summarize_steady(lines, args, guest)
-        elif not (args.stress or args.futex):
+        elif not (args.stress or args.futex or args.map_pressure):
             summarize(lines, args)
         if args.metrics and not any(line.startswith('UML parallel stats: ') for line in lines):
             raise SystemExit('Missing UML parallel metrics. Build the instrumented kernel or omit --metrics.')
