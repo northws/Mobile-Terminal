@@ -1,0 +1,339 @@
+diff --git a/arch/um/include/asm/processor-generic.h b/arch/um/include/asm/processor-generic.h
+index fe2134fd8..30c1a9f5b 100644
+--- a/arch/um/include/asm/processor-generic.h
++++ b/arch/um/include/asm/processor-generic.h
+@@ -37,6 +37,7 @@ struct thread_struct {
+ 	u8 write_span;
+ 	u8 write_proven;
+ 	u8 write_hint;
++	bool write_short;
+ 
+ 	/* Contains variable sized FP registers */
+ 	struct pt_regs regs;
+diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
+index 8d1ae8ca0..75a2ef29c 100644
+--- a/arch/um/include/shared/os.h
++++ b/arch/um/include/shared/os.h
+@@ -210,6 +210,7 @@ extern int os_protect_memory(void *addr, unsigned long len,
+ 			     int r, int w, int x);
+ extern int os_unmap_memory(void *addr, int len);
+ extern int os_drop_memory(void *addr, int length);
++extern int os_drop_resident(void *addr, int length);
+ extern int can_drop_memory(void);
+ 
+ void os_set_pdeathsig(void);
+diff --git a/arch/um/kernel/exec.c b/arch/um/kernel/exec.c
+index f8d0b2619..d589f67b7 100644
+--- a/arch/um/kernel/exec.c
++++ b/arch/um/kernel/exec.c
+@@ -28,6 +28,7 @@ void flush_thread(void)
+ 	current->thread.write_span = 0;
+ 	current->thread.write_proven = 0;
+ 	current->thread.write_hint = 0;
++	current->thread.write_short = false;
+ 
+ 	get_safe_registers(current_pt_regs()->regs.gp,
+ 			   current_pt_regs()->regs.fp);
+diff --git a/arch/um/kernel/physmem.c b/arch/um/kernel/physmem.c
+index d703a6ec3..a82f99153 100644
+--- a/arch/um/kernel/physmem.c
++++ b/arch/um/kernel/physmem.c
+@@ -6,7 +6,12 @@
+ #include <linux/module.h>
+ #include <linux/memblock.h>
+ #include <linux/mm.h>
++#include <linux/page_reporting.h>
+ #include <linux/pfn.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/sizes.h>
++#include <linux/sort.h>
+ #include <asm/page.h>
+ #include <asm/sections.h>
+ #include <as-layout.h>
+@@ -110,6 +115,122 @@ int phys_mapping(unsigned long phys, unsigned long long *offset_out)
+ }
+ EXPORT_SYMBOL(phys_mapping);
+ 
++#if defined(CONFIG_UML_ARM64) && defined(CONFIG_PAGE_REPORTING)
++static bool uml_reclaim __initdata = true;
++static atomic64_t reclaim_bytes, reclaim_calls, reclaim_errors;
++static struct page_reporting_dev_info uml_reporter;
++
++static int __init reclaim_setup(char *option)
++{
++	return !kstrtobool(option, &uml_reclaim);
++}
++__setup("uml_reclaim=", reclaim_setup);
++
++static void stop_reporting(struct work_struct *work)
++{
++	page_reporting_unregister(&uml_reporter);
++	pr_warn("UML free page reporting stopped after host failure\n");
++}
++static DECLARE_WORK(stop_work, stop_reporting);
++
++struct uml_free_range {
++	unsigned long start;
++	unsigned long end;
++};
++
++static int compare_ranges(const void *left, const void *right)
++{
++	const struct uml_free_range *first = left, *second = right;
++
++	return (first->start > second->start) - (first->start < second->start);
++}
++
++static int report_free_pages(struct page_reporting_dev_info *dev,
++			     struct scatterlist *list, unsigned int count)
++{
++	struct uml_free_range ranges[PAGE_REPORTING_CAPACITY];
++	struct scatterlist *entry;
++	unsigned long total = 0;
++	unsigned int index;
++
++	if (!count || count > ARRAY_SIZE(ranges))
++		return -EINVAL;
++	for_each_sg(list, entry, count, index) {
++		unsigned long pfn = page_to_pfn(sg_page(entry));
++
++		total += entry->length;
++		if (total > SZ_16M || entry->offset || !entry->length ||
++		    !PAGE_ALIGNED(entry->length) ||
++		    pfn < min_low_pfn || pfn >= max_low_pfn ||
++		    (entry->length >> PAGE_SHIFT) > max_low_pfn - pfn)
++			return -EINVAL;
++		ranges[index].start = PFN_PHYS(pfn);
++		ranges[index].end = ranges[index].start + entry->length;
++	}
++	sort(ranges, count, sizeof(*ranges), compare_ranges, NULL);
++	for (index = 0; index < count; index++) {
++		unsigned long start = ranges[index].start;
++		unsigned long end = ranges[index].end;
++
++		while (index + 1 < count && ranges[index + 1].start == end)
++			end = ranges[++index].end;
++		while (start < end) {
++			unsigned long len = min_t(unsigned long, end - start, SZ_1M);
++			int bytes = os_drop_resident(__va(start), len);
++
++			if (bytes < 0) {
++				atomic64_inc(&reclaim_errors);
++				if (bytes != -EINTR && bytes != -EAGAIN)
++					schedule_work(&stop_work);
++				return bytes;
++			}
++			if (bytes) {
++				atomic64_add(bytes, &reclaim_bytes);
++				atomic64_inc(&reclaim_calls);
++			}
++			start += len;
++			cond_resched();
++		}
++	}
++	return 0;
++}
++
++static int show_reclaim(struct seq_file *seq, void *unused)
++{
++	seq_printf(seq, "resident_bytes=%lld calls=%lld errors=%lld\n",
++		   atomic64_read(&reclaim_bytes), atomic64_read(&reclaim_calls),
++		   atomic64_read(&reclaim_errors));
++	return 0;
++}
++
++static int __init init_reclaim(void)
++{
++	unsigned long *probe;
++	int err;
++
++	if (!uml_reclaim || IS_ENABLED(CONFIG_PAGE_POISONING))
++		return 0;
++	probe = (unsigned long *)__get_free_page(GFP_KERNEL);
++	if (!probe)
++		return 0;
++	WRITE_ONCE(*probe, ~0UL);
++	err = os_drop_resident(probe, PAGE_SIZE);
++	if (err != PAGE_SIZE || READ_ONCE(*probe)) {
++		free_page((unsigned long)probe);
++		pr_info("UML free page reporting unavailable\n");
++		return 0;
++	}
++	free_page((unsigned long)probe);
++	uml_reporter.order = get_order(SZ_64K);
++	uml_reporter.report = report_free_pages;
++	err = page_reporting_register(&uml_reporter);
++	if (!err)
++		proc_create_single("uml_reclaim", 0400, NULL, show_reclaim);
++	return err;
++}
++late_initcall(init_reclaim);
++#endif
++
+ static int __init uml_mem_setup(char *line, int *add)
+ {
+ 	char *retptr;
+diff --git a/arch/um/kernel/trap.c b/arch/um/kernel/trap.c
+index 1fda83c54..4f422e3c2 100644
+--- a/arch/um/kernel/trap.c
++++ b/arch/um/kernel/trap.c
+@@ -278,18 +278,45 @@ static unsigned int um_prefault_scan(struct mm_struct *mm, unsigned long addr,
+ 	return 0;
+ }
+ 
+-static unsigned int um_write_prefault(struct thread_struct *thread, bool sequential)
++static bool um_adaptive_write __ro_after_init = true;
++
++static int __init um_adaptive_setup(char *option)
++{
++	return !kstrtobool(option, &um_adaptive_write);
++}
++__setup("uml_adaptive_write=", um_adaptive_setup);
++
++static unsigned int um_write_prefault(struct thread_struct *thread, bool sequential,
++				      unsigned long address)
+ {
+ 	unsigned int span = thread->write_span;
+ 	unsigned int hint = thread->write_hint;
+ 
+ 	if (!sequential || !span) {
++		unsigned long next = thread->prefault_next;
++		unsigned long gap = max(address, next) - min(address, next);
++
++		if (um_adaptive_write && next && gap >= UM_WRITE_WINDOW * PAGE_SIZE &&
++		    thread->write_proven && thread->write_proven < UM_WRITE_WINDOW) {
++			if (hint == thread->write_proven)
++				thread->write_short = true;
++			else if (thread->write_proven < hint)
++				thread->write_short = false;
++		} else {
++			thread->write_short = false;
++		}
+ 		thread->write_hint = thread->write_proven;
+ 		thread->write_proven = 0;
+ 		thread->write_span = 0;
+ 		return 0;
+ 	}
+ 	thread->write_proven = span;
++	if (thread->write_short) {
++		if (span == 1)
++			return max(hint, 4U) - 2;
++		if (span == hint)
++			return 3;
++	}
+ 	if (span == 1)
+ 		return clamp(hint, UM_WRITE_INITIAL, UM_WRITE_WINDOW) - 2;
+ 	if (span == hint && span <= UM_WRITE_WINDOW)
+@@ -348,13 +375,15 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+ 	nr = um_prefault_ramp[level];
+ 	stream_write = pooled && PAGE_SHIFT == 12 && (flags & FAULT_FLAG_WRITE);
+ 	if (stream_write) {
+-		nr = um_write_prefault(&current->thread, level && address != vma->vm_start);
++		nr = um_write_prefault(&current->thread, level && address != vma->vm_start,
++				       address);
+ 		nr = min_t(unsigned long, nr, um_write_prefault_bytes >> PAGE_SHIFT);
+ 	} else {
+ 		if (pooled) {
+ 			current->thread.write_span = 0;
+ 			current->thread.write_proven = 0;
+ 			current->thread.write_hint = 0;
++			current->thread.write_short = false;
+ 		}
+ 		nr = min_t(unsigned long, nr, um_prefault_bytes >> PAGE_SHIFT);
+ 	}
+diff --git a/arch/um/os-Linux/process.c b/arch/um/os-Linux/process.c
+index 3a2a84ab9..82d3b54b7 100644
+--- a/arch/um/os-Linux/process.c
++++ b/arch/um/os-Linux/process.c
+@@ -135,6 +135,24 @@ int os_drop_memory(void *addr, int length)
+ 	return err;
+ }
+ 
++int os_drop_resident(void *addr, int length)
++{
++	unsigned char state[256];
++	int pages = length / getpagesize();
++	int resident = 0, err;
++
++	if (pages <= 0 || pages > (int)sizeof(state))
++		return -EINVAL;
++	if (mincore(addr, length, state))
++		return -errno;
++	for (int index = 0; index < pages; index++)
++		resident += state[index] & 1;
++	if (!resident)
++		return 0;
++	err = os_drop_memory(addr, length);
++	return err ? err : resident * getpagesize();
++}
++
+ int __init can_drop_memory(void)
+ {
+ 	void *addr;
+diff --git a/mm/page_reporting.c b/mm/page_reporting.c
+index 7418f2e50..d9c7ed666 100644
+--- a/mm/page_reporting.c
++++ b/mm/page_reporting.c
+@@ -7,6 +7,7 @@
+ #include <linux/module.h>
+ #include <linux/delay.h>
+ #include <linux/scatterlist.h>
++#include <linux/sizes.h>
+ 
+ #include "page_reporting.h"
+ #include "internal.h"
+@@ -150,6 +151,8 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
+ 	struct free_area *area = &zone->free_area[order];
+ 	struct list_head *list = &area->free_list[mt];
+ 	unsigned int page_len = PAGE_SIZE << order;
++	unsigned int capacity = PAGE_REPORTING_CAPACITY;
++	unsigned int filled;
+ 	struct page *page, *next;
+ 	long budget;
+ 	int err = 0;
+@@ -177,7 +180,9 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
+ 	 * The division here should be cheap since PAGE_REPORTING_CAPACITY
+ 	 * should always be a power of 2.
+ 	 */
+-	budget = DIV_ROUND_UP(area->nr_free, PAGE_REPORTING_CAPACITY * 16);
++	if (IS_ENABLED(CONFIG_UML_ARM64))
++		capacity = clamp_t(unsigned int, SZ_16M / page_len, 1, capacity);
++	budget = DIV_ROUND_UP(area->nr_free, capacity * 16);
+ 
+ 	/* loop through free list adding unreported pages to sg list */
+ 	list_for_each_entry_safe(page, next, list, lru) {
+@@ -197,7 +202,14 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
+ 		}
+ 
+ 		/* Attempt to pull page from list and place in scatterlist */
+-		if (*offset) {
++		filled = PAGE_REPORTING_CAPACITY - *offset;
++		if (filled < capacity) {
++			if (IS_ENABLED(CONFIG_UML_ARM64) &&
++			    !zone_watermark_ok(zone, 0, high_wmark_pages(zone) +
++					       (SZ_16M >> PAGE_SHIFT) + (1UL << order), 0, 0)) {
++				next = page;
++				break;
++			}
+ 			if (!__isolate_free_page(page, order)) {
+ 				next = page;
+ 				break;
+@@ -222,7 +234,7 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
+ 		spin_unlock_irq(&zone->lock);
+ 
+ 		/* begin processing pages in local list */
+-		err = prdev->report(prdev, sgl, PAGE_REPORTING_CAPACITY);
++		err = prdev->report(prdev, &sgl[*offset], filled);
+ 
+ 		/* reset offset since the full list was reported */
+ 		*offset = PAGE_REPORTING_CAPACITY;
+@@ -234,7 +246,7 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
+ 		spin_lock_irq(&zone->lock);
+ 
+ 		/* flush reported pages from the sg list */
+-		page_reporting_drain(prdev, sgl, PAGE_REPORTING_CAPACITY, !err);
++		page_reporting_drain(prdev, &sgl[PAGE_REPORTING_CAPACITY - filled], filled, !err);
+ 
+ 		/*
+ 		 * Reset next to first entry, the old next isn't valid

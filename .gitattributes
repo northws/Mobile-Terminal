@@ -16,6 +16,7 @@ upstream/uml-exchange-owner.patch whitespace=-space-before-tab
 upstream/uml-hostfs-getdents.patch whitespace=-space-before-tab
 upstream/uml-parallel-stub.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/uml-host-maps.patch whitespace=-space-before-tab,-blank-at-eol
+upstream/uml-memory.patch whitespace=-space-before-tab,-blank-at-eol
 graphics/*.html text eol=lf
 graphics/*.js text eol=lf
 graphics/warp-x11-egl text eol=lf

@@ -2,6 +2,12 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta：UML 空闲内存回收和写页预取
+
+关闭桌面应用后，UML 会把成块的空闲物理页批量归还给 Android，不需要关掉整个 Debian 环境。4 KiB 并行模式还会缩小反复出现的短写入序列的预取窗口。两项随新版内核默认启用，不需要换盘或修改内存配额。回收不会删掉 Debian 文件，也不会回收仍在用的页。它主要改善释放后的占用，不保证降低应用启动峰值。
+
+当前仅在 beta 分支提供，不包含在下方 v1.0.1 正式包内。[实现和复测方法](docs/uml-memory.md) · [ChatGPT 和 Chromium 真机对照](docs/verification.md)
+
 ## v1.0.1：修复 UML 桌面应用因映射耗尽反复重启
 
 [下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.0.1) · [升级与性能验证](docs/verification.md)

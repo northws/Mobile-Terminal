@@ -1,6 +1,56 @@
-# UML 内存优化调研：哪些页值得少分配，哪些页可以还给 Android
+# UML 内存优化：空闲页归还与自适应写页预取
 
-**下一步建议先做空闲物理页的批量归还，再做短写入的自适应预取。** 在荣耀 MagicPad3 Pro 13.3（HONOR YLP-W00，Android 17，4 KiB 系统页）上，回收同一段 32 MiB 临时文件，按 1 MiB 分批比逐页快约 5.7 倍。另一组 36 次 UML 启动说明，缩小预取窗口能省下短写入的额外驻留页，却会拖慢长写入，有时甚至多占页。两项都是实验依据，不是 v1.0.1 已实现的功能。
+**beta 已实现两项优化，v1.0.1 正式包尚未包含。** [内核补丁](../upstream/uml-memory.patch)默认开启，无需替换 Debian 盘。空闲页归还适用于 ARM64 的 4 和 16 KiB 内核，改变的是宿主后备文件的占用，不会缩小客体配置的 RAM。自适应预取只改动 4 KiB 并行线程池的匿名写缺页。当前[真机对照结果](verification.md)与下文早期调研分开记录。
+
+## beta 实现
+
+### 批量归还物理页
+
+1. `scripts/build-uml` 为两种页大小启用并检查 `CONFIG_PAGE_REPORTING`。UML 启动时从自己的物理内存分配一个测试页，写入非零值，尝试释放并检查重新读取为零。不支持、分配失败、关闭功能或开启页毒化时不注册。不会改动 Android 全局参数或 Debian 镜像。
+2. Linux 的延迟工作在收到通知后约两秒开始，从伙伴分配器隔离至少 64 KiB 的空闲块。只有报告框架可重新将它们交给分配器。原框架每次最多隔离 32 块，16 KiB 客体最大块达 16 MiB，仅靠块数无法保证小内存客体仍有足够空闲页。ARM64 UML 在每个 order 上将容量再限制为 `min(32, 16 MiB / 块大小)`。按小到大扫描，换到更大 order 时已有的条目也算在内。每次隔离前按高水位再保留 16 MiB 余量，达不到就停止从该链表取页。解锁后报告，返回前再交还页面。非 UML 架构保持原容量。
+3. 回调先校验整个批次的长度、对齐和普通物理内存 PFN 范围，再按物理偏移排序。只合并相邻且都在本批隔离列表内的区间。每次调用宿主最多 1 MiB，`mincore` 显示整段都不驻留时跳过，以免在从未使用的稀疏文件区反复打洞。否则用 `MADV_REMOVE` 丢弃该段。此操作会清零所有共享别名，绝不能作用于仅仅不活跃、但仍被客体占用的页。所有宿主内存操作在回调返回前完成，不跨回调保存地址。
+4. 失败的批次不标记为已报告，框架收回隔离页。`EINTR` 和 `EAGAIN` 可在后续扫描重试，其他宿主错误由独立工作项注销报告器，避免在回调内等待自己结束。`/proc/uml_reclaim` 仅允许客体 root 读取。`resident_bytes` 累加成功操作前观测到的驻留字节，`calls` 是成功删除的区间数，`errors` 统计宿主调用错误。重复利用同一物理页可被多次计入，计数不是净节省量，也不等于 PSS。完全不驻留的文件块可能仍占磁盘空间。
+
+### 自适应写页预取
+
+保留原有每线程状态。第一处缺页只处理自身，后续缺页如果正好落在上一窗口末尾，才将上一段长度记为已走过的跨度。遇到与预期地址相差至少 64 页的跳转，若连续序列的已走过跨度重复且小于 64 页，就启用短窗口。短窗口从至少 4 页的总跨度开始，在再次命中已知边界时只向前额外预取 3 页。更长的顺序访问继续扩大窗口，已证实的长流回到原策略。读缺页、创建线程与 exec 清除对应的写历史。
+
+此判断看不到窗口内部的真实访问，不将推测页误计为实际写入。原来的 VMA 末尾、页表边界、已存在 PTE、userfaultfd 排除和映射批次容量限制继续生效。`prefault=` 的显式上限仍优先。它不是根据整个应用或包名硬编码的策略。
+
+### 复测与关闭
+
+在 Linux/WSL 按[构建说明](uml-parallel.md#宿主映射与物理页连续性)生成两套内核和测试 initramfs。以下测试不访问用户盘。`--no-reclaim` 与 `--no-adaptive-write` 分别传入内核参数 `uml_reclaim=0` 和 `uml_adaptive_write=0`，可独立关闭两项，正式应用没有新增 UI 开关。
+
+```sh
+python3 scripts/test-uml-parallel.py --cpus 4 --guest-kib 4 --free-pages
+python3 scripts/test-uml-parallel.py --cpus 4 --guest-kib 16 --free-pages
+python3 scripts/test-uml-parallel.py --cpus 4 --pin --steady spread --steps 3 --rounds 7 --no-adaptive-write
+python3 scripts/test-uml-parallel.py --cpus 4 --pin --steady spread --steps 3 --rounds 7
+python3 scripts/test-uml-parallel.py --cpus 4 --stress --no-reclaim
+```
+
+[回收测试](../scripts/test-uml-free-pages.c)写满 64 MiB 匿名内存，两侧各保留 8 MiB 不同内容。两轮丢弃后检查报告计数、左右存活区的每个字节及丢弃区每页首字节。计数是全局的，故另用[Android 采样程序](../scripts/test-uml-memory-sample.c)直接测量整个 UML 后备文件。采样进程使用隔离调试包的 UID，只读打开同 UID 在 `cache/um` 下已解除文件名的临时文件，以 `PROT_NONE` 映射后执行 `mincore`，不读取客体页内容。`blocks_kib` 来自文件分配块数。`pss_kib` 汇总 UML 内核和可读的直接子进程 `uml-userspace`，不含 Android UI、GPU 服务或其他应用。各指标分时采样，不能相减得到精确的空闲页数。
+
+在 Linux 上编译采样程序。以下例子只针对自己构建、已启动 UML 的可调试预览包。确认设备只有一个对应 UML 内核，使用临时目录，采完后移除探针。若设备不允许 `run-as` 执行测试程序或读取该 UID 的统计，不要改安全策略。
+
+```sh
+set -eu
+pkg=dev.warpterminal.mobile.beta.preview
+kernel=$(adb shell pidof libuml.so | tr -d '\r')
+case "$kernel" in ''|*[!0-9]*) exit 1 ;; esac
+cc="$WARP_UML_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang"
+temp=$(mktemp -d)
+"$cc" -O2 -Wall -Wextra -Werror scripts/test-uml-memory-sample.c -o "$temp/measure"
+remote=$(adb shell run-as "$pkg" mktemp -d cache/uml-sample.XXXXXXXX | tr -d '\r')
+printf '%s\n' "$remote" | grep -Eq '^cache/uml-sample\.[A-Za-z0-9]{8}$'
+trap 'adb shell "run-as $pkg rm -f $remote/measure && run-as $pkg rmdir $remote"; rm -f "$temp/measure"; rmdir "$temp"' EXIT
+adb shell -T "run-as $pkg sh -c 'cat > $remote/measure && chmod 700 $remote/measure'" < "$temp/measure"
+adb shell run-as "$pkg" "$remote/measure" "$kernel"
+```
+
+## v1.0.1 期间的原型调研
+
+以下是设计前的独立测量，并非 beta 内核的应用节省比例。在荣耀 MagicPad3 Pro 13.3（HONOR YLP-W00，Android 17，4 KiB 系统页）上，回收同一段 32 MiB 临时文件，按 1 MiB 分批比逐页快约 5.7 倍。另一组 36 次 UML 启动说明，缩小预取窗口能省下短写入的额外驻留页，却会拖慢长写入，有时甚至多占页。
 
 ## 先区分三种现象
 
