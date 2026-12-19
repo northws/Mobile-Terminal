@@ -46,7 +46,7 @@ Android 同一 TGID：worker 0         worker 1            worker N-1
                        控制线程提交 mmap / munmap 和 FD 批次
 ```
 
-**创建与升级。** `arch/um/kernel/process.c:copy_thread()` 在成功处理共享 `CLONE_VM` 的任务时标记该 `mm`，排除会暂停父线程的 `CLONE_VFORK`。单线程和独立进程仍走原始单 stub。下一次进入用户态时，`kernel/skas/mmu.c:enter_stub()` 在 `turnstile` 内重新检查并按需升级。
+**创建与升级。** `arch/um/kernel/process.c:copy_thread()` 在成功处理共享 `CLONE_VM` 的任务时标记该 `mm`，排除会暂停父线程的 `CLONE_VFORK`。单线程和独立进程仍走原始单 stub。下一次进入用户态时，`kernel/skas/mmu.c:enter_stub()` 在 `turnstile` 内重新检查并选出唯一的建池者。建池者设置 `promoting`，放开互斥锁再创建和握手。等待者用 `wait_var_event` 休眠，取得互斥锁后再次确认状态。建池完成或回退时都要清标志并唤醒等待者。
 
 `promote_stub()` 先创建替代 stub，完成所有线程的首次 `SIGSYS` 握手，并清空替代进程的初始映射。准备失败时原 stub 仍可用。切换时同时保护 TLB 状态和子进程跟踪表，发布新的线程池，标记 `[0, TASK_SIZE)` 需要重建。新地址空间的首次同步重放所有 present PTE，不能只看上一个 stub 留下的 `_PAGE_NEEDSYNC`。切换后旧进程才进入回收队列。全量重放失败时终止受影响的 stub，避免继续使用不完整的映射。
 
@@ -56,11 +56,18 @@ Android 同一 TGID：worker 0         worker 1            worker N-1
 
 **普通交接。** 线程池发布后，`enter_stub()` 不再获取 `turnstile`。在选择当前 vCPU 对应的 worker 到拷贝完返回的信号帧之间，UML 禁止该客体任务被抢占。`resume_worker()` 只在检查映射和交出运行权时持有 `sync_tlb_lock` 读锁。多个 vCPU 可以同时交接，等待宿主 worker 和执行用户代码都不持该锁。原来的 futex release/acquire 协议继续生效。定时器和 IPI 使用 `tgkill(TGID, TID, SIGALRM)` 通知本 vCPU 正在执行的线程，避免进程级信号随机打断其他 worker。
 
-**缺页、撤销与 COW。** UML 用宿主映射模拟 TLB。新建映射由 `set_ptes` 标记脏区间，不为每次缺页停止全组。`flush_tlb_page/range/mm` 在写锁下禁止新的交接，向处于 `FUTEX_IN_CHILD` 的 worker 发送定向中断，并等待它们交还运行权。等待的是宿主信号处理程序写回 `FUTEX_IN_KERN`，不依赖另一个客体任务先拿到同一把锁。撤销时也检查空洞和已消失的上层页表，避免旧映射在新页表中失去待同步标记。
+**futex 与连续页号。** 只禁用当前 vCPU 的抢占无法让用户线程的原子指令和 UML 的普通读改写互斥。`skas/uaccess.c` 的 `FUTEX_WAKE_OP` 改用 CAS 循环执行 SET、ADD、OR、ANDN 和 XOR，返回成功那次的旧值。连续 128 次比较不匹配返回 `-EAGAIN`，由通用 futex 调用方解锁重试。比较交换入口直接返回 CAS 观察到的值，不再返回预读值。原子访问用 `mmap_read_trylock`、VMA 写权限检查和 `pte_offset_map_lock` 固定可写的普通内存页，直到解除本地映射。缺页交回调用方处理，不在 futex 桶锁下睡眠补页。该保证仅针对这两个入口，不涵盖全部通用 usercopy 路径。`set_ptes` 逐项增加一个 PFN，不按剩余页数跳跃。
 
-检查到脏区间或正在提交时，vCPU 释放自己的执行槽，在可睡眠的上下文中进入 `sync_worker_maps()`。在 `sync_tlb_lock` 写锁内，只有一个调用者能把 `syncing` 从假置为真。它负责提交，其余调用者释放锁后用 `wait_var_event()` 等待，不再对正在等宿主回复的 vCPU 做 mutex 持有者自旋。`um_tlb_sync()` 按 `page_table_lock`、`sync_tlb_lock` 的顺序遍历页表，`syscall_stub_flush()` 完成宿主映射批次。`syncing` 覆盖“页表已遍历但宿主尚未提交”的间隙。提交者清除标志，在完整内存屏障之后 `wake_up_var()`。所有调用者都必须重新选取当前 vCPU 的槽并复查区间，期间新到的修改不会被一次旧提交放行。构建脚本拒绝开启 `CONFIG_SPLIT_PTE_PTLOCKS` 的配置，并检查 `.syscall_stub` 不超过一个客体页。
+**撤销与 COW。** UML 用宿主映射模拟 TLB。`flush_tlb_page/range/mm` 先在 `sync_tlb_lock` 写锁内标记脏区间和空洞清理，关闭发放入口。首个撤销者开始新的 `stop_seq`，并发撤销者增加 `revocations` 引用。首个撤销者放开这把锁后向正在执行的槽发送定向中断，等宿主信号处理程序交还 `FUTEX_IN_KERN`，再发布 `stop_done`；同一代的其他撤销者等待这个确认。在允许重新执行之前，`workers_quiet` 让重复撤销复用确认。调用者仍可能持有页表锁，不能在这里依赖另一个客体任务先获得调度。停组不是异步失效，撤销返回时不能仍有 worker 使用被撤掉的映射。客体任务通过当前 `mm` 保持池存活，旧一代结束、引用归零并提交全部映射前不会重新发放执行权。
 
-**并发缺页预取。** 上游 `arch/um/kernel/trap.c` 通过下一预期地址和连续命中级别识别顺序访问。两个线程各自顺序写入不同区域时，如果共用一套记录，交错的地址会反复重置预取窗口。已升级的 `mm` 改用当前客体任务 `thread_struct` 内的两项记录，随线程迁移，在创建线程和 `exec` 后清零。仍使用原来的 0、4、16、32 页窗口上限、匿名页检查和批次剩余容量；只改变预测状态归属，不把未授权的区域映射进来。串行模式仍用原地址空间的记录。页表提交本身仍是串行的，不能从计算加速比推导出内存分配带宽。
+**映射提交。** 新建映射不必停组。`enter_stub` 在复制寄存器之前检查是否有待同步工作，提示可能过时，`resume_worker` 必须在读锁内复检。在写锁内只有一个调用者能设置 `syncing`，其他调用者释放执行槽后用 `wait_var_event` 等待。并行提交由 `um_tlb_sync_workers` 完成，单 stub 和内核页表保留 `um_tlb_sync`。
+
+1. 每个池缓存最多 8 个有序半开区间，相邻或重叠时合并。单区间、溢出、重建或撤销一律扫描包围区间。锁内把本轮范围取到局部变量，之后的新更新写入已清空的索引。
+2. 在 RCU 读区内按 `page_table_lock`、`sync_tlb_lock` 的顺序取锁，分片检查最多 1,024 个 PTE。`stub_queue_map/unmap` 只排队，命令或 FD 满时返回未处理地址。只有成功入队才在这两把锁内清该项的同步标记。下一片从地址重新查表，不保留跨解锁的页表指针。
+3. 退出双锁后，唯一提交者再交给控制线程执行。单纯达到扫描上限不强制发出半空批次；普通缺页若队列有余量，可顺带合并最多三批新到范围，不跨越撤销或重建。关闭发放期间，新的页表修改会再次标记，旧提交返回时不再写 PTE。即使页号已经改变，也必须处理新标记才能恢复执行。该路径依赖锁定上游 `phys_mapping` 只引用 UML 整个运行期间有效的 `physmem_fd`；若引入可关闭的其他后备，需先改造生命周期管理。
+4. 提交失败终止对应 stub。提交结束释放 `syncing`，在完整内存屏障后唤醒等待者。所有调用者必须重新选槽和复查状态。构建检查禁止拆分 PTE 锁，要求 `CONFIG_MMU_GATHER_RCU_TABLE_FREE=y`，并检查 `.syscall_stub` 不超过一个客体页。
+
+**并发缺页预取。** 已升级的 `mm` 按客体线程记录下一预期地址和连续命中级别，随任务迁移，在创建线程和 `exec` 后清零。4 KiB 并行路径的窗口从 0、4、16、32 页改为 0、16、32 页。首次访问和非连续访问仍不预取，第二次连续命中可能多分配 12 页，不适合只写相邻两页后就跳走的负载。16 KiB 和单 stub 路径保持原窗口。始终服从 `prefault=` 字节上限、匿名 VMA 边界、userfaultfd、空 PTE 和批次余量检查。
 
 **故障与退出。** 停组等待上限为 2 秒，启动及控制交接使用约 5 秒的截止时间。正常计算没有这一时间上限。失联时不猜测寄存器状态或强行复用 worker；终止受影响的宿主进程，唤醒所有等待者，让对应的客体任务得到致命信号。正常销毁时先把资源交给 `SIGCHLD` 回收队列，确认宿主线程组退出后才释放共享页。命中待回收队列后跳过活动 `mm` 扫描。单独的 `ptrace` 路径继续使用上游单核策略。
 
@@ -86,6 +93,8 @@ Linux 构建条件见 [README](../README.md)。保留一份未修改基线的内
 ```bash
 bash scripts/test-uml-parallel-host
 bash scripts/build-uml --core-only
+python3 scripts/test-uml-mapping-model.py "${WARP_UPSTREAM_DIR:-.upstream}/uml-kernel"
+python3 scripts/test-uml-mapping-model.py "${WARP_UPSTREAM_DIR:-.upstream}/uml-kernel" --sanitize
 bash scripts/build-uml-parallel-test "$BUSYBOX_ARM64"
 export ANDROID_SERIAL='已授权的 ARM64 设备序列号'
 python3 scripts/test-uml-parallel.py --cpus 4 --mode off --pin
@@ -98,6 +107,7 @@ python3 scripts/test-uml-parallel.py --cpus 4 --mode on --pin --workload cold --
 python3 scripts/test-uml-parallel.py --cpus 4 --mode on --pin --observe --steps 16000000 --rounds 2
 python3 scripts/test-uml-parallel.py --cpus 8 --mode on --stress
 python3 scripts/test-uml-parallel.py --cpus 4 --mode on --guest-kib 16 --stress
+python3 scripts/test-uml-parallel.py --cpus 4 --mode on --futex
 ```
 
 `--core-only` 生成两套内核、stub、console 和 umnetx，不会构建完整 APK。`--dir` 指向含这组文件及 `parallel-initrd.gz` 的目录。`--mode stock` 必须另传 `--dir` 指向**未应用本补丁**的内核与配套 stub，保留原六份补丁，用相同测试内存盘。要在同一份新内核上做 A/B，请用 `--mode off` 和 `--mode on`。`--pin` 只绑定客体 vCPU，去掉即为自由调度。单次试验用临时 initramfs，不挂载 Debian 盘。所有 Android 命令只应在允许执行临时测试二进制的设备上使用。
@@ -106,7 +116,39 @@ python3 scripts/test-uml-parallel.py --cpus 4 --mode on --guest-kib 16 --stress
 
 `--workload fault` 每轮映射一片新的匿名内存，默认总计 32 MiB。每个单元顺序写每页的一个字节，`--steps` 是每单元的页数。计时后逐页比对并解除映射。这测的是首次写入的缺页成本，不是连续内存拷贝吞吐。`--observe` 另启宿主采样，会引入扰动，不能用该轮的速度替代正式计时。
 
-有 `qemu-system-aarch64` 时，可用开启 SECCOMP、cgroup v2 PIDs 控制器并支持 `virt` 的 ARM64 Linux 内核做全系统回归。脚本启动一次性外层虚拟机，在其中执行 UML，覆盖多线程、零自旋、单个测试 stub 丢失后的恢复、9 核越界和强制 `seccomp=off` 时的单核回退。另一次在 OpenMP 单线程预热时限制该 UML 进程的 `pids.max`，验证启动线程池返回 `EAGAIN` 后原有串行 stub 仍能完成计算。最后在外层将 `pid_max` 降到 512，用 4 组并发压力测试增加 PID 复用和异步回收压力。故障注入和参数调整只发生在这台不挂宿主盘的虚拟机内。
+### 并发复核矩阵
+
+[steady 探针](../scripts/test-uml-steady.c)另用 96 个等量单元，允许 1、2、3、4、6、8 线程，在固定 vCPU 数内改变宽度。`packed` 和 `spread` 均按线程编号轮转分工、每轮新写 30 MiB 匿名内存，前者连续排列，后者每个单元起点相隔 8 MiB。计时后每页比对，虚拟跨度不是物理驻留量。`revoke` 默认每轮做 128 次权限切换，轮换一个线程验证访问结果，所有线程确认后才开始下一次。`cold` 每轮在新进程内创建线程，按 `e2e_median_us` 比较；其他项目按 `wall_median_us` 比较。不要与旧的 32 单元成绩直接合并。
+
+[矩阵脚本](../scripts/test-uml-review.py)交错轮换配置和负载的顺序，默认每组独立启动 3 次，每次预热 1 轮、正式 9 轮。以下 `$old` 指保存了 `546c84f` 内核和匹配 stub 的目录；将本轮生成的 `parallel-initrd.gz` 也放入其中。若设置了自定义构建目录，相应调整 `new`。不要并发运行两个 ADB 矩阵。输出目录保留原始日志、输入哈希、启动中位数和撤销延迟 CSV，输入未改变时可用原命令续跑。`matrix.json` 含设备序列号和本机路径，请勿直接公开。
+
+```bash
+new=build/uml
+python3 scripts/test-uml-review.py --cpus 4 --pin --variant reference="$old" --variant final="$new" --output build/review4
+python3 scripts/test-uml-review.py --cpus 4 --pin --mode off --case compute --case syscall --case packed \
+    --variant reference="$old" --variant final="$new" --output build/review-off
+python3 scripts/test-uml-review.py --cpus 8 --pin --variant final="$new" --case compute:1 --case compute:4 \
+    --case compute:6 --case compute:8 --case syscall:4 --case syscall:8 --output build/review8
+python3 scripts/test-uml-review.py --cpus 4 --pin --variant split="$new" --tune split=0 \
+    --variant ranges="$new" --tune ranges=1 --variant early="$new" --tune early=2 \
+    --variant combined="$new" --tune combined=3 --output build/review-factors
+python3 scripts/test-uml-review.py --cpus 4 --pin --variant final="$new" --metrics --resident-mib 32 \
+    --case cold --case packed --case spread --case revoke --case syscall --output build/review-stats
+python3 scripts/test-uml-parallel.py --cpus 8 --width 4 --steady syscall --steps 2000 --pin --observe --metrics
+```
+
+`uml_parallel_tune=0..3` 是诊断掩码，低位启用稀疏索引，高位启用复制前提示，默认 3。四组共用正确性修复、停组、分片提交及当前预取策略。`0` 不是旧内核。`--futex` 单独检查私有、共享、别名计数，旧值比较、PI、robust 持有者退出和 COW。重映射测试每轮在撤映射时确认 `EFAULT`，重建后确认可写，共 64 轮，最多用 4 个测试 CPU。
+
+`--metrics` 打开默认关闭的聚合统计。客体 root 可读 `/proc/uml_parallel_stats`，按 vCPU 累积直方图，测试盘在用例前后各读一次。关机时 `UML parallel stats:` 是本次启动总计，包含预热和启动开销。`n` 为事件数，`sum` 为总值，`p95_le/p99_le` 是直方图桶上界，不等于应用延迟的实测分位数。未发生的事件不输出。关闭时不分配直方图。
+
+- `promote_*_ns` 区分内存分配、启动进程、握手、清理、页表重放。`promote_first_ns` 从发布池到首次发放运行权，已包含重放，不能再加一次。
+- `map_ptes/map_dirty` 记录检查和实际排队的 PTE 项，`map_ranges/map_overflow` 记录扫描区间数和索引溢出。`map_lock_ns` 只计取得两把锁后的扫描时间，`map_wait_ns` 是等待提交者的时间。`map_batch_commands/fds/final` 按提交原因分别计数，耗时见 `map_command_ns/map_fd_ns/map_final_ns`。
+- `stop_active/stop_reuse/stop_error` 记录发信号的槽数、复用和失败。`stop_ns` 包含等同代确认，`stop_lock_ns` 只计第一段写锁。`resume_early/retry/copy` 区分提前跳过、锁内拒绝和复制次数。
+- `kernel_*` 和 `stub_*` 按交接两端分别统计尝试自旋时的命中、futex 调用、实际睡眠和从交还执行权到被观察的延迟。`--observe` 的 `sampled_tgid` 累加相同 worker 集合的有效窗口，不包括映射控制线程。`--steady syscall` 只报告采样结果，不要求系统调用密集程序达到计算基准的并行阈值。浏览器指标另见[亲和性对照](uml-chromium.md#chromium-亲和性对照)。
+
+### 模拟和隔离 APK
+
+有 `qemu-system-aarch64` 时，可用开启 SECCOMP、cgroup v2 PIDs 控制器并支持 `virt` 的 ARM64 Linux 内核做全系统回归。脚本启动一次性外层虚拟机，在其中执行 UML，覆盖多线程、零自旋、单个测试 stub 丢失后的恢复、9 核越界和强制 `seccomp=off` 时的单核回退。另一次在 OpenMP 单线程预热时限制该 UML 进程的 `pids.max`，验证启动线程池返回 `EAGAIN` 后原有串行 stub 仍能完成计算。再运行 futex 和带统计的离散缺页测试。最后在外层将 `pid_max` 降到 512，用 4 组并发压力测试增加 PID 复用和异步回收压力。故障注入和参数调整只发生在这台不挂宿主盘的虚拟机内。
 
 ```bash
 bash scripts/test-uml-parallel-qemu "$VMLINUX_4K" "$BUSYBOX_ARM64" 4

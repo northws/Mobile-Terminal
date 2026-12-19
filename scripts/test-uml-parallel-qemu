@@ -93,6 +93,8 @@ echo "QEMU startup fallback=$?"
 cat limited.log
 boot ncpus=9 workers=1 seccomp=auto
 boot ncpus=4 workers=1 seccomp=off
+boot ncpus=4 workers=4 seccomp=auto futex=1
+boot ncpus=4 workers=4 seccomp=auto steady=spread steps=16 uml_parallel_metrics=1=1
 echo 512 > /proc/sys/kernel/pid_max
 echo "QEMU pid_max=$(cat /proc/sys/kernel/pid_max)"
 boot ncpus=4 workers=4 seccomp=auto stress=2
@@ -118,11 +120,11 @@ log="$out/parallel-qemu${suffix}.log"
 timeout 540 qemu-system-aarch64 -M virt -cpu max -m 2048 -smp 4 -accel tcg,thread=multi \
     -nodefaults -display none -serial stdio -no-reboot -kernel "$kernel" -initrd "$temp/outer.gz" \
     -append 'console=ttyAMA0 rdinit=/init panic=-1 quiet' | tr -d '\r' > "$log" || { tail -30 "$log"; exit 1; }
-grep -E 'QEMU|outer page|test status|stress |Userspace mode|parallel stub|parallel PASS|FAIL|BUG:|WARNING:|Kernel panic|Unexpectedly|UML worker|loss status|Power down' "$log"
+grep -E 'QEMU|outer page|test status|stress |Userspace mode|parallel stub|parallel PASS|futex PASS|steady PASS|FAIL|BUG:|WARNING:|Kernel panic|Unexpectedly|UML worker|loss status|Power down' "$log"
 grep -qx "outer page=$((page / 1024))" "$log"
-[[ $(grep -c '^test status=0$' "$log") == 7 && $(grep -c '^QEMU UML status=0$' "$log") == 7 ]]
-[[ $(grep -c '^UML parallel stub: worker pool active$' "$log") == 4 ]]
-[[ $(grep -c '^UML workers: active$' "$log") == 4 ]]
+[[ $(grep -c '^test status=0$' "$log") == 9 && $(grep -c '^QEMU UML status=0$' "$log") == 9 ]]
+[[ $(grep -c '^UML parallel stub: worker pool active$' "$log") == 6 ]]
+[[ $(grep -c '^UML workers: active$' "$log") == 6 ]]
 [[ $(grep -c '^UML CPUs online: 2$' "$log") == 4 ]]
 [[ $(grep -c 'Unexpectedly lost MM child' "$log") == 1 ]]
 grep -qx 'QEMU loss injection=0' "$log"
@@ -135,6 +137,10 @@ grep -qx "stress cpus=2 page=$page" "$log"
 grep -qx 'QEMU pid_max=512' "$log"
 [[ $(grep -c "^stress cpus=4 page=$page$" "$log") == 4 ]]
 [[ $(grep -c '^stress PASS$' "$log") == 5 ]]
+grep -qx 'futex PASS' "$log"
+grep -Eq '^futex remap attempts=[0-9]+ unmapped_checks=64 passes=64$' "$log"
+grep -qx 'steady PASS' "$log"
+grep -q '^UML parallel stats: map_ptes n=' "$log"
 grep -qx 'UML parallel stub: unavailable (9 possible CPUs)' "$log"
 grep -qx 'test online=0-8' "$log"
 grep -qx 'Userspace mode: ptrace' "$log"

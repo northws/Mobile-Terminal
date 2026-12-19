@@ -134,6 +134,20 @@ uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" video /tmp/clip.mp4
 uml-wayland /usr/local/lib/uml-webgpu/node "$bench/test.cjs" uml-video /tmp/clip.mp4
 ```
 
+### Chromium 亲和性对照
+
+在 ARM64 真机上固定 6 或 8 个客体 vCPU、内存、屏幕方向和原生 Wayland 窗口尺寸。先从程序坞启动 Wayland 应用以开启图形连接，退出该窗口后将 [benchmark-uml-chromium.cjs](../scripts/benchmark-uml-chromium.cjs) 拷贝到客体 `/tmp/benchmark-uml-chromium.cjs`。用同一个内核和并行配置交错运行 `auto` 与 `off`，每种至少重复三轮。每次使用独立的浏览器配置，保持测试窗口在前台。随 Debian 安装的 Chromium 用 `affinity`，重编版用 `uml-affinity`。
+
+```sh
+cpus=$(cat /sys/devices/system/cpu/online)
+uml-wayland taskset -c "$cpus" env UML_CHROMIUM_AFFINITY=auto UML_BENCH_BACKGROUND_WORKERS=4 \
+    /usr/local/lib/uml-webgpu/node /tmp/benchmark-uml-chromium.cjs affinity
+uml-wayland taskset -c "$cpus" env UML_CHROMIUM_AFFINITY=off UML_BENCH_BACKGROUND_WORKERS=4 \
+    /usr/local/lib/uml-webgpu/node /tmp/benchmark-uml-chromium.cjs affinity
+```
+
+`affinity` 输出记录浏览器和测试进程的实际 CPU 集合、120 次本地指针输入到处理函数和第二次 `requestAnimationFrame` 的延迟分布、回调间隔及后台整数计算吞吐。后台工作线程属于同一个 Node 进程。将 `UML_BENCH_BACKGROUND_WORKERS` 设为 `0` 可做空闲对照。回调计时止于 Chromium 渲染进程，物理显示时间需另查合成器。用相同两种亲和性和同一段本地 MP4 运行 `uml-video /tmp/clip.mp4`，在视频测试输出里比较 `playbackDropped` 和 `playbackFrames`。
+
 ### 独立 MediaCodec 纹理测试
 
 在具备 ARM64 交叉编译器、EGL、GLES、ffprobe 和带 libx264 的 ffmpeg 的构建机运行 `bash scripts/build-uml-video-test`。将 `build/uml-video-test`、`build/uml-video-test.annexb` 和 `build/uml-video-test.annexb.bframes` 通过系统文件选择器导入。流中每个 Annex B 访问单元前都有 4 字节大端长度。`.bframes` 在长度后另加 4 字节大端显示序号，按解码顺序发送。先在程序坞启动一次 VirGL，再在使用 `v17r8` 工具的 UML 控制台执行下列命令。

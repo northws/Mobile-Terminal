@@ -2,6 +2,7 @@
 """Boot an isolated UML initramfs on Android and check fixed-work trials."""
 import argparse
 from collections import defaultdict
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -39,7 +40,7 @@ observer=$!
 '''
 
 
-def report_overlap(lines, cpus):
+def report_overlap(lines, cpus, require_overlap=True):
     previous = {}
     windows = []
     for line in lines:
@@ -62,7 +63,12 @@ def report_overlap(lines, cpus):
     overlapping = sum(sample[0] > 1 for sample in windows)
     print(f'peak_tgid={group} window_upper_ms={elapsed} tids={tids} worker_cpu_ns={deltas} '
           f'overlap_lower={ratio:.2f} parallel_windows={overlapping}/{len(windows)}')
-    if sum(sample[0] >= 1.2 for sample in windows) < 2:
+    selected = [sample for sample in windows if sample[1] == group and sample[4] == tids]
+    runtime = sum(sum(sample[3]) for sample in selected)
+    duration = sum(sample[2] for sample in selected)
+    print(f'sampled_tgid={group} windows={len(selected)} worker_cpu_ns={runtime} '
+          f'window_sum_upper_ms={duration} overlap_lower={runtime / (duration * 1_000_000):.2f}')
+    if require_overlap and sum(sample[0] >= 1.2 for sample in selected) < 2:
         raise SystemExit('Need two Android samples with worker CPU time at least 1.2 times wall time.')
 
 
@@ -92,31 +98,106 @@ def summarize(lines, args):
                   f'e2e_us={median(total):g} speedup={serial / median(wall):.2f}')
 
 
+def fields_for(lines, marker):
+    for line in lines:
+        if line.startswith(marker + ' '):
+            yield dict(part.split('=', 1) for part in line[len(marker) + 1:].split())
+
+
+def percentiles(values):
+    values = sorted(values)
+    return ' '.join(f'p{percentile}_us={values[ceil(len(values) * percentile / 100) - 1] / 1000:g}'
+                    for percentile in (50, 95, 99, 100))
+
+
+def summarize_steady(lines, args, guest):
+    expected = dict(workload=args.steady, online=args.cpus, allowed=args.cpus, width=args.width,
+                    rounds=args.rounds, steps=args.steps, units=96, page=guest, pin=int(args.pin),
+                    resident_bytes=args.resident_mib * 1024 * 1024)
+    unit_bytes = args.steps * guest
+    dirty_bytes = unit_bytes * 96 if args.steady in ('packed', 'spread') else 0
+    expected['fault_bytes'] = dirty_bytes
+    expected['span_bytes'] = 95 * 8 * 1024 * 1024 + unit_bytes if args.steady == 'spread' else dirty_bytes
+    headers = list(fields_for(lines, 'steady_config'))
+    if (len(headers) != 1 or any(headers[0].get(key) != str(value) for key, value in expected.items()) or
+            not re.fullmatch(r'[0-9a-f]{16}', headers[0].get('digest', ''))):
+        raise SystemExit('Unexpected steady configuration. Rebuild the test initramfs.')
+    samples = {}
+    for row in fields_for(lines, 'steady_sample'):
+        trial, width, wall, total = (int(row[field]) for field in ('round', 'width', 'wall_ns', 'e2e_ns'))
+        if trial in samples or width != args.width or not 0 < wall <= total:
+            raise SystemExit(f'Invalid steady sample: {row}')
+        samples[trial] = wall, total
+    if set(samples) != set(range(args.rounds + 1)):
+        raise SystemExit('Missing steady samples')
+    wall, total = zip(*(samples[trial] for trial in range(1, args.rounds + 1)))
+    print(f'steady_summary workload={args.steady} width={args.width} samples={len(wall)} '
+          f'wall_median_us={median(wall) / 1000:g} wall_range_us={min(wall) / 1000:g}..{max(wall) / 1000:g} '
+          f'e2e_median_us={median(total) / 1000:g}')
+    event_values = {'revoke': [], 'restore': []}
+    seen = set()
+    for row in fields_for(lines, 'steady_latency'):
+        trial, event, protect, ack = (int(row[field]) for field in ('round', 'event', 'protect_ns', 'ack_ns'))
+        expected_action = 'restore' if event % 2 else 'revoke'
+        if (args.steady != 'revoke' or (trial, event) in seen or not (1 <= trial <= args.rounds) or
+                not (0 <= event < args.steps) or row['action'] != expected_action or protect <= 0 or ack < 0):
+            raise SystemExit(f'Invalid revocation sample: {row}')
+        seen.add((trial, event))
+        event_values[expected_action].append((protect, ack, protect + ack))
+    if args.steady == 'revoke':
+        if len(seen) != args.rounds * args.steps:
+            raise SystemExit('Missing revocation samples')
+        for action, samples in event_values.items():
+            for metric, values in zip(('mprotect', 'ack', 'combined'), zip(*samples)):
+                print(f'steady_latency_summary action={action} metric={metric} n={len(values)} {percentiles(values)}')
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dir', type=Path, default=Path(os.getenv('WARP_BUILD_DIR', root / 'build')) / 'uml')
     parser.add_argument('--cpus', type=int, default=4, choices=range(1, 9))
-    parser.add_argument('--rounds', type=int, default=5)
+    parser.add_argument('--rounds', type=int)
     parser.add_argument('--steps', type=int)
     parser.add_argument('--guest-kib', type=int, choices=[4, 16])
     parser.add_argument('--spin-us', type=int, choices=[0, 3, 10, 20, 50])
+    parser.add_argument('--tune', type=int, choices=range(4), help='UML optimization mask for review comparisons')
     parser.add_argument('--mode', choices=['on', 'off', 'stock'], default='on')
     parser.add_argument('--pin', action='store_true')
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument('--stress', action='store_true')
+    workload.add_argument('--futex', action='store_true')
     workload.add_argument('--workload', choices=['compute', 'syscall', 'openmp', 'cold', 'fault'])
+    workload.add_argument('--steady', choices=['compute', 'syscall', 'packed', 'spread', 'revoke', 'cold'])
+    parser.add_argument('--width', type=int, choices=[1, 2, 3, 4, 6, 8])
     parser.add_argument('--resident-mib', type=int, default=0)
     parser.add_argument('--observe', action='store_true')
+    parser.add_argument('--metrics', action='store_true', help='Enable UML aggregate mapping measurements')
+    parser.add_argument('--label', help='Identifier for a baseline or kernel variant')
     parser.add_argument('--adb-port', type=int)
     args = parser.parse_args()
     args.workload = args.workload or 'compute'
-    if not 0 <= args.resident_mib <= 128 or (args.resident_mib and args.workload != 'cold'):
-        parser.error('--resident-mib requires --workload cold and must be between 0 and 128')
+    active_workload = args.steady or args.workload
+    if args.rounds is None:
+        args.rounds = 9 if args.steady else 5
+    if not 0 <= args.resident_mib <= 128 or (args.resident_mib and active_workload != 'cold'):
+        parser.error('--resident-mib requires a cold workload and must be between 0 and 128')
     if not 1 <= args.rounds <= 100 or (args.steps is not None and not 1 <= args.steps <= 100000000):
         parser.error('Invalid rounds or steps')
-    if args.observe and (args.mode != 'on' or args.cpus < 2 or args.stress or args.workload == 'cold'):
+    if args.width is not None and not args.steady:
+        parser.error('--width is only available with --steady')
+    args.width = args.width if args.width is not None else args.cpus
+    if args.steady and (args.width > args.cpus or 96 % args.width):
+        parser.error('Select a --width at most --cpus that divides 96 evenly')
+    if args.observe and (args.mode != 'on' or args.width < 2 or args.stress or args.futex or active_workload == 'cold'
+                         or (args.steady and args.steady not in ('compute', 'syscall'))):
         parser.error('--observe requires a parallel benchmark with at least two CPUs')
+    if args.label and not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', args.label):
+        parser.error('Invalid variant label')
+    if (args.metrics or args.tune is not None) and args.mode == 'stock':
+        parser.error('--metrics and --tune require a patched kernel')
+    if args.steady == 'revoke' and args.steps is not None and not 2 <= args.steps <= 10000:
+        parser.error('Revocation trials require 2 to 10,000 events per round')
     adb = [os.getenv('WARP_ADB', 'adb')]
     if args.adb_port:
         adb += ['-P', str(args.adb_port)]
@@ -133,11 +214,21 @@ def main():
     if guest < int(page):
         parser.error('UML page size must be at least the host page size')
     if args.steps is None:
-        args.steps = {'syscall': 300, 'cold': 5000, 'fault': 1024 * 1024 // guest}.get(args.workload, 8000000)
+        if args.steady:
+            steps = {'syscall': 1000, 'cold': 1600, 'revoke': 128,
+                     'packed': 320 * 1024 // guest, 'spread': 320 * 1024 // guest}
+            args.steps = steps.get(args.steady, 2666666)
+        else:
+            args.steps = {'syscall': 300, 'cold': 5000, 'fault': 1024 * 1024 // guest}.get(args.workload, 8000000)
     if args.workload == 'fault' and 32 * args.steps * guest > 128 * 1024 * 1024:
         parser.error('Limit fault trials to 128 MiB using --steps (pages per unit)')
+    if args.steady in ('packed', 'spread') and 96 * args.steps * guest > 128 * 1024 * 1024:
+        parser.error('Limit steady fault trials to 128 MiB using --steps (pages per unit)')
     suffix = '16k' if guest == 16384 else ''
     print(f'host_page={page} guest_page={guest} mode={args.mode} spin_us={args.spin_us}')
+    if args.steady or args.label or args.metrics or args.tune is not None:
+        print(f'variant={args.label or "local"} cpus={args.cpus} width={args.width} '
+              f'steady={args.steady or "legacy"} metrics={int(args.metrics)} tune={args.tune}')
     files = {'linux': f'linux{suffix}-bionic', 'stub': f'stub_exe{suffix}-bionic',
              'console': 'uml-console-bionic', 'initrd': 'parallel-initrd.gz'}
     remote = shell('mktemp -d /data/local/tmp/mt-parallel.XXXXXXXX')
@@ -150,17 +241,25 @@ def main():
                 path = subprocess.check_output(['wslpath', '-w', path], text=True).strip()
             subprocess.run(adb + ['push', path, f'{remote}/{destination}'], check=True, stdout=subprocess.DEVNULL)
         option = '' if args.mode == 'stock' else f'parallel_stub={int(args.mode == "on")}'
+        if args.tune is not None:
+            option += f' uml_parallel_tune={args.tune}'
         if args.spin_us is not None:
             option += f' seccomp_spin={args.spin_us}'
         if args.resident_mib:
             option += f' resident={args.resident_mib}'
+        if args.steady:
+            option += f' steady={args.steady}'
+        if args.futex:
+            option += ' futex=1'
+        if args.metrics:
+            option += ' uml_parallel_metrics=1=1 metrics_snapshot=1'
         placement = 'pin' if args.pin else 'free'
         script = f'''cd {remote} && chmod 700 console linux stub || exit 1
 export HOME=$PWD TMPDIR=$PWD
 expected_tasks={args.cpus + 1}
 {SAMPLER if args.observe else ''}
 timeout 180 ./console "$PWD/linux" umid=bench ncpus={args.cpus} mem=512M {option} seccomp=auto \
-    stub_exe="$PWD/stub" initrd="$PWD/initrd" rdinit=/init workers={args.cpus} rounds={args.rounds} \
+    stub_exe="$PWD/stub" initrd="$PWD/initrd" rdinit=/init workers={args.width} rounds={args.rounds} \
     steps={args.steps} placement={placement} stress={int(args.stress)} workload={args.workload} \
     panic=-1 con=null con0=fd:0,fd:1 2>kernel.log
 status=$?
@@ -174,8 +273,8 @@ exit "$status"'''
         if process.returncode:
             raise SystemExit(f'ADB or UML console exited with status {process.returncode}')
         expected = '0' if args.cpus == 1 else f'0-{args.cpus - 1}'
-        required = ['Userspace mode: SECCOMP', f'test online={expected}', 'test status=0', 'reboot: Power down',
-                    'stress PASS' if args.stress else 'parallel PASS']
+        result = 'stress PASS' if args.stress else 'futex PASS' if args.futex else 'steady PASS' if args.steady else 'parallel PASS'
+        required = ['Userspace mode: SECCOMP', f'test online={expected}', 'test status=0', 'reboot: Power down', result]
         pool = 'UML parallel stub: worker pool active'
         if args.mode != 'stock':
             required.append(f'UML CPUs online: {args.cpus}')
@@ -192,9 +291,17 @@ exit "$status"'''
             required.append(f'cold resident_bytes={args.resident_mib * 1024 * 1024}')
         if args.stress:
             required.append(f'stress cpus={args.cpus} page={guest}')
-        elif not any(re.fullmatch(f'parallel online={args.cpus} allowed={args.cpus} steps={32 * args.steps} '
-                                  f'digest=[0-9a-f]{{16}} page={guest} workload={args.workload}', line)
-                     for line in lines):
+        elif args.futex:
+            required += [f'futex cpus={min(args.cpus, 4)} page={guest}',
+                         'futex atomic private/shared/alias counts PASS', 'futex wake comparison PI robust COW PASS']
+            remaps = list(fields_for(lines, 'futex remap'))
+            if (len(remaps) != 1 or remaps[0].get('passes') != '64' or remaps[0].get('unmapped_checks') != '64'
+                    or int(remaps[0].get('attempts', 0)) < 128):
+                raise SystemExit('Missing concurrent futex remap checks. Rebuild the test initramfs.')
+        elif not args.steady and not any(
+                re.fullmatch(f'parallel online={args.cpus} allowed={args.cpus} steps={32 * args.steps} '
+                             f'digest=[0-9a-f]{{16}} page={guest} workload={args.workload}', line)
+                for line in lines):
             raise SystemExit('Unexpected CPU count, page size or workload. Rebuild the test initramfs.')
         missing = [item for item in required if item not in lines]
         if missing:
@@ -204,10 +311,14 @@ exit "$status"'''
                           r'UML workers: serial fallback|^FAIL ', line)
                 for line in lines):
             raise SystemExit('UML verification failed')
-        if not args.stress:
+        if args.steady:
+            summarize_steady(lines, args, guest)
+        elif not (args.stress or args.futex):
             summarize(lines, args)
+        if args.metrics and not any(line.startswith('UML parallel stats: ') for line in lines):
+            raise SystemExit('Missing UML parallel metrics. Build the instrumented kernel or omit --metrics.')
         if args.observe:
-            report_overlap(lines, args.cpus)
+            report_overlap(lines, args.cpus, require_overlap=args.steady != 'syscall')
     finally:
         cleanup = f'rm -rf -- {remote}'
         try:

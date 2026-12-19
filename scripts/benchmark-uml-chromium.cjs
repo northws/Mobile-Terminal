@@ -2,6 +2,7 @@
 // private to a newly launched browser, and never inspect an existing profile.
 'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {once} = require('node:events');
@@ -71,6 +72,148 @@ function benchmarkEnv(mode, env) {
     else childEnv.UML_MEDIACODEC_AHB = mode === 'uml-ahb-video' ? '1' : '0';
     return childEnv;
 }
+function installAffinityProbe() {
+    const tile = document.querySelector('button');
+    const view = {width:innerWidth, height:innerHeight, dpr:devicePixelRatio};
+    const frames = [], samples = [];
+    let previous, nextFrame, finish, inputCount = 0;
+    let minViewportHeight = view.height, viewportResized = false, pageHidden = document.hidden;
+    function frame(now) {
+        if (previous !== undefined) frames.push(now - previous);
+        previous = now;
+        minViewportHeight = Math.min(innerHeight, minViewportHeight);
+        viewportResized ||= innerWidth !== view.width || innerHeight !== view.height || devicePixelRatio !== view.dpr;
+        nextFrame = requestAnimationFrame(frame);
+    }
+    function visibility() { pageHidden ||= document.hidden; }
+    document.addEventListener('visibilitychange', visibility);
+    tile.addEventListener('pointerdown', event => {
+        if (!event.isTrusted || event.button !== 0) return;
+        const received = performance.now();
+        const input = inputCount++;
+        tile.classList.toggle('alternate');
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            samples.push({input, handler:received - event.timeStamp, frame:performance.now() - event.timeStamp});
+            finish?.();
+        }));
+    });
+    window.umlAffinity = {
+        start() {
+            nextFrame = requestAnimationFrame(frame);
+            const rect = tile.getBoundingClientRect();
+            return {x:rect.x + rect.width / 2, y:rect.y + rect.height / 2};
+        },
+        stop(expected) {
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(Error('Input did not reach the renderer')), 5000);
+                finish = () => {
+                    if (samples.length < expected) return;
+                    clearTimeout(timer);
+                    cancelAnimationFrame(nextFrame);
+                    visibility();
+                    document.removeEventListener('visibilitychange', visibility);
+                    resolve({frames, samples, minViewportHeight, viewportResized, pageHidden, inputCount});
+                };
+                finish();
+            });
+        },
+    };
+}
+function affinityFixture() {
+    return '<!doctype html><meta charset="utf-8"><title>Chromium input timing</title><style>' +
+        'body{margin:0}button{display:block;width:100vw;height:100vh;border:0;color:white;' +
+        'font-size:24px;background:repeating-linear-gradient(121deg,#224c71,#25788a 24%,#224c71 48%)}' +
+        'button.alternate{background:repeating-linear-gradient(64deg,#3f3979,#7c4760 24%,#3f3979 48%)}</style>' +
+        '<button>Chromium input timing</button>';
+}
+function latencyDistribution(values) {
+    if (!values.length || values.some(value => !Number.isFinite(value) || value < -0.5)) {
+        throw Error('Invalid browser clock sample');
+    }
+    const sorted = values.map(value => Math.max(0, value)).sort((first, second) => first - second);
+    const rank = fraction => Number(sorted[Math.ceil(sorted.length * fraction) - 1].toFixed(2));
+    return {p50:rank(0.5), p95:rank(0.95), p99:rank(0.99), max:rank(1)};
+}
+function affinityWorker() {
+    const {parentPort, workerData:{buffer, slot, steps}} = require('node:worker_threads');
+    const data = new Int32Array(buffer);
+    let value = slot + 1;
+    function block() {
+        for (let step = 0; step < steps; step++) {
+            value ^= value << 13;
+            value ^= value >>> 17;
+            value ^= value << 5;
+        }
+    }
+    for (let warmup = 0; warmup < 8; warmup++) block();
+    parentPort.postMessage('ready');
+    Atomics.wait(data, 0, 0);
+    while (Atomics.load(data, 0) === 1) {
+        block();
+        if (Atomics.load(data, 0) !== 1) break;
+        Atomics.store(data, slot + 1, value);
+        Atomics.add(data, slot, 1);
+    }
+}
+async function withAffinityLoad(width, measure) {
+    if (!Number.isSafeInteger(width) || width < 0 || width > 8) {
+        throw Error('UML_BENCH_BACKGROUND_WORKERS must be an integer from 0 to 8');
+    }
+    const {Worker} = require('node:worker_threads');
+    const data = new Int32Array(new SharedArrayBuffer((1 + 2 * width) * Int32Array.BYTES_PER_ELEMENT));
+    const workers = [], ready = [];
+    const steps = 65536;
+    const deadline = AbortSignal.timeout(15000);
+    let failure;
+    try {
+        for (let index = 0; index < width; index++) {
+            const worker = new Worker('(' + affinityWorker.toString() + ')()', {eval:true,
+                workerData:{buffer:data.buffer, slot:2 * index + 1, steps}});
+            workers.push(worker);
+            worker.on('error', error => { failure = error; });
+            ready.push(once(worker, 'message', {signal:deadline}).catch(error => { failure = error; }));
+        }
+        await Promise.all(ready);
+        if (failure) throw failure;
+        const start = performance.now();
+        Atomics.store(data, 0, 1);
+        Atomics.notify(data, 0);
+        const sample = await measure();
+        const elapsed = performance.now() - start;
+        Atomics.store(data, 0, 2);
+        if (failure) throw failure;
+        const blocks = Array.from({length:width}, (_, index) => Atomics.load(data, 2 * index + 1));
+        const digest = Array.from({length:width}, (_, index) => Atomics.load(data, 2 * index + 2) >>> 0);
+        if (blocks.some(value => value <= 0)) throw Error('A background worker completed zero blocks');
+        return {...sample, background:{workers:width, blocks, stepsPerBlock:steps, digest,
+            elapsedMs:Math.round(elapsed), iterationsPerSecond:width ? Math.round(steps * blocks.reduce((sum, value) => sum + value, 0) * 1000 / elapsed) : 0}};
+    } finally {
+        Atomics.store(data, 0, 2);
+        Atomics.notify(data, 0);
+        await Promise.all(workers.map(worker => worker.terminate()));
+    }
+}
+function processAffinity(pid, proc = fs) {
+    const status = proc.readFileSync('/proc/' + pid + '/status', 'utf8');
+    return /^Cpus_allowed_list:[ \t]*(\S+)/m.exec(status)?.[1];
+}
+function browserAffinity(profile, proc = fs) {
+    const entries = proc.readdirSync('/proc').filter(entry => /^\d+$/.test(entry));
+    for (const entry of entries) {
+        const root = '/proc/' + entry;
+        try {
+            const args = proc.readFileSync(root + '/cmdline').toString().split('\0');
+            if (!args.includes('--user-data-dir=' + profile) || !args.includes('--remote-debugging-pipe') ||
+                args.some(argument => argument.startsWith('--type='))) continue;
+            const executable = path.basename(proc.readlinkSync(root + '/exe'));
+            if (executable === 'chromium' || executable === 'chrome') {
+                const cpus = processAffinity(entry, proc);
+                if (cpus) return cpus;
+            }
+        } catch { continue; }
+    }
+    throw Error('Cannot find the new Chromium process for this test profile');
+}
 // This script is copied into the guest by itself. Keep the mode 6 report
 // reader self-contained and export it for the host-side regression test.
 class SharedImageReport {
@@ -98,6 +241,11 @@ if (require.main !== module) {
     module.exports.checkSampleViewport = checkSampleViewport;
     module.exports.benchmarkEnv = benchmarkEnv;
     module.exports.videoPage = videoPage;
+    module.exports.affinityFixture = affinityFixture;
+    module.exports.installAffinityProbe = installAffinityProbe;
+    module.exports.latencyDistribution = latencyDistribution;
+    module.exports.withAffinityLoad = withAffinityLoad;
+    module.exports.browserAffinity = browserAffinity;
     return;
 }
 const mode = process.argv[2] || 'cn';
@@ -107,6 +255,7 @@ const commands = new Map([
     ['results', '--chromium'], ['uml-results', '--chromium-uml'],
     ['webgl', '--chromium'], ['uml-webgl', '--chromium-uml'],
     ['uml-ahb-video', '--chromium-uml'], ['uml-maxprobe', '--chromium-uml'],
+    ['affinity', '--chromium'], ['uml-affinity', '--chromium-uml'],
     ['uml-default-video', '--chromium-uml'],
     ['uml-webgpu', '--chromium-uml'], ['uml-video', '--chromium-uml'], ['video', '--chromium'],
 ]);
@@ -406,6 +555,42 @@ async function run() {
                 throw Error('UMV1 mode 6 SharedImages not verified');
         }
         if (decoder !== 'MediaCodecVideoDecoder' || String(platform) !== 'true') throw Error('MediaCodec not verified');
+        return;
+    }
+    if (mode === 'affinity' || mode === 'uml-affinity') {
+        const policy = process.env.UML_CHROMIUM_AFFINITY || 'auto';
+        if (!['auto', 'off'].includes(policy)) throw Error('Use UML_CHROMIUM_AFFINITY=auto or off');
+        const initial = processAffinity('self');
+        if (!initial) throw Error('Could not read the runner CPU affinity');
+        const browser = browserAffinity(profile);
+        if (policy === 'auto' && browser !== '1-3') throw Error('Automatic affinity requires at least 5 allowed CPUs and native Wayland');
+        if (policy === 'off' && browser !== initial) throw Error('The browser did not inherit the runner CPU mask');
+        await rpc('Page.navigate', {url:'data:text/html,' + encodeURIComponent(affinityFixture())}, session);
+        for (let attempt = 0; attempt < 16 && !await evaluate('!!document.querySelector("button")'); attempt++) await sleep(100);
+        await waitForViewport();
+        await evaluate('(' + installAffinityProbe.toString() + ')()');
+        const count = 120;
+        const width = Number(process.env.UML_BENCH_BACKGROUND_WORKERS ?? 4);
+        const report = await withAffinityLoad(width, async () => {
+            const position = await evaluate('window.umlAffinity.start()');
+            const started = performance.now();
+            for (let input = 0; input < count; input++) {
+                if (performance.now() - started > 60000) throw Error('Input timing window exceeded one minute');
+                await rpc('Input.dispatchMouseEvent', {type:'mousePressed', button:'left', clickCount:1, ...position}, session);
+                await rpc('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', clickCount:1, ...position}, session);
+                if (input + 1 < count) await sleep(80);
+            }
+            return await evaluate('window.umlAffinity.stop(' + count + ')');
+        });
+        checkSampleViewport(report, minViewportHeight, 'input timing');
+        if (report.inputCount !== count || new Set(report.samples.map(sample => sample.input)).size !== count) {
+            throw Error('Input event count did not match the sample size');
+        }
+        console.log('affinity', JSON.stringify({mode, policy, runnerCpus:initial, browserCpus:browser, inputs:count,
+            handlerMs:latencyDistribution(report.samples.map(sample => sample.handler)),
+            secondRafMs:latencyDistribution(report.samples.map(sample => sample.frame)), frameIntervals:report.frames.length,
+            frameIntervalMs:latencyDistribution(report.frames), framesOver33Ms:report.frames.filter(gap => gap > 33.33).length,
+            framesOver100Ms:report.frames.filter(gap => gap > 100).length, background:report.background}));
         return;
     }
     if (mode === 'uml-maxprobe') {

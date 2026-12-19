@@ -5,6 +5,8 @@ temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 cc -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-parallel.c" -o "$temp/parallel"
 cc -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-parallel-stress.c" -lm -o "$temp/stress"
+cc -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-futex.c" -o "$temp/futex"
+cc -pthread -O2 -Wall -Wextra -Werror "$root/scripts/test-uml-steady.c" -o "$temp/steady"
 workers=$(python3 -c 'import os; print(min(4, len(os.sched_getaffinity(0))))')
 for placement in free pin; do
     timeout 30 "$temp/parallel" "$workers" 1 80000 "$placement"
@@ -17,3 +19,9 @@ if cc -fopenmp -x c -o "$temp/openmp" - <<< 'int main(void) { return 0; }' 2>/de
     timeout 30 "$temp/openmp" "$workers" 1 80000 pin openmp
 fi
 timeout 70 "$temp/stress"
+timeout 70 "$temp/futex"
+timeout 30 "$temp/steady" compute "$workers" 1 80000 pin
+timeout 30 "$temp/steady" cold "$workers" 1 1600 pin 8
+for workload in packed spread syscall revoke; do
+    timeout 30 "$temp/steady" "$workload" "$workers" 1 16 free
+done

@@ -6,6 +6,23 @@ const os = require('node:os');
 const path = require('node:path');
 const SharedImageReport = require('./benchmark-uml-chromium.cjs');
 const {checkViewport, checkSampleViewport, benchmarkEnv, videoPage} = SharedImageReport;
+const {browserAffinity, latencyDistribution, withAffinityLoad} = SharedImageReport;
+const fixtureProfile = '/tmp/affinity-test';
+const processes = {
+    readdirSync: () => ['self', '10', '11', '12', '13'],
+    readFileSync(file) {
+        if (file === '/proc/13/status') return 'Cpus_allowed_list:\t1-3\n';
+        if (file === '/proc/10/cmdline') throw Error('Process already exited');
+        const profile = file === '/proc/11/cmdline' ? fixtureProfile + '-other' : fixtureProfile;
+        const child = file === '/proc/12/cmdline' ? '--type=renderer' : '';
+        return ['chrome', '--user-data-dir=' + profile, '--remote-debugging-pipe', child].join('\0');
+    },
+    readlinkSync: () => '/usr/lib/chromium/chromium',
+};
+assert.equal(browserAffinity(fixtureProfile, processes), '1-3');
+assert.throws(() => browserAffinity('/tmp/missing', processes), /Cannot find/);
+assert.deepEqual(latencyDistribution([2, 1, 3, -0.1]), {p50:1, p95:3, p99:3, max:3});
+for (const invalid of [[], [NaN], [-1]]) assert.throws(() => latencyDistribution(invalid), /Invalid browser clock/);
 for (const override of ['0', '1']) {
     const env = Object.freeze({UML_MEDIACODEC_AHB:override, PATH:'test'});
     assert.deepEqual(benchmarkEnv('uml-default-video', env), {PATH:'test', UML_MEDIACODEC_STATS:'1'});
@@ -106,6 +123,10 @@ async function checkFragments() {
     assert(finished);
 }
 async function checkVideoPage() {
+    await assert.rejects(withAffinityLoad(9, () => ({})), /integer from 0 to 8/);
+    const idle = await withAffinityLoad(0, () => ({inputs:120}));
+    assert.equal(idle.inputs, 120);
+    assert.equal(idle.background.iterationsPerSecond, 0);
     await checkFragments();
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uml-video-test-'));
     let server;

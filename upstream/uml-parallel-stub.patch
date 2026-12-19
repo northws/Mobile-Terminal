@@ -20,17 +20,22 @@ index 23be046b9..cc65ff032 100644
  config NR_CPUS_RANGE_BEGIN
  	int
 diff --git a/arch/um/include/asm/mmu.h b/arch/um/include/asm/mmu.h
-index e88b8155b..2abd99581 100644
+index e88b8155b..4ffae8f1e 100644
 --- a/arch/um/include/asm/mmu.h
 +++ b/arch/um/include/asm/mmu.h
-@@ -14,11 +14,15 @@
+@@ -14,11 +14,20 @@
  typedef struct mm_context {
  	struct mm_id id;
  	struct mutex turnstile;
 +	bool want_workers;
++	bool promoting;
 +	bool rebuild;
 +	bool clear_holes;
 +	bool syncing;
++	bool workers_quiet;
++	unsigned int revocations;
++	unsigned long stop_seq;
++	unsigned long stop_done;
  
  	struct list_head list;
  
@@ -40,11 +45,13 @@ index e88b8155b..2abd99581 100644
  	unsigned long sync_tlb_range_from;
  	unsigned long sync_tlb_range_to;
  
-@@ -36,10 +40,12 @@ typedef struct mm_context {
+@@ -36,10 +45,14 @@ typedef struct mm_context {
  	unsigned int prefault_level;
  } mm_context_t;
  
-+void stop_mm_workers(struct mm_struct *mm);
++void um_tlb_mark_range(struct mm_struct *mm, unsigned long start,
++		       unsigned long end, bool invalidate);
++int um_tlb_sync_workers(struct mm_struct *mm);
 +
  #define INIT_MM_CONTEXT(mm)						\
  	.context = {							\
@@ -55,43 +62,48 @@ index e88b8155b..2abd99581 100644
  
  #endif
 diff --git a/arch/um/include/asm/pgtable.h b/arch/um/include/asm/pgtable.h
-index 88ea84343..81a8161ac 100644
+index 88ea84343..c0041aee0 100644
 --- a/arch/um/include/asm/pgtable.h
 +++ b/arch/um/include/asm/pgtable.h
-@@ -214,10 +214,15 @@ static inline void set_pte(pte_t *pteptr, pte_t pteval)
+@@ -10,6 +10,7 @@
  
- #define PFN_PTE_SHIFT		PAGE_SHIFT
+ #include <asm/page.h>
+ #include <linux/mm_types.h>
++#include <parallel-stats.h>
  
--static inline void um_tlb_mark_sync(struct mm_struct *mm, unsigned long start,
--				    unsigned long end)
-+static inline void um_tlb_mark_range(struct mm_struct *mm, unsigned long start,
-+				     unsigned long end, bool invalidate)
+ #define _PAGE_PRESENT	0x001
+ #define _PAGE_NEEDSYNC	0x002
+@@ -217,17 +218,7 @@ static inline void set_pte(pte_t *pteptr, pte_t pteval)
+ static inline void um_tlb_mark_sync(struct mm_struct *mm, unsigned long start,
+ 				    unsigned long end)
  {
 -	guard(spinlock_irqsave)(&mm->context.sync_tlb_lock);
-+	guard(write_lock_irqsave)(&mm->context.sync_tlb_lock);
-+
-+	if (invalidate && mm->context.id.pool) {
-+		stop_mm_workers(mm);
-+		mm->context.clear_holes = true;
-+	}
- 
- 	if (!mm->context.sync_tlb_range_to) {
- 		mm->context.sync_tlb_range_from = start;
-@@ -230,6 +235,12 @@ static inline void um_tlb_mark_sync(struct mm_struct *mm, unsigned long start,
- 	}
+-
+-	if (!mm->context.sync_tlb_range_to) {
+-		mm->context.sync_tlb_range_from = start;
+-		mm->context.sync_tlb_range_to = end;
+-	} else {
+-		if (start < mm->context.sync_tlb_range_from)
+-			mm->context.sync_tlb_range_from = start;
+-		if (end > mm->context.sync_tlb_range_to)
+-			mm->context.sync_tlb_range_to = end;
+-	}
++	um_tlb_mark_range(mm, start, end, true);
  }
  
-+static inline void um_tlb_mark_sync(struct mm_struct *mm, unsigned long start,
-+				    unsigned long end)
-+{
-+	um_tlb_mark_range(mm, start, end, true);
-+}
-+
  #define set_ptes set_ptes
- static inline void set_ptes(struct mm_struct *mm, unsigned long addr,
- 			    pte_t *ptep, pte_t pte, int nr)
-@@ -245,7 +256,7 @@ static inline void set_ptes(struct mm_struct *mm, unsigned long addr,
- 		pte = __pte(pte_val(pte) + (nr << PFN_PTE_SHIFT));
+@@ -237,15 +228,16 @@ static inline void set_ptes(struct mm_struct *mm, unsigned long addr,
+ 	/* Basically the default implementation */
+ 	size_t length = nr * PAGE_SIZE;
+ 
++	uml_parallel_stat(UML_PARALLEL_MAP_SET_PTES, nr);
+ 	for (;;) {
+ 		set_pte(ptep, pte);
+ 		if (--nr == 0)
+ 			break;
+ 		ptep++;
+-		pte = __pte(pte_val(pte) + (nr << PFN_PTE_SHIFT));
++		pte = __pte(pte_val(pte) + (1UL << PFN_PTE_SHIFT));
  	}
  
 -	um_tlb_mark_sync(mm, addr, addr + length);
@@ -130,18 +142,29 @@ index fcc3c3391..f01113c20 100644
  
  #ifndef __ASSEMBLER__
 diff --git a/arch/um/include/shared/skas/mm_id.h b/arch/um/include/shared/skas/mm_id.h
-index 49d3b8b54..e3d3a885f 100644
+index 49d3b8b54..c1755ee74 100644
 --- a/arch/um/include/shared/skas/mm_id.h
 +++ b/arch/um/include/shared/skas/mm_id.h
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,18 @@
  #include <linux/compiler_types.h>
  
  #define STUB_MAX_FDS 4
 +#define STUB_MAX_WORKERS 8
++#define STUB_MAX_RANGES 8
++
++struct stub_range {
++	unsigned long start;
++	unsigned long end;
++};
++
++struct stub_ranges {
++	unsigned int count;
++	struct stub_range entries[STUB_MAX_RANGES];
++};
  
  struct mm_id {
  	int pid;
-@@ -19,6 +20,13 @@ struct mm_id {
+@@ -19,6 +31,15 @@ struct mm_id {
  	int sock;
  	int syscall_fd_num;
  	int syscall_fd_map[STUB_MAX_FDS];
@@ -150,12 +173,14 @@ index 49d3b8b54..e3d3a885f 100644
 +};
 +
 +struct stub_pool {
++	unsigned long long promotion_ready_at;
 +	unsigned int count;
++	struct stub_ranges dirty;
 +	struct mm_id workers[];
  };
  
  /*
-@@ -38,6 +46,14 @@ struct mutex *__get_turnstile(struct mm_id *mm_id);
+@@ -38,6 +59,18 @@ struct mutex *__get_turnstile(struct mm_id *mm_id);
  void enter_turnstile(struct mm_id *mm_id) __acquires(__get_turnstile(mm_id));
  void exit_turnstile(struct mm_id *mm_id) __releases(__get_turnstile(mm_id));
  
@@ -166,16 +191,115 @@ index 49d3b8b54..e3d3a885f 100644
 +int sync_worker_maps(struct mm_id *leader);
 +void interrupt_stub(struct mm_id *leader);
 +int os_alarm_thread(int pid, int tid);
-+int os_stop_workers(struct mm_id *leader);
++int os_stop_workers(struct mm_id *leader, unsigned int *active);
++void os_wait_stub_stop(const unsigned long *done, unsigned long stop);
 +void os_terminate_stub(int pid, int reap);
 +void os_resume_worker(struct mm_id *worker);
++int stub_queue_map(struct mm_id *id, unsigned long addr, unsigned long len,
++		   int prot, int fd, unsigned long long offset);
++int stub_queue_unmap(struct mm_id *id, unsigned long addr, unsigned long len);
  
  #endif
+diff --git a/arch/um/include/shared/skas/parallel-stats.h b/arch/um/include/shared/skas/parallel-stats.h
+new file mode 100644
+index 000000000..4fb4f76f5
+--- /dev/null
++++ b/arch/um/include/shared/skas/parallel-stats.h
+@@ -0,0 +1,74 @@
++#ifndef __UM_PARALLEL_STATS_H
++#define __UM_PARALLEL_STATS_H
++
++#define UML_PARALLEL_EVENTS(EVENT) \
++	EVENT(PROMOTE_ALLOC_NS, promote_alloc_ns) \
++	EVENT(PROMOTE_CREATE_NS, promote_create_ns) \
++	EVENT(PROMOTE_HANDSHAKE_NS, promote_handshake_ns) \
++	EVENT(PROMOTE_CLEAR_NS, promote_clear_ns) \
++	EVENT(PROMOTE_REPLAY_NS, promote_replay_ns) \
++	EVENT(PROMOTE_FIRST_NS, promote_first_ns) \
++	EVENT(MAP_PTES, map_ptes) \
++	EVENT(MAP_SET_PTES, set_ptes_nr) \
++	EVENT(MAP_DIRTY, map_dirty) \
++	EVENT(MAP_RANGES, map_ranges) \
++	EVENT(MAP_OVERFLOW, map_overflow) \
++	EVENT(MAP_BATCH_COMMANDS, map_batch_commands) \
++	EVENT(MAP_BATCH_FDS, map_batch_fds) \
++	EVENT(MAP_BATCH_FINAL, map_batch_final) \
++	EVENT(MAP_COMMAND_NS, map_command_ns) \
++	EVENT(MAP_FD_NS, map_fd_ns) \
++	EVENT(MAP_FINAL_NS, map_final_ns) \
++	EVENT(MAP_LOCK_NS, map_lock_ns) \
++	EVENT(MAP_WAIT_NS, map_wait_ns) \
++	EVENT(STOP_ACTIVE, stop_active) \
++	EVENT(STOP_NS, stop_ns) \
++	EVENT(STOP_LOCK_NS, stop_lock_ns) \
++	EVENT(STOP_REUSE, stop_reuse) \
++	EVENT(STOP_ERROR, stop_error) \
++	EVENT(RESUME_EARLY, resume_early) \
++	EVENT(RESUME_RETRY, resume_retry) \
++	EVENT(RESUME_COPY, resume_copy) \
++	EVENT(KERNEL_SPIN, kernel_spin) \
++	EVENT(KERNEL_FUTEX, kernel_futex) \
++	EVENT(KERNEL_PARK, kernel_park) \
++	EVENT(KERNEL_WAKE_NS, kernel_wake_ns) \
++	EVENT(STUB_SPIN, stub_spin) \
++	EVENT(STUB_FUTEX, stub_futex) \
++	EVENT(STUB_PARK, stub_park) \
++	EVENT(STUB_WAKE_NS, stub_wake_ns)
++
++#define UML_PARALLEL_ENUM(symbol, name) UML_PARALLEL_##symbol,
++enum uml_parallel_event {
++	UML_PARALLEL_EVENTS(UML_PARALLEL_ENUM)
++	UML_PARALLEL_COUNT,
++};
++#undef UML_PARALLEL_ENUM
++
++extern int uml_parallel_stats;
++unsigned long long uml_parallel_clock(void);
++void uml_parallel_record(enum uml_parallel_event event, unsigned long long value);
++
++static inline int uml_parallel_stats_enabled(void)
++{
++	return __atomic_load_n(&uml_parallel_stats, __ATOMIC_RELAXED);
++}
++
++static inline unsigned long long uml_parallel_now(void)
++{
++	return uml_parallel_stats_enabled() ? uml_parallel_clock() : 0;
++}
++
++static inline void uml_parallel_stat(enum uml_parallel_event event, unsigned long long value)
++{
++	if (uml_parallel_stats_enabled())
++		uml_parallel_record(event, value);
++}
++
++static inline void uml_parallel_elapsed(enum uml_parallel_event event, unsigned long long start)
++{
++	if (start)
++		uml_parallel_record(event, uml_parallel_clock() - start);
++}
++
++#endif
 diff --git a/arch/um/include/shared/skas/stub-data.h b/arch/um/include/shared/skas/stub-data.h
-index 516a77de3..3bb37c200 100644
+index 516a77de3..2189039cc 100644
 --- a/arch/um/include/shared/skas/stub-data.h
 +++ b/arch/um/include/shared/skas/stub-data.h
-@@ -101,6 +101,8 @@ struct stub_init_data {
+@@ -78,6 +78,14 @@ struct stub_spin_state {
+ 	unsigned short backoff;
+ };
+ 
++struct stub_wait_sample {
++	unsigned long long wake_ns;
++	unsigned int futex_calls;
++	unsigned short parks;
++	unsigned char spin;
++	unsigned char valid;
++};
++
+ struct stub_init_data {
+ 	int seccomp;
+ 
+@@ -101,6 +109,8 @@ struct stub_init_data {
  
  	unsigned long signal_handler;
  	unsigned long signal_restorer;
@@ -184,7 +308,7 @@ index 516a77de3..3bb37c200 100644
  };
  
  #define STUB_NEXT_SYSCALL(s) \
-@@ -128,6 +130,7 @@ struct stub_data {
+@@ -128,6 +138,7 @@ struct stub_data {
  	long err;
  
  	int syscall_data_len;
@@ -192,6 +316,61 @@ index 516a77de3..3bb37c200 100644
  
  	/*
  	 * The handoff word, alone in a 64-byte slot. Both sides poll it now
+@@ -170,6 +181,10 @@ struct stub_data {
+ 	unsigned int spin_ticks;
+ 	struct stub_spin_state kern_spin;	/* written by the kernel side only */
+ 	struct stub_spin_state stub_spin;	/* written by the stub only */
++	unsigned int stats_enabled;
++	unsigned int stats_counter_hz;
++	unsigned long grant_ticks;
++	struct stub_wait_sample stub_wait;
+ 
+ 	/* seccomp architecture specific state restore */
+ 	struct stub_data_arch arch_data;
+diff --git a/arch/um/include/shared/skas/stub-futex.h b/arch/um/include/shared/skas/stub-futex.h
+index 43f318dcd..33985284d 100644
+--- a/arch/um/include/shared/skas/stub-futex.h
++++ b/arch/um/include/shared/skas/stub-futex.h
+@@ -43,6 +43,39 @@ stub_futex_hand_over(volatile unsigned int *futex, unsigned int to)
+ 	return stub_futex_xchg(futex, to) & STUB_FUTEX_WAITER;
+ }
+ 
++static __always_inline unsigned long stub_futex_timestamp(void)
++{
++#ifdef __aarch64__
++	__asm__ volatile("isb" ::: "memory");
++#endif
++	return stub_cycles();
++}
++
++static __always_inline void stub_futex_stamp_grant(struct stub_data *data)
++{
++	if (data->stats_counter_hz)
++		data->grant_ticks = stub_futex_timestamp();
++}
++
++static __always_inline unsigned long long stub_futex_grant_ns(struct stub_data *data)
++{
++#ifdef __aarch64__
++	unsigned int frequency = data->stats_counter_hz;
++	unsigned long now, ticks;
++
++	if (!frequency || !data->grant_ticks)
++		return 0;
++	now = stub_futex_timestamp();
++	if (now <= data->grant_ticks)
++		return 0;
++	ticks = now - data->grant_ticks;
++	return (ticks / frequency) * 1000000000ULL +
++	       (ticks % frequency) * 1000000000ULL / frequency;
++#else
++	return 0;
++#endif
++}
++
+ /*
+  * How long this wait may spin, in stub_cycles() ticks. Zero means "go park".
+  */
 diff --git a/arch/um/kernel/exec.c b/arch/um/kernel/exec.c
 index 13812fa97..20fdae7c3 100644
 --- a/arch/um/kernel/exec.c
@@ -218,11 +397,24 @@ index 63b38a3f7..638dbf81d 100644
  	}
  
  	return ret;
+diff --git a/arch/um/kernel/skas/Makefile b/arch/um/kernel/skas/Makefile
+index df602bfee..2eca096cf 100644
+--- a/arch/um/kernel/skas/Makefile
++++ b/arch/um/kernel/skas/Makefile
+@@ -3,7 +3,7 @@
+ # Copyright (C) 2002 - 2007 Jeff Dike (jdike@{addtoit,linux.intel}.com)
+ #
+ 
+-obj-y := stub.o mmu.o process.o syscall.o uaccess.o \
++obj-y := stub.o mmu.o parallel-stats.o process.o syscall.o uaccess.o \
+ 	 stub_exe_embed.o
+ 
+ # Stub executable
 diff --git a/arch/um/kernel/skas/mmu.c b/arch/um/kernel/skas/mmu.c
-index 2ef58ee9b..7c8c98d02 100644
+index 2ef58ee9b..ed6ab6a98 100644
 --- a/arch/um/kernel/skas/mmu.c
 +++ b/arch/um/kernel/skas/mmu.c
-@@ -5,10 +5,14 @@
+@@ -5,15 +5,20 @@
   */
  
  #include <linux/mm.h>
@@ -237,11 +429,34 @@ index 2ef58ee9b..7c8c98d02 100644
  #include <asm/pgalloc.h>
  #include <asm/sections.h>
  #include <asm/mmu_context.h>
-@@ -22,6 +26,18 @@ static_assert(sizeof(struct stub_data) == STUB_DATA_PAGES * UM_KERN_PAGE_SIZE);
+ #include <as-layout.h>
+ #include <os.h>
++#include <parallel-stats.h>
+ #include <skas.h>
+ #include <stub-data.h>
+ 
+@@ -22,6 +27,35 @@ static_assert(sizeof(struct stub_data) == STUB_DATA_PAGES * UM_KERN_PAGE_SIZE);
  
  static spinlock_t mm_list_lock;
  static struct list_head mm_list;
 +static bool parallel_stub;
++static unsigned int parallel_tune __ro_after_init = 3;
++
++static int __init parse_parallel_tune(char *line, int *add)
++{
++	unsigned int value;
++
++	*add = 0;
++	if (kstrtouint(line, 0, &value) || value > 3)
++		return -EINVAL;
++	parallel_tune = value;
++	return 0;
++}
++
++__uml_setup("uml_parallel_tune=", parse_parallel_tune,
++"uml_parallel_tune=0..3\n"
++"    ARM64 UML benchmark mask: 1 uses sparse ranges, 2 checks before copying registers.\n"
++"    Default: 3.\n\n");
 +
 +static int __init parse_parallel_stub(char *line, int *add)
 +{
@@ -256,7 +471,7 @@ index 2ef58ee9b..7c8c98d02 100644
  
  struct mutex *__get_turnstile(struct mm_id *mm_id)
  {
-@@ -40,42 +56,52 @@ void exit_turnstile(struct mm_id *mm_id)
+@@ -40,42 +74,54 @@ void exit_turnstile(struct mm_id *mm_id)
  	mutex_unlock(__get_turnstile(mm_id));
  }
  
@@ -279,6 +494,7 @@ index 2ef58ee9b..7c8c98d02 100644
 +{
 +	struct mm_id *new_id = &ctx->id;
 +	struct stub_pool *pool;
++	unsigned long long started = count ? uml_parallel_now() : 0;
 +	int ret = -ENOMEM;
  
 -	/*
@@ -311,11 +527,12 @@ index 2ef58ee9b..7c8c98d02 100644
 +			pool->count++;
 +		}
  	}
- 
+-
 -	new_id->stack = stack;
 -	new_id->syscall_data_len = 0;
 -	new_id->syscall_fd_num = 0;
--
++	uml_parallel_elapsed(UML_PARALLEL_PROMOTE_ALLOC_NS, started);
+ 
  	scoped_guard(spinlock_irqsave, &mm_list_lock) {
  		/* Insert into list, used for lookups when the child dies */
 -		list_add(&mm->context.list, &mm_list);
@@ -334,7 +551,7 @@ index 2ef58ee9b..7c8c98d02 100644
  		goto out_free;
  	}
  
-@@ -85,11 +111,19 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
+@@ -85,11 +131,19 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
  	return 0;
  
   out_free:
@@ -355,7 +572,7 @@ index 2ef58ee9b..7c8c98d02 100644
  /*
   * A stub that has been killed but not yet reaped, and the resources that
   * cannot be released until the host says it is gone. destroy_context() cannot
-@@ -101,12 +135,13 @@ struct dying_stub {
+@@ -101,12 +155,13 @@ struct dying_stub {
  	int pid;
  	unsigned long stack;
  	int sock;
@@ -370,7 +587,7 @@ index 2ef58ee9b..7c8c98d02 100644
  {
  	struct dying_stub *d, *tmp;
  
-@@ -117,15 +152,15 @@ static void reap_dying_stub(pid_t pid)
+@@ -117,15 +172,15 @@ static void reap_dying_stub(pid_t pid)
  		if (d->sock)
  			os_close_file(d->sock);
  		free_pages(d->stack, ilog2(STUB_DATA_PAGES));
@@ -390,7 +607,7 @@ index 2ef58ee9b..7c8c98d02 100644
  	/*
  	 * If init_new_context wasn't called, this will be
  	 * zero, resulting in a kill(0), which will result in the
-@@ -140,9 +175,6 @@ void destroy_context(struct mm_struct *mm)
+@@ -140,9 +195,6 @@ void destroy_context(struct mm_struct *mm)
  		return;
  	}
  
@@ -400,7 +617,7 @@ index 2ef58ee9b..7c8c98d02 100644
  	/*
  	 * Killing a stub is cheap; waiting for it to die is not, and this path
  	 * runs twice for every guest execve. os_kill_ptraced_process() with
-@@ -163,31 +195,211 @@ void destroy_context(struct mm_struct *mm)
+@@ -163,31 +215,330 @@ void destroy_context(struct mm_struct *mm)
  	 * registered at all (see arch/um/os-Linux/signal.c), so there is nobody
  	 * to hand to and the synchronous path stays.
  	 */
@@ -484,27 +701,121 @@ index 2ef58ee9b..7c8c98d02 100644
 +	}
 +}
 +
-+void stop_mm_workers(struct mm_struct *mm)
++static void record_dirty_range(struct stub_ranges *ranges, unsigned long start,
++			       unsigned long end)
 +{
-+	struct mm_id *leader = &mm->context.id;
-+	int err = os_stop_workers(leader);
++	unsigned int first = 0, after, count = ranges->count;
++	struct stub_range *entries = ranges->entries;
 +
-+	if (err) {
-+		pr_warn_ratelimited("UML worker stop failed (%d), terminating stub\n", err);
-+		abort_stub(leader);
++	if (count > STUB_MAX_RANGES)
++		return;
++	while (first < count && entries[first].end < start)
++		first++;
++	after = first;
++	while (after < count && entries[after].start <= end) {
++		start = min(start, entries[after].start);
++		end = max(end, entries[after].end);
++		after++;
 +	}
++	ranges->count = count - (after - first) + 1;
++	if (ranges->count > STUB_MAX_RANGES)
++		return;
++	if (first + 1 != after && after < count)
++		memmove(&entries[first + 1], &entries[after], (count - after) * sizeof(*entries));
++	entries[first] = (struct stub_range){ start, end };
++}
++
++void um_tlb_mark_range(struct mm_struct *mm, unsigned long start,
++		       unsigned long end, bool invalidate)
++{
++	struct mm_context *ctx = &mm->context;
++	unsigned long seq = 0;
++	bool send = false, wait = false, reuse = false, wake;
++	unsigned long long locked = 0, stopping;
++	unsigned int active = 0;
++	int err;
++
++	scoped_guard(write_lock_irqsave, &ctx->sync_tlb_lock) {
++		struct stub_pool *pool = ctx->id.pool;
++
++		if (invalidate && pool)
++			locked = uml_parallel_now();
++		if (!ctx->sync_tlb_range_to) {
++			ctx->sync_tlb_range_from = start;
++			WRITE_ONCE(ctx->sync_tlb_range_to, end);
++		} else {
++			ctx->sync_tlb_range_from = min(ctx->sync_tlb_range_from, start);
++			WRITE_ONCE(ctx->sync_tlb_range_to, max(ctx->sync_tlb_range_to, end));
++		}
++		if (!pool)
++			return;
++		if (!invalidate) {
++			if ((parallel_tune & 1) && !ctx->clear_holes && !ctx->rebuild)
++				record_dirty_range(&pool->dirty, start, end);
++			return;
++		}
++		ctx->clear_holes = true;
++		if (ctx->workers_quiet) {
++			reuse = true;
++		} else {
++			wait = true;
++			preempt_disable();
++			if (!ctx->revocations) {
++				ctx->stop_seq++;
++				send = true;
++			}
++			seq = ctx->stop_seq;
++			WRITE_ONCE(ctx->revocations, ctx->revocations + 1);
++		}
++	}
++	uml_parallel_elapsed(UML_PARALLEL_STOP_LOCK_NS, locked);
++	if (reuse)
++		uml_parallel_stat(UML_PARALLEL_STOP_REUSE, 1);
++	if (!wait)
++		return;
++
++	stopping = uml_parallel_now();
++	if (send) {
++		err = os_stop_workers(&ctx->id, &active);
++		if (err) {
++			uml_parallel_stat(UML_PARALLEL_STOP_ERROR, 1);
++			pr_warn_ratelimited("UML worker stop failed (%d), terminating stub\n", err);
++			abort_stub(&ctx->id);
++		}
++		uml_parallel_stat(UML_PARALLEL_STOP_ACTIVE, active);
++	} else {
++		os_wait_stub_stop(&ctx->stop_done, seq);
++	}
++	uml_parallel_elapsed(UML_PARALLEL_STOP_NS, stopping);
++
++	scoped_guard(write_lock_irqsave, &ctx->sync_tlb_lock) {
++		if (send) {
++			ctx->workers_quiet = true;
++			smp_store_release(&ctx->stop_done, seq);
++		}
++		wake = ctx->revocations == 1;
++		smp_store_release(&ctx->revocations, ctx->revocations - 1);
++	}
++	if (wake) {
++		smp_mb();
++		wake_up_var(&ctx->revocations);
++	}
++	preempt_enable();
 +}
 +
 +static int promote_stub(struct mm_struct *mm)
 +{
 +	struct mm_context *ctx = &mm->context;
 +	struct mm_context replacement = {};
++	unsigned long long clear;
 +	int err;
 +
 +	err = start_stub(&replacement, nr_cpu_ids);
 +	if (err)
 +		return err;
++	clear = uml_parallel_now();
 +	err = syscall_stub_flush(&replacement.id);
++	uml_parallel_elapsed(UML_PARALLEL_PROMOTE_CLEAR_NS, clear);
 +	if (!err) {
 +		guard(write_lock_irqsave)(&ctx->sync_tlb_lock);
 +		guard(spinlock)(&mm_list_lock);
@@ -517,7 +828,8 @@ index 2ef58ee9b..7c8c98d02 100644
 +			swap(ctx->id, replacement.id);
 +			ctx->rebuild = true;
 +			ctx->sync_tlb_range_from = 0;
-+			ctx->sync_tlb_range_to = TASK_SIZE;
++			WRITE_ONCE(ctx->sync_tlb_range_to, TASK_SIZE);
++			pool->promotion_ready_at = uml_parallel_now();
 +			smp_store_release(&ctx->id.pool, pool);
 +		}
 +	}
@@ -531,13 +843,27 @@ index 2ef58ee9b..7c8c98d02 100644
 +	struct stub_pool *pool = smp_load_acquire(&leader->pool);
 +
 +	if (!pool) {
-+		enter_turnstile(leader);
++		struct mm_context *ctx = &mm->context;
++
++		for (;;) {
++			wait_var_event(&ctx->promoting, !smp_load_acquire(&ctx->promoting));
++			enter_turnstile(leader);
++			if (!ctx->promoting)
++				break;
++			exit_turnstile(leader);
++		}
 +		if (!leader->pool && parallel_stub && READ_ONCE(mm->context.want_workers) &&
 +		    num_online_cpus() > 1) {
 +			int err;
 +
 +			WRITE_ONCE(mm->context.want_workers, false);
++			WRITE_ONCE(ctx->promoting, true);
++			exit_turnstile(leader);
 +			err = promote_stub(mm);
++			enter_turnstile(leader);
++			smp_store_release(&ctx->promoting, false);
++			smp_mb();
++			wake_up_var(&ctx->promoting);
 +			if (err) {
 +				pr_warn_ratelimited("UML worker startup failed (%d), keeping serial stub\n", err);
 +				DO_ONCE_LITE(os_info, "UML workers: serial fallback\n");
@@ -551,6 +877,10 @@ index 2ef58ee9b..7c8c98d02 100644
 +			return leader;
 +		exit_turnstile(leader);
 +	}
++	if ((parallel_tune & 2) &&
++	    (READ_ONCE(mm->context.sync_tlb_range_to) || READ_ONCE(mm->context.syncing) ||
++	     READ_ONCE(mm->context.revocations)))
++		return NULL;
 +	preempt_disable();
 +	return &pool->workers[raw_smp_processor_id()];
 +}
@@ -562,8 +892,10 @@ index 2ef58ee9b..7c8c98d02 100644
 +	guard(read_lock_irqsave)(&ctx->sync_tlb_lock);
 +	if (READ_ONCE(leader->pid) < 2)
 +		return -ESRCH;
-+	if (ctx->sync_tlb_range_to || ctx->syncing)
++	if (ctx->sync_tlb_range_to || ctx->syncing || ctx->revocations)
 +		return -EAGAIN;
++	if (unlikely(uml_parallel_stats_enabled()) && READ_ONCE(leader->pool->promotion_ready_at))
++		uml_parallel_elapsed(UML_PARALLEL_PROMOTE_FIRST_NS, xchg(&leader->pool->promotion_ready_at, 0));
 +	os_resume_worker(worker);
 +	return 0;
 +}
@@ -585,16 +917,20 @@ index 2ef58ee9b..7c8c98d02 100644
 +			WRITE_ONCE(ctx->syncing, true);
 +	}
 +	if (wait) {
++		unsigned long long start = uml_parallel_now();
++
 +		wait_var_event(&ctx->syncing, !smp_load_acquire(&ctx->syncing));
++		uml_parallel_elapsed(UML_PARALLEL_MAP_WAIT_NS, start);
 +		return 0;
 +	}
-+	err = um_tlb_sync(mm);
-+	if (!err)
-+		err = syscall_stub_flush(leader);
++	err = um_tlb_sync_workers(mm);
 +	if (err)
 +		abort_stub(leader);
-+	scoped_guard(write_lock_irqsave, &ctx->sync_tlb_lock)
++	scoped_guard(write_lock_irqsave, &ctx->sync_tlb_lock) {
++		if (!ctx->revocations && !ctx->sync_tlb_range_to)
++			ctx->workers_quiet = false;
 +		smp_store_release(&ctx->syncing, false);
++	}
 +	smp_mb();
 +	wake_up_var(&ctx->syncing);
 +	return err;
@@ -627,7 +963,7 @@ index 2ef58ee9b..7c8c98d02 100644
  }
  
  static irqreturn_t mm_sigchld_irq(int irq, void* dev)
-@@ -204,7 +416,8 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
+@@ -204,7 +555,8 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
  		 * search below is for a stub that died without being asked to,
  		 * and a handed-over one is no longer on mm_list to be found.
  		 */
@@ -637,7 +973,7 @@ index 2ef58ee9b..7c8c98d02 100644
  
  		/*
  		* A child died, check if we have an MM with the PID. This is
-@@ -213,33 +426,10 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
+@@ -213,33 +565,10 @@ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
  		* See wait_stub_done_seccomp for more details.
  		*/
  		list_for_each_entry(mm_context, &mm_list, list) {
@@ -673,7 +1009,7 @@ index 2ef58ee9b..7c8c98d02 100644
  
  				/*
  				 * NOTE: Currently executing syscalls by
-@@ -273,6 +463,12 @@ static int __init init_child_tracking(void)
+@@ -273,6 +602,12 @@ static int __init init_child_tracking(void)
  
  	spin_lock_init(&mm_list_lock);
  	INIT_LIST_HEAD(&mm_list);
@@ -686,8 +1022,185 @@ index 2ef58ee9b..7c8c98d02 100644
  
  	err = request_irq(SIGCHLD_IRQ, mm_sigchld_irq, 0, "SIGCHLD", NULL);
  	if (err < 0)
+diff --git a/arch/um/kernel/skas/parallel-stats.c b/arch/um/kernel/skas/parallel-stats.c
+new file mode 100644
+index 000000000..e9957b710
+--- /dev/null
++++ b/arch/um/kernel/skas/parallel-stats.c
+@@ -0,0 +1,171 @@
++#include <linux/cpumask.h>
++#include <linux/log2.h>
++#include <linux/math64.h>
++#include <linux/percpu.h>
++#include <linux/proc_fs.h>
++#include <linux/reboot.h>
++#include <linux/seq_file.h>
++#include <linux/seqlock.h>
++
++#include <init.h>
++#include <os.h>
++#include <parallel-stats.h>
++
++#define UML_PARALLEL_STATS_BINS 34
++
++struct uml_parallel_sample {
++	u64 count, sum, max;
++	u64 bins[UML_PARALLEL_STATS_BINS];
++};
++
++struct uml_parallel_cpu_stats {
++	seqcount_t sequence;
++	struct uml_parallel_sample events[UML_PARALLEL_COUNT];
++};
++
++static struct uml_parallel_cpu_stats __percpu *cpu_stats;
++int uml_parallel_stats __ro_after_init;
++
++#define UML_PARALLEL_NAME(symbol, name) [UML_PARALLEL_##symbol] = #name,
++static const char * const event_name[] = { UML_PARALLEL_EVENTS(UML_PARALLEL_NAME) };
++#undef UML_PARALLEL_NAME
++
++static int __init setup_parallel_stats(char *line, int *add)
++{
++	bool enable;
++	int err = kstrtobool(line, &enable);
++
++	*add = 0;
++	if (!err)
++		uml_parallel_stats = enable && IS_ENABLED(CONFIG_UML_ARM64);
++	return err;
++}
++
++__uml_setup("uml_parallel_metrics=1=", setup_parallel_stats,
++"uml_parallel_metrics=1=0|1\n"
++"    Aggregate experimental UML handoff and mapping diagnostics. Default: 0.\n\n");
++
++unsigned long long uml_parallel_clock(void)
++{
++	return os_nsecs();
++}
++
++void uml_parallel_record(enum uml_parallel_event event, unsigned long long value)
++{
++	struct uml_parallel_cpu_stats *cpu;
++	struct uml_parallel_sample *sample;
++	unsigned int bin;
++	unsigned long flags;
++
++	if (!cpu_stats)
++		return;
++	bin = min_t(unsigned int, fls64(value), UML_PARALLEL_STATS_BINS - 1);
++	cpu = get_cpu_ptr(cpu_stats);
++	local_irq_save(flags);
++	write_seqcount_begin(&cpu->sequence);
++	sample = &cpu->events[event];
++	sample->count++;
++	sample->sum += value;
++	sample->max = max_t(u64, sample->max, value);
++	sample->bins[bin]++;
++	write_seqcount_end(&cpu->sequence);
++	local_irq_restore(flags);
++	put_cpu_ptr(cpu);
++}
++
++static void read_sample(int cpu, int event, struct uml_parallel_sample *sample)
++{
++	struct uml_parallel_cpu_stats *source = per_cpu_ptr(cpu_stats, cpu);
++	unsigned int seq;
++
++	do {
++		seq = read_seqcount_begin(&source->sequence);
++		*sample = source->events[event];
++	} while (read_seqcount_retry(&source->sequence, seq));
++}
++
++static u64 bin_upper_bound(unsigned int index, u64 max)
++{
++	return index == UML_PARALLEL_STATS_BINS - 1 ? max : min_t(u64, (1ULL << index) - 1, max);
++}
++
++static u64 percentile_upper_bound(const struct uml_parallel_sample *sample, u64 target)
++{
++	u64 cumulative = 0;
++
++	for (unsigned int index = 0; index < UML_PARALLEL_STATS_BINS; index++) {
++		cumulative += sample->bins[index];
++		if (cumulative >= target)
++			return bin_upper_bound(index, sample->max);
++	}
++	return sample->max;
++}
++
++static int show_parallel_stats(struct seq_file *seq, void *unused)
++{
++	struct uml_parallel_sample sample;
++	int cpu;
++
++	seq_puts(seq, "cpu event count sum max histogram_upper_bound:count\n");
++	for_each_possible_cpu(cpu) {
++		for (int event = 0; event < UML_PARALLEL_COUNT; event++) {
++			read_sample(cpu, event, &sample);
++			if (!sample.count)
++				continue;
++			seq_printf(seq, "%d %s %llu %llu %llu", cpu, event_name[event],
++				   sample.count, sample.sum, sample.max);
++			for (unsigned int index = 0; index < UML_PARALLEL_STATS_BINS; index++) {
++				if (sample.bins[index])
++					seq_printf(seq, " %llu:%llu", bin_upper_bound(index, sample.max),
++						   sample.bins[index]);
++			}
++			seq_putc(seq, '\n');
++		}
++	}
++	return 0;
++}
++
++static int print_parallel_stats(struct notifier_block *notifier, unsigned long action, void *data)
++{
++	for (int event = 0; event < UML_PARALLEL_COUNT; event++) {
++		struct uml_parallel_sample total = {}, sample;
++		int cpu;
++
++		for_each_possible_cpu(cpu) {
++			read_sample(cpu, event, &sample);
++			total.count += sample.count;
++			total.sum += sample.sum;
++			total.max = max(total.max, sample.max);
++			for (unsigned int index = 0; index < UML_PARALLEL_STATS_BINS; index++)
++				total.bins[index] += sample.bins[index];
++		}
++		if (total.count)
++			pr_info("UML parallel stats: %s n=%llu sum=%llu max=%llu p95_le=%llu p99_le=%llu\n",
++				event_name[event], total.count, total.sum, total.max,
++				percentile_upper_bound(&total, total.count - div_u64(total.count, 20)),
++				percentile_upper_bound(&total, total.count - div_u64(total.count, 100)));
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block parallel_stats_notifier = {
++	.notifier_call = print_parallel_stats,
++};
++
++static int __init init_parallel_stats(void)
++{
++	int cpu;
++
++	if (!uml_parallel_stats_enabled())
++		return 0;
++	cpu_stats = alloc_percpu(struct uml_parallel_cpu_stats);
++	if (!cpu_stats) {
++		uml_parallel_stats = 0;
++		return -ENOMEM;
++	}
++	for_each_possible_cpu(cpu)
++		seqcount_init(&per_cpu_ptr(cpu_stats, cpu)->sequence);
++	proc_create_single("uml_parallel_stats", 0400, NULL, show_parallel_stats);
++	return register_reboot_notifier(&parallel_stats_notifier);
++}
++late_initcall(init_parallel_stats);
 diff --git a/arch/um/kernel/skas/stub.c b/arch/um/kernel/skas/stub.c
-index c98b295a2..cdeddfacd 100644
+index c98b295a2..67a93a118 100644
 --- a/arch/um/kernel/skas/stub.c
 +++ b/arch/um/kernel/skas/stub.c
 @@ -32,9 +32,8 @@
@@ -722,8 +1235,13 @@ index c98b295a2..cdeddfacd 100644
  
  	trap_myself();
  }
-@@ -117,6 +121,10 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+@@ -115,8 +119,15 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 	int num_fds;
+ 	unsigned long budget;
  	unsigned int futex_val;
++	unsigned int futex_calls;
++	unsigned int parks;
++	unsigned int spin_result;
  	long res;
  
 +#ifdef __aarch64__
@@ -733,16 +1251,63 @@ index c98b295a2..cdeddfacd 100644
  	d->signal = sig;
  	d->si_offset = (unsigned long)info - (unsigned long)&d->sigstack[0];
  	d->mctx_offset = (unsigned long)&uc->uc_mcontext - (unsigned long)&d->sigstack[0];
-@@ -180,6 +188,8 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+@@ -125,6 +136,9 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 	stub_seccomp_save_state(&d->arch_data);
+ 
+ restart_wait:
++	futex_calls = 0;
++	parks = 0;
++	stub_futex_stamp_grant(d);
+ 	/*
+ 	 * Hand the word to the kernel. The exchange's release ordering
+ 	 * publishes everything written above (signal, offsets, arch state)
+@@ -147,9 +161,13 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 	 */
+ 	budget = stub_futex_spin_budget(&d->stub_spin, d->spin_ticks);
+ 	futex_val = stub_futex_spin(&d->futex, FUTEX_IN_KERN, budget);
+-	if (budget)
+-		stub_futex_spin_result(&d->stub_spin,
+-				       STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_CHILD);
++	spin_result = 0;
++	if (budget) {
++		int hit = STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_CHILD;
++
++		spin_result = 1 + hit;
++		stub_futex_spin_result(&d->stub_spin, hit);
++	}
+ 
+ 	if (STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_KERN) {
+ 		/*
+@@ -172,6 +190,10 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 			 */
+ 			res = stub_syscall4(__NR_futex, (unsigned long)&d->futex,
+ 					    FUTEX_WAIT, futex_val, 0);
++			if (d->stats_enabled) {
++				futex_calls++;
++				parks += res == 0;
++			}
+ 			if (res < 0 && res != -EINTR && res != -EAGAIN)
+ 				stub_syscall1(__NR_exit_group, 1);
+ 
+@@ -179,7 +201,17 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 		}
  	}
  
++	if (d->stats_enabled) {
++		d->stub_wait.wake_ns = parks ? stub_futex_grant_ns(d) : 0;
++		d->stub_wait.futex_calls = futex_calls;
++		d->stub_wait.parks = parks;
++		d->stub_wait.spin = spin_result;
++		d->stub_wait.valid = 1;
++	}
++
  	if (d->syscall_data_len) {
 +		msghdr.msg_controllen = sizeof(ctrl);
 +		msghdr.msg_flags = 0;
  		/* Read passed FDs (if any) */
  		do {
  			res = stub_syscall3(__NR_recvmsg, 0, (unsigned long)&msghdr, 0);
-@@ -197,7 +207,7 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+@@ -197,7 +229,7 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
  			num_fds = (fd_msg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
  
  		/* Try running queued syscalls. */
@@ -867,6 +1432,252 @@ index 254207f55..ba3473750 100644
  
  		/* Fall through, the exit syscall will cause SIGSYS */
  	} else {
+diff --git a/arch/um/kernel/skas/uaccess.c b/arch/um/kernel/skas/uaccess.c
+index caef1deef..5955612b1 100644
+--- a/arch/um/kernel/skas/uaccess.c
++++ b/arch/um/kernel/skas/uaccess.c
+@@ -14,12 +14,11 @@
+ #include <asm/futex.h>
+ #include <os.h>
+ 
+-pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
++static pmd_t *virt_to_pmd(struct mm_struct *mm, unsigned long addr)
+ {
+ 	pgd_t *pgd;
+ 	p4d_t *p4d;
+ 	pud_t *pud;
+-	pmd_t *pmd;
+ 
+ 	if (mm == NULL)
+ 		return NULL;
+@@ -36,8 +35,14 @@ pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
+ 	if (!pud_present(*pud))
+ 		return NULL;
+ 
+-	pmd = pmd_offset(pud, addr);
+-	if (!pmd_present(*pmd))
++	return pmd_offset(pud, addr);
++}
++
++pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
++{
++	pmd_t *pmd = virt_to_pmd(mm, addr);
++
++	if (!pmd || !pmd_present(*pmd))
+ 		return NULL;
+ 
+ 	return pte_offset_kernel(pmd, addr);
+@@ -231,6 +236,92 @@ long strnlen_user(const char __user *str, long len)
+ }
+ EXPORT_SYMBOL(strnlen_user);
+ 
++struct futex_word_map {
++	struct mm_struct *mm;
++	spinlock_t *ptl;
++	pte_t *ptep;
++	u32 *word;
++};
++
++static int map_futex_word(u32 __user *address, struct futex_word_map *map)
++{
++	struct mm_struct *mm = current->mm;
++	unsigned long addr = (unsigned long)address;
++	struct vm_area_struct *vma;
++	pmd_t *pmd;
++	pte_t pte;
++
++	if (!mm || !IS_ALIGNED(addr, sizeof(*address)) || !access_ok(address, sizeof(*address)))
++		return -EFAULT;
++	if (!mmap_read_trylock(mm))
++		return -EAGAIN;
++	vma = vma_lookup(mm, addr);
++	if (!vma || !(vma->vm_flags & VM_WRITE))
++		goto out_unlock;
++	pmd = virt_to_pmd(mm, addr);
++	if (!pmd)
++		goto out_unlock;
++	map->ptep = pte_offset_map_lock(mm, pmd, addr, &map->ptl);
++	if (!map->ptep)
++		goto out_unlock;
++	pte = ptep_get(map->ptep);
++	if (!pte_present(pte) || !pte_write(pte) || !pfn_valid(pte_pfn(pte)))
++		goto out_unmap;
++	map->mm = mm;
++	map->word = kmap_local_page(pte_page(pte)) + offset_in_page(addr);
++	return 0;
++
++out_unmap:
++	pte_unmap_unlock(map->ptep, map->ptl);
++out_unlock:
++	mmap_read_unlock(mm);
++	return -EFAULT;
++}
++
++static void unmap_futex_word(const struct futex_word_map *map)
++{
++	kunmap_local(map->word);
++	pte_unmap_unlock(map->ptep, map->ptl);
++	mmap_read_unlock(map->mm);
++}
++
++static int apply_futex_op(int op, u32 arg, u32 *word, int *oval)
++{
++	u32 old = READ_ONCE(*word);
++
++	for (unsigned int tries = 0; tries < 128; tries++) {
++		u32 new, cur;
++
++		switch (op) {
++		case FUTEX_OP_SET:
++			new = arg;
++			break;
++		case FUTEX_OP_ADD:
++			new = old + arg;
++			break;
++		case FUTEX_OP_OR:
++			new = old | arg;
++			break;
++		case FUTEX_OP_ANDN:
++			new = old & ~arg;
++			break;
++		case FUTEX_OP_XOR:
++			new = old ^ arg;
++			break;
++		default:
++			return -ENOSYS;
++		}
++
++		cur = cmpxchg(word, old, new);
++		if (cur == old) {
++			*oval = old;
++			return 0;
++		}
++		old = cur;
++	}
++	return -EAGAIN;
++}
++
+ /**
+  * arch_futex_atomic_op_inuser() - Atomic arithmetic operation with constant
+  *			  argument and comparison of the previous
+@@ -250,64 +341,13 @@ EXPORT_SYMBOL(strnlen_user);
+ 
+ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
+ {
+-	int oldval, ret;
+-	struct page *page;
+-	unsigned long addr = (unsigned long) uaddr;
+-	pte_t *pte;
+-
+-	ret = -EFAULT;
+-	if (!access_ok(uaddr, sizeof(*uaddr)))
+-		return -EFAULT;
+-	preempt_disable();
+-	pte = maybe_map(addr, 1);
+-	if (pte == NULL)
+-		goto out_inuser;
+-
+-	page = pte_page(*pte);
+-#ifdef CONFIG_64BIT
+-	pagefault_disable();
+-	addr = (unsigned long) page_address(page) +
+-			(((unsigned long) addr) & ~PAGE_MASK);
+-#else
+-	addr = (unsigned long) kmap_atomic(page) +
+-		((unsigned long) addr & ~PAGE_MASK);
+-#endif
+-	uaddr = (u32 *) addr;
+-	oldval = *uaddr;
+-
+-	ret = 0;
+-
+-	switch (op) {
+-	case FUTEX_OP_SET:
+-		*uaddr = oparg;
+-		break;
+-	case FUTEX_OP_ADD:
+-		*uaddr += oparg;
+-		break;
+-	case FUTEX_OP_OR:
+-		*uaddr |= oparg;
+-		break;
+-	case FUTEX_OP_ANDN:
+-		*uaddr &= ~oparg;
+-		break;
+-	case FUTEX_OP_XOR:
+-		*uaddr ^= oparg;
+-		break;
+-	default:
+-		ret = -ENOSYS;
+-	}
+-#ifdef CONFIG_64BIT
+-	pagefault_enable();
+-#else
+-	kunmap_atomic((void *)addr);
+-#endif
+-
+-out_inuser:
+-	preempt_enable();
+-
+-	if (ret == 0)
+-		*oval = oldval;
++	struct futex_word_map map;
++	int ret = map_futex_word(uaddr, &map);
+ 
++	if (ret)
++		return ret;
++	ret = apply_futex_op(op, oparg, map.word, oval);
++	unmap_futex_word(&map);
+ 	return ret;
+ }
+ EXPORT_SYMBOL(arch_futex_atomic_op_inuser);
+@@ -330,39 +370,13 @@ EXPORT_SYMBOL(arch_futex_atomic_op_inuser);
+ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
+ 			      u32 oldval, u32 newval)
+ {
+-	struct page *page;
+-	pte_t *pte;
+-	int ret = -EFAULT;
+-
+-	if (!access_ok(uaddr, sizeof(*uaddr)))
+-		return -EFAULT;
++	struct futex_word_map map;
++	int ret = map_futex_word(uaddr, &map);
+ 
+-	preempt_disable();
+-	pte = maybe_map((unsigned long) uaddr, 1);
+-	if (pte == NULL)
+-		goto out_inatomic;
+-
+-	page = pte_page(*pte);
+-#ifdef CONFIG_64BIT
+-	pagefault_disable();
+-	uaddr = page_address(page) + (((unsigned long) uaddr) & ~PAGE_MASK);
+-#else
+-	uaddr = kmap_atomic(page) + ((unsigned long) uaddr & ~PAGE_MASK);
+-#endif
+-
+-	*uval = *uaddr;
+-
+-	ret = cmpxchg(uaddr, oldval, newval);
+-
+-#ifdef CONFIG_64BIT
+-	pagefault_enable();
+-#else
+-	kunmap_atomic(uaddr);
+-#endif
+-	ret = 0;
+-
+-out_inatomic:
+-	preempt_enable();
+-	return ret;
++	if (ret)
++		return ret;
++	*uval = cmpxchg(map.word, oldval, newval);
++	unmap_futex_word(&map);
++	return 0;
+ }
+ EXPORT_SYMBOL(futex_atomic_cmpxchg_inatomic);
 diff --git a/arch/um/kernel/smp.c b/arch/um/kernel/smp.c
 index 6890b3bc1..b397829e6 100644
 --- a/arch/um/kernel/smp.c
@@ -902,57 +1713,182 @@ index b344a36b4..886d4a46f 100644
  	evt->event_handler(evt);
  
 diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
-index 1f175716b..79de4173c 100644
+index 1f175716b..76ad02451 100644
 --- a/arch/um/kernel/tlb.c
 +++ b/arch/um/kernel/tlb.c
-@@ -17,6 +17,8 @@
+@@ -6,17 +6,24 @@
+ #include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/sched/signal.h>
++#include <linux/wait_bit.h>
+ 
+ #include <asm/tlbflush.h>
+ #include <asm/mmu_context.h>
+ #include <as-layout.h>
+ #include <mem_user.h>
+ #include <os.h>
++#include <parallel-stats.h>
+ #include <skas.h>
+ #include <kern_util.h>
  
  struct vm_ops {
  	struct mm_id *mm_idp;
 +	bool rebuild;
 +	bool clear_holes;
++	bool bounded;
++	unsigned int examined, changed;
++	unsigned long cursor;
  
  	int (*mmap)(struct mm_id *mm_idp,
  		    unsigned long virt, unsigned long len, int prot,
-@@ -56,7 +58,7 @@ static inline int update_pte_range(pmd_t *pmd, unsigned long addr,
+@@ -56,11 +63,16 @@ static inline int update_pte_range(pmd_t *pmd, unsigned long addr,
  
  	pte = pte_offset_kernel(pmd, addr);
  	do {
 -		if (!pte_needsync(*pte))
++		if (ops->bounded && ops->examined++ == 1024) {
++			ops->examined--;
++			ops->cursor = addr;
++			return -EINPROGRESS;
++		}
 +		if (!pte_needsync(*pte) && !(pte_present(*pte) ? ops->rebuild : ops->clear_holes))
  			continue;
  
  		if (pte_present(*pte)) {
-@@ -100,7 +102,7 @@ static inline int update_pmd_range(pud_t *pud, unsigned long addr,
+-			__u64 offset;
++			__u64 offset = 0;
+ 			unsigned long phys = pte_val(*pte) & PAGE_MASK;
+ 			int fd = phys_mapping(phys, &offset);
+ 			int r, w, x, prot;
+@@ -83,8 +95,14 @@ static inline int update_pte_range(pmd_t *pmd, unsigned long addr,
+ 		} else
+ 			ret = ops->unmap(ops->mm_idp, addr, PAGE_SIZE);
+ 
++		if (ret) {
++			ops->cursor = addr;
++			return ret;
++		}
++		if (ops->bounded)
++			ops->changed++;
+ 		*pte = pte_mkuptodate(*pte);
+-	} while (pte++, addr += PAGE_SIZE, ((addr < end) && !ret));
++	} while (pte++, addr += PAGE_SIZE, addr < end);
+ 	return ret;
+ }
+ 
+@@ -98,15 +116,20 @@ static inline int update_pmd_range(pud_t *pud, unsigned long addr,
+ 
+ 	pmd = pmd_offset(pud, addr);
  	do {
++		pmd_t entry = READ_ONCE(*pmd);
++
  		next = pmd_addr_end(addr, end);
- 		if (!pmd_present(*pmd)) {
+-		if (!pmd_present(*pmd)) {
 -			if (pmd_needsync(*pmd)) {
-+			if (pmd_needsync(*pmd) || ops->clear_holes) {
++		if (!pmd_present(entry)) {
++			if (pmd_needsync(entry) || ops->clear_holes) {
  				ret = ops->unmap(ops->mm_idp, addr,
  						 next - addr);
- 				pmd_mkuptodate(*pmd);
-@@ -123,7 +125,7 @@ static inline int update_pud_range(p4d_t *p4d, unsigned long addr,
+-				pmd_mkuptodate(*pmd);
++				if (ret)
++					ops->cursor = addr;
++				else if (!ops->bounded)
++					pmd_mkuptodate(*pmd);
+ 			}
+-		}
+-		else ret = update_pte_range(pmd, addr, next, ops);
++		} else
++			ret = update_pte_range(ops->bounded ? &entry : pmd, addr, next, ops);
+ 	} while (pmd++, addr = next, ((addr < end) && !ret));
+ 	return ret;
+ }
+@@ -121,15 +144,20 @@ static inline int update_pud_range(p4d_t *p4d, unsigned long addr,
+ 
+ 	pud = pud_offset(p4d, addr);
  	do {
++		pud_t entry = READ_ONCE(*pud);
++
  		next = pud_addr_end(addr, end);
- 		if (!pud_present(*pud)) {
+-		if (!pud_present(*pud)) {
 -			if (pud_needsync(*pud)) {
-+			if (pud_needsync(*pud) || ops->clear_holes) {
++		if (!pud_present(entry)) {
++			if (pud_needsync(entry) || ops->clear_holes) {
  				ret = ops->unmap(ops->mm_idp, addr,
  						 next - addr);
- 				pud_mkuptodate(*pud);
-@@ -146,7 +148,7 @@ static inline int update_p4d_range(pgd_t *pgd, unsigned long addr,
+-				pud_mkuptodate(*pud);
++				if (ret)
++					ops->cursor = addr;
++				else if (!ops->bounded)
++					pud_mkuptodate(*pud);
+ 			}
+-		}
+-		else ret = update_pmd_range(pud, addr, next, ops);
++		} else
++			ret = update_pmd_range(ops->bounded ? &entry : pud, addr, next, ops);
+ 	} while (pud++, addr = next, ((addr < end) && !ret));
+ 	return ret;
+ }
+@@ -144,33 +172,64 @@ static inline int update_p4d_range(pgd_t *pgd, unsigned long addr,
+ 
+ 	p4d = p4d_offset(pgd, addr);
  	do {
++		p4d_t entry = READ_ONCE(*p4d);
++
  		next = p4d_addr_end(addr, end);
- 		if (!p4d_present(*p4d)) {
+-		if (!p4d_present(*p4d)) {
 -			if (p4d_needsync(*p4d)) {
-+			if (p4d_needsync(*p4d) || ops->clear_holes) {
++		if (!p4d_present(entry)) {
++			if (p4d_needsync(entry) || ops->clear_holes) {
  				ret = ops->unmap(ops->mm_idp, addr,
  						 next - addr);
- 				p4d_mkuptodate(*p4d);
-@@ -165,12 +167,14 @@ int um_tlb_sync(struct mm_struct *mm)
+-				p4d_mkuptodate(*p4d);
++				if (ret)
++					ops->cursor = addr;
++				else if (!ops->bounded)
++					p4d_mkuptodate(*p4d);
+ 			}
+ 		} else
+-			ret = update_pud_range(p4d, addr, next, ops);
++			ret = update_pud_range(ops->bounded ? &entry : p4d, addr, next, ops);
+ 	} while (p4d++, addr = next, ((addr < end) && !ret));
+ 	return ret;
+ }
+ 
+-int um_tlb_sync(struct mm_struct *mm)
++static int walk_tlb_range(struct mm_struct *mm, unsigned long addr,
++			  unsigned long end, struct vm_ops *ops)
+ {
+ 	pgd_t *pgd;
+-	struct vm_ops ops;
+-	unsigned long addr, next;
++	unsigned long next;
  	int ret = 0;
  
++	ops->cursor = end;
++	pgd = pgd_offset(mm, addr);
++	do {
++		pgd_t entry = READ_ONCE(*pgd);
++
++		next = pgd_addr_end(addr, end);
++		if (!pgd_present(entry)) {
++			if (pgd_needsync(entry) || ops->clear_holes) {
++				ret = ops->unmap(ops->mm_idp, addr, next - addr);
++				if (ret)
++					ops->cursor = addr;
++				else if (!ops->bounded)
++					pgd_mkuptodate(*pgd);
++			}
++		} else
++			ret = update_p4d_range(ops->bounded ? &entry : pgd, addr, next, ops);
++	} while (pgd++, addr = next, addr < end && !ret);
++	return ret;
++}
++
++int um_tlb_sync(struct mm_struct *mm)
++{
++	struct vm_ops ops = { .mm_idp = &mm->context.id };
++	int ret;
++
  	guard(spinlock_irqsave)(&mm->page_table_lock);
 -	guard(spinlock_irqsave)(&mm->context.sync_tlb_lock);
 +	guard(write_lock_irqsave)(&mm->context.sync_tlb_lock);
@@ -960,31 +1896,189 @@ index 1f175716b..79de4173c 100644
  	if (mm->context.sync_tlb_range_to == 0)
  		return 0;
  
- 	ops.mm_idp = &mm->context.id;
+-	ops.mm_idp = &mm->context.id;
 +	ops.rebuild = mm->context.rebuild;
 +	ops.clear_holes = mm->context.clear_holes;
  	if (mm == &init_mm) {
  		ops.mmap = kern_map;
  		ops.unmap = kern_unmap;
-@@ -184,7 +188,7 @@ int um_tlb_sync(struct mm_struct *mm)
- 	do {
- 		next = pgd_addr_end(addr, mm->context.sync_tlb_range_to);
- 		if (!pgd_present(*pgd)) {
+@@ -179,30 +238,160 @@ int um_tlb_sync(struct mm_struct *mm)
+ 		ops.unmap = unmap;
+ 	}
+ 
+-	addr = mm->context.sync_tlb_range_from;
+-	pgd = pgd_offset(mm, addr);
+-	do {
+-		next = pgd_addr_end(addr, mm->context.sync_tlb_range_to);
+-		if (!pgd_present(*pgd)) {
 -			if (pgd_needsync(*pgd)) {
-+			if (pgd_needsync(*pgd) || ops.clear_holes) {
- 				ret = ops.unmap(ops.mm_idp, addr,
- 						next - addr);
- 				pgd_mkuptodate(*pgd);
-@@ -199,6 +203,8 @@ int um_tlb_sync(struct mm_struct *mm)
+-				ret = ops.unmap(ops.mm_idp, addr,
+-						next - addr);
+-				pgd_mkuptodate(*pgd);
+-			}
+-		} else
+-			ret = update_p4d_range(pgd, addr, next, &ops);
+-	} while (pgd++, addr = next,
+-		 ((addr < mm->context.sync_tlb_range_to) && !ret));
++	ret = walk_tlb_range(mm, mm->context.sync_tlb_range_from,
++			     mm->context.sync_tlb_range_to, &ops);
+ 
+ 	if (ret == -ENOMEM)
+ 		report_enomem();
  
  	mm->context.sync_tlb_range_from = 0;
- 	mm->context.sync_tlb_range_to = 0;
+-	mm->context.sync_tlb_range_to = 0;
++	WRITE_ONCE(mm->context.sync_tlb_range_to, 0);
 +	mm->context.rebuild = false;
 +	mm->context.clear_holes = false;
++
++	return ret;
++}
++
++static bool take_worker_ranges(struct mm_context *ctx, struct vm_ops *ops,
++			       struct stub_ranges *ranges, bool *overflow, bool extend)
++{
++	struct stub_ranges *dirty = &ctx->id.pool->dirty;
++
++	guard(write_lock_irqsave)(&ctx->sync_tlb_lock);
++	if (ctx->revocations || (extend && (ctx->clear_holes || ctx->rebuild)))
++		return false;
++	if (!ctx->sync_tlb_range_to)
++		return !extend;
++
++	ops->rebuild = ctx->rebuild;
++	ops->clear_holes = ctx->clear_holes;
++	*overflow = dirty->count > STUB_MAX_RANGES;
++	if (!ops->rebuild && !ops->clear_holes && !*overflow && dirty->count > 1) {
++		*ranges = *dirty;
++	} else {
++		ranges->count = 1;
++		ranges->entries[0] = (struct stub_range){ ctx->sync_tlb_range_from,
++							 ctx->sync_tlb_range_to };
++	}
++	dirty->count = 0;
++	ctx->rebuild = false;
++	ctx->clear_holes = false;
++	WRITE_ONCE(ctx->sync_tlb_range_to, 0);
++	return true;
++}
  
++static void wait_for_revocation(struct mm_context *ctx)
++{
++	if (smp_load_acquire(&ctx->revocations))
++		wait_var_event(&ctx->revocations, !smp_load_acquire(&ctx->revocations));
++}
++
++static int prepare_worker_batch(struct mm_struct *mm, struct stub_range range,
++				struct vm_ops *ops)
++{
++	unsigned long long locked, elapsed;
++	int ret;
++
++	scoped_guard(rcu) {
++		guard(spinlock_irqsave)(&mm->page_table_lock);
++		guard(write_lock_irqsave)(&mm->context.sync_tlb_lock);
++		if (mm->context.revocations)
++			return -EAGAIN;
++		locked = uml_parallel_now();
++		ops->examined = 0;
++		ops->changed = 0;
++		ret = walk_tlb_range(mm, range.start, range.end, ops);
++		elapsed = locked ? uml_parallel_now() - locked : 0;
++	}
++	uml_parallel_stat(UML_PARALLEL_MAP_LOCK_NS, elapsed);
++	uml_parallel_stat(UML_PARALLEL_MAP_PTES, ops->examined);
++	uml_parallel_stat(UML_PARALLEL_MAP_DIRTY, ops->changed);
  	return ret;
  }
-@@ -220,6 +226,11 @@ void flush_tlb_mm(struct mm_struct *mm)
+ 
++static int flush_worker_batch(struct mm_id *id, int reason)
++{
++	unsigned long long start;
++	int err;
++
++	if (!id->syscall_data_len)
++		return (reason == -ENOSPC || reason == -EMFILE) ? -EIO : 0;
++	start = uml_parallel_now();
++	switch (reason) {
++	case -ENOSPC:
++		uml_parallel_stat(UML_PARALLEL_MAP_BATCH_COMMANDS, id->syscall_data_len);
++		break;
++	case -EMFILE:
++		uml_parallel_stat(UML_PARALLEL_MAP_BATCH_FDS, id->syscall_fd_num);
++		break;
++	default:
++		uml_parallel_stat(UML_PARALLEL_MAP_BATCH_FINAL, id->syscall_data_len);
++		break;
++	}
++	err = syscall_stub_flush(id);
++	uml_parallel_elapsed(reason == -ENOSPC ? UML_PARALLEL_MAP_COMMAND_NS :
++			     reason == -EMFILE ? UML_PARALLEL_MAP_FD_NS :
++			     UML_PARALLEL_MAP_FINAL_NS, start);
++	return err;
++}
++
++int um_tlb_sync_workers(struct mm_struct *mm)
++{
++	struct mm_context *ctx = &mm->context;
++	struct vm_ops ops = { .mm_idp = &ctx->id, .mmap = stub_queue_map,
++			      .unmap = stub_queue_unmap, .bounded = true };
++	struct stub_ranges ranges = {};
++	unsigned long long replay = 0;
++	unsigned int extensions = 0;
++	bool overflow = false;
++	int err = 0;
++
++	while (!take_worker_ranges(ctx, &ops, &ranges, &overflow, false))
++		wait_for_revocation(ctx);
++	if (!ranges.count)
++		return 0;
++	if (ops.rebuild)
++		replay = uml_parallel_now();
++next_ranges:
++	uml_parallel_stat(UML_PARALLEL_MAP_RANGES, ranges.count);
++	uml_parallel_stat(UML_PARALLEL_MAP_OVERFLOW, overflow);
++
++	for (unsigned int index = 0; index < ranges.count; index++) {
++		struct stub_range range = ranges.entries[index];
++
++		while (range.start < range.end) {
++			int reason = prepare_worker_batch(mm, range, &ops);
++
++			if (reason == -EAGAIN) {
++				wait_for_revocation(ctx);
++				continue;
++			}
++			if (reason && reason != -EINPROGRESS && reason != -ENOSPC && reason != -EMFILE)
++				return reason;
++			range.start = ops.cursor;
++			if (reason == -ENOSPC || reason == -EMFILE) {
++				err = flush_worker_batch(&ctx->id, reason);
++				if (err)
++					goto out;
++			}
++			if (reason)
++				cond_resched();
++		}
++	}
++	if (!ops.rebuild && !ops.clear_holes && extensions < 3 &&
++	    READ_ONCE(ctx->sync_tlb_range_to) && syscall_stub_free_slots(&ctx->id) &&
++	    take_worker_ranges(ctx, &ops, &ranges, &overflow, true)) {
++		extensions++;
++		goto next_ranges;
++	}
++	err = flush_worker_batch(&ctx->id, 0);
++out:
++	uml_parallel_elapsed(UML_PARALLEL_PROMOTE_REPLAY_NS, replay);
++	if (err == -ENOMEM)
++		report_enomem();
++	return err;
++}
++
+ void flush_tlb_all(void)
+ {
+ 	/*
+@@ -220,6 +409,11 @@ void flush_tlb_mm(struct mm_struct *mm)
  	struct vm_area_struct *vma;
  	VMA_ITERATOR(vmi, mm, 0);
  
@@ -997,30 +2091,34 @@ index 1f175716b..79de4173c 100644
  		um_tlb_mark_sync(mm, vma->vm_start, vma->vm_end);
  }
 diff --git a/arch/um/kernel/trap.c b/arch/um/kernel/trap.c
-index bb764525e..3b1cd4d13 100644
+index bb764525e..790abb6dc 100644
 --- a/arch/um/kernel/trap.c
 +++ b/arch/um/kernel/trap.c
-@@ -287,6 +287,8 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+@@ -287,6 +287,9 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
  {
  	unsigned long addr, end;
  	unsigned int level = 0, nr;
 +	unsigned long *next = &mm->context.prefault_next;
 +	unsigned int *ramp = &mm->context.prefault_level;
++	bool pooled;
  	int slots;
  
  	if (!um_prefault_bytes)
-@@ -303,11 +305,15 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+@@ -303,11 +306,18 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
  	 * ramp, so the first fault of any stream (and every fault of a random
  	 * workload) prefaults nothing.
  	 */
 -	if (address == READ_ONCE(mm->context.prefault_next)) {
 -		level = READ_ONCE(mm->context.prefault_level);
-+	if (READ_ONCE(mm->context.id.pool)) {
++	pooled = READ_ONCE(mm->context.id.pool) != NULL;
++	if (pooled) {
 +		next = &current->thread.prefault_next;
 +		ramp = &current->thread.prefault_level;
 +	}
 +	if (address == READ_ONCE(*next)) {
 +		level = READ_ONCE(*ramp);
++		if (pooled && PAGE_SHIFT == 12 && !level)
++			level++;
  		level = min_t(unsigned int, level + 1, UM_PREFAULT_LEVEL_MAX);
  	}
 -	WRITE_ONCE(mm->context.prefault_level, level);
@@ -1028,7 +2126,7 @@ index bb764525e..3b1cd4d13 100644
  
  	nr = um_prefault_ramp[level];
  	nr = min_t(unsigned long, nr, um_prefault_bytes >> PAGE_SHIFT);
-@@ -332,7 +338,7 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
+@@ -332,7 +342,7 @@ static bool um_prefault_around(struct mm_struct *mm, struct vm_area_struct *vma,
  		end = addr;
  
  	/* Next fault of a sequential stream lands one page past the window. */
@@ -1051,10 +2149,18 @@ index bac9fcc8c..b06223707 100644
  /*
   * smp.c
 diff --git a/arch/um/os-Linux/skas/mem.c b/arch/um/os-Linux/skas/mem.c
-index 66eaddc05..b3fdea83b 100644
+index 66eaddc05..1598b9d85 100644
 --- a/arch/um/os-Linux/skas/mem.c
 +++ b/arch/um/os-Linux/skas/mem.c
-@@ -105,7 +105,12 @@ static inline long do_syscall_stub(struct mm_id *mm_idp)
+@@ -4,6 +4,7 @@
+  * Copyright (C) 2002 - 2007 Jeff Dike (jdike@{addtoit,linux.intel}.com)
+  */
+ 
++#include <stdbool.h>
+ #include <stddef.h>
+ #include <unistd.h>
+ #include <errno.h>
+@@ -105,7 +106,12 @@ static inline long do_syscall_stub(struct mm_id *mm_idp)
  
  	if (using_seccomp) {
  		proc_data->restart_wait = 1;
@@ -1068,7 +2174,7 @@ index 66eaddc05..b3fdea83b 100644
  	} else {
  		n = put_host_regs(pid, syscall_regs);
  		if (n < 0) {
-@@ -195,13 +200,14 @@ struct stub_syscall *syscall_stub_alloc(struct mm_id *mm_idp)
+@@ -195,13 +201,14 @@ struct stub_syscall *syscall_stub_alloc(struct mm_id *mm_idp)
   */
  int syscall_stub_free_slots(struct mm_id *mm_idp)
  {
@@ -1086,11 +2192,108 @@ index 66eaddc05..b3fdea83b 100644
  }
  
  static struct stub_syscall *syscall_stub_get_previous(struct mm_id *mm_idp,
+@@ -222,7 +229,7 @@ static struct stub_syscall *syscall_stub_get_previous(struct mm_id *mm_idp,
+ 	return NULL;
+ }
+ 
+-static int get_stub_fd(struct mm_id *mm_idp, int fd)
++static int get_stub_fd(struct mm_id *mm_idp, int fd, bool defer)
+ {
+ 	int i;
+ 
+@@ -252,6 +259,9 @@ static int get_stub_fd(struct mm_id *mm_idp, int fd)
+ 		}
+ 	}
+ 
++	if (defer)
++		return syscall_stub_free_slots(mm_idp) ? -EMFILE : -ENOSPC;
++
+ 	/* FD map full or no syscall space available, continue after flush */
+ 	do_syscall_stub(mm_idp);
+ 	mm_idp->syscall_fd_map[0] = fd;
+@@ -260,8 +270,8 @@ static int get_stub_fd(struct mm_id *mm_idp, int fd)
+ 	return 0;
+ }
+ 
+-int map(struct mm_id *mm_idp, unsigned long virt, unsigned long len, int prot,
+-	int phys_fd, unsigned long long offset)
++static int queue_map(struct mm_id *mm_idp, unsigned long virt, unsigned long len,
++		     int prot, int phys_fd, unsigned long long offset, bool defer)
+ {
+ 	struct stub_syscall *sc;
+ 
+@@ -280,7 +290,11 @@ int map(struct mm_id *mm_idp, unsigned long virt, unsigned long len, int prot,
+ 		}
+ 	}
+ 
+-	phys_fd = get_stub_fd(mm_idp, phys_fd);
++	if (defer && phys_fd < 0)
++		return -EFAULT;
++	phys_fd = get_stub_fd(mm_idp, phys_fd, defer);
++	if (defer && phys_fd < 0)
++		return phys_fd;
+ 
+ 	sc = syscall_stub_alloc(mm_idp);
+ 	sc->syscall = STUB_SYSCALL_MMAP;
+@@ -293,7 +307,20 @@ int map(struct mm_id *mm_idp, unsigned long virt, unsigned long len, int prot,
+ 	return 0;
+ }
+ 
+-int unmap(struct mm_id *mm_idp, unsigned long addr, unsigned long len)
++int map(struct mm_id *mm_idp, unsigned long virt, unsigned long len, int prot,
++	int phys_fd, unsigned long long offset)
++{
++	return queue_map(mm_idp, virt, len, prot, phys_fd, offset, false);
++}
++
++int stub_queue_map(struct mm_id *mm_idp, unsigned long virt, unsigned long len,
++		   int prot, int phys_fd, unsigned long long offset)
++{
++	return queue_map(mm_idp, virt, len, prot, phys_fd, offset, true);
++}
++
++static int queue_unmap(struct mm_id *mm_idp, unsigned long addr, unsigned long len,
++		       bool defer)
+ {
+ 	struct stub_syscall *sc;
+ 
+@@ -304,6 +331,9 @@ int unmap(struct mm_id *mm_idp, unsigned long addr, unsigned long len)
+ 		return 0;
+ 	}
+ 
++	if (defer && !syscall_stub_free_slots(mm_idp))
++		return -ENOSPC;
++
+ 	sc = syscall_stub_alloc(mm_idp);
+ 	sc->syscall = STUB_SYSCALL_MUNMAP;
+ 	sc->mem.addr = addr;
+@@ -311,3 +341,13 @@ int unmap(struct mm_id *mm_idp, unsigned long addr, unsigned long len)
+ 
+ 	return 0;
+ }
++
++int unmap(struct mm_id *mm_idp, unsigned long addr, unsigned long len)
++{
++	return queue_unmap(mm_idp, addr, len, false);
++}
++
++int stub_queue_unmap(struct mm_id *mm_idp, unsigned long addr, unsigned long len)
++{
++	return queue_unmap(mm_idp, addr, len, true);
++}
 diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
-index 5a80cdc27..9486a6c71 100644
+index 5a80cdc27..c777075db 100644
 --- a/arch/um/os-Linux/skas/process.c
 +++ b/arch/um/os-Linux/skas/process.c
-@@ -158,11 +158,76 @@ __uml_setup("seccomp_spin=", uml_seccomp_spin_setup,
+@@ -25,6 +25,7 @@
+ #include <kern_util.h>
+ #include <mem.h>
+ #include <os.h>
++#include <parallel-stats.h>
+ #include <ptrace_user.h>
+ #include <registers.h>
+ #include <skas.h>
+@@ -158,14 +159,110 @@ __uml_setup("seccomp_spin=", uml_seccomp_spin_setup,
  "    the polling when the peer keeps being slow. 0 disables polling.\n"
  "    Default: 10 (SECCOMP_SPIN_DEFAULT_US).\n\n");
  
@@ -1117,7 +2320,7 @@ index 5a80cdc27..9486a6c71 100644
 +	return syscall(__NR_tgkill, pid, tid, SIGALRM) ? -errno : 0;
 +}
 +
-+int os_stop_workers(struct mm_id *leader)
++int os_stop_workers(struct mm_id *leader, unsigned int *active)
 +{
 +	struct stub_pool *pool = leader->pool;
 +	unsigned int running = 0;
@@ -1129,6 +2332,7 @@ index 5a80cdc27..9486a6c71 100644
 +
 +		if (STUB_FUTEX_OWNER(stub_futex_load_acquire(&data->futex)) == FUTEX_IN_KERN)
 +			continue;
++		(*active)++;
 +		if (os_alarm_thread(__READ_ONCE(leader->pid), worker->tid))
 +			return -ESRCH;
 +		running |= 1U << index;
@@ -1150,25 +2354,58 @@ index 5a80cdc27..9486a6c71 100644
 +	return 0;
 +}
 +
++void os_wait_stub_stop(const unsigned long *done, unsigned long stop)
++{
++	while (__atomic_load_n(done, __ATOMIC_ACQUIRE) != stop)
++		syscall(__NR_sched_yield);
++}
++
 +void os_resume_worker(struct mm_id *worker)
 +{
 +	struct stub_data *data = (void *)worker->stack;
 +
 +	data->signal = 0;
++	stub_futex_stamp_grant(data);
 +	if (stub_futex_hand_over(&data->futex, FUTEX_IN_CHILD))
 +		CATCH_EINTR(syscall(__NR_futex, &data->futex, FUTEX_WAKE, 1, NULL, NULL, 0));
++}
++
++static void record_seccomp_wait(struct stub_data *data, unsigned int spin,
++			       unsigned int futex_calls, unsigned int parks)
++{
++	unsigned long long wake_ns = parks ? stub_futex_grant_ns(data) : 0;
++
++	if (spin)
++		uml_parallel_record(UML_PARALLEL_KERNEL_SPIN, spin == 2);
++	uml_parallel_record(UML_PARALLEL_KERNEL_FUTEX, futex_calls);
++	uml_parallel_record(UML_PARALLEL_KERNEL_PARK, parks);
++	if (wake_ns)
++		uml_parallel_record(UML_PARALLEL_KERNEL_WAKE_NS, wake_ns);
++	if (data->stub_wait.valid) {
++		if (data->stub_wait.spin)
++			uml_parallel_record(UML_PARALLEL_STUB_SPIN, data->stub_wait.spin == 2);
++		uml_parallel_record(UML_PARALLEL_STUB_FUTEX, data->stub_wait.futex_calls);
++		uml_parallel_record(UML_PARALLEL_STUB_PARK, data->stub_wait.parks);
++		if (data->stub_wait.wake_ns)
++			uml_parallel_record(UML_PARALLEL_STUB_WAKE_NS, data->stub_wait.wake_ns);
++	}
 +}
 +
 +int wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  {
  	struct stub_data *data = (void *)mm_idp->stack;
++	bool collect_stats = data->stats_enabled && !wait_sigsys;
  	unsigned long budget;
  	unsigned int futex_val;
 +	long long deadline = wait_sigsys ? os_nsecs() + 5000000000LL : 0;
  	int ret;
  
  	do {
-@@ -195,20 +260,13 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
++		unsigned int futex_calls = 0, spin_result = 0, parks = 0;
+ 		const char byte = 0;
+ 		struct iovec iov = {
+ 			.iov_base = (void *)&byte,
+@@ -195,20 +292,13 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  				memcpy(CMSG_DATA(cmsg), mm_idp->syscall_fd_map,
  				       fds_size);
  
@@ -1194,7 +2431,23 @@ index 5a80cdc27..9486a6c71 100644
  		}
  
  		/*
-@@ -248,7 +306,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -221,9 +311,12 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+ 						data->spin_ticks);
+ 		futex_val = stub_futex_spin(&data->futex, FUTEX_IN_CHILD,
+ 					    budget);
+-		if (budget)
+-			stub_futex_spin_result(&data->kern_spin,
+-					       STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_KERN);
++		if (budget) {
++			bool hit = STUB_FUTEX_OWNER(futex_val) == FUTEX_IN_KERN;
++
++			spin_result = 1 + hit;
++			stub_futex_spin_result(&data->kern_spin, hit);
++		}
+ 
+ 		/*
+ 		 * Going to sleep: advertise it via the waiter bit so the
+@@ -248,7 +341,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  			 * Either way, if PID is negative, then we have no
  			 * choice but to kill the task.
  			 */
@@ -1203,7 +2456,7 @@ index 5a80cdc27..9486a6c71 100644
  				goto out_kill;
  
  			/*
-@@ -259,10 +317,10 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -259,10 +352,14 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  			 * sleeping through the wake, and the acquire re-read
  			 * below picks the flip up.
  			 */
@@ -1214,11 +2467,24 @@ index 5a80cdc27..9486a6c71 100644
 +			struct timespec timeout = { .tv_sec = 1 };
 +			ret = syscall(__NR_futex, &data->futex, FUTEX_WAIT, futex_val,
 +				      wait_sigsys ? &timeout : NULL, NULL, 0);
++			if (collect_stats) {
++				futex_calls++;
++				parks += ret == 0;
++			}
 +			if (ret < 0 && errno != EINTR && errno != EAGAIN && errno != ETIMEDOUT) {
  				printk(UM_KERN_ERR "%s : FUTEX_WAIT failed, errno = %d\n",
  				       __func__, errno);
  				goto out_kill;
-@@ -289,8 +347,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -273,6 +370,8 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+ 
+ 		if (__READ_ONCE(mm_idp->pid) < 0)
+ 			goto out_kill;
++		if (collect_stats)
++			record_seccomp_wait(data, spin_result, futex_calls, parks);
+ 
+ 		running = 0;
+ 
+@@ -289,8 +388,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  	 * out-of-bounds read that looks like a crash somewhere else.
  	 */
  	if (sizeof(data->sigstack) < sizeof(mcontext_t) ||
@@ -1230,7 +2496,7 @@ index 5a80cdc27..9486a6c71 100644
  		goto out_kill;
  	}
  
-@@ -300,7 +359,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -300,7 +400,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  		goto out_kill;
  	}
  
@@ -1239,7 +2505,7 @@ index 5a80cdc27..9486a6c71 100644
  
  out_kill:
  	/*
-@@ -310,7 +369,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -310,7 +410,9 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  	 * "failed to wait for stub, pid = -1" describes the symptom rather
  	 * than the cause, which is a boot argument away.
  	 */
@@ -1250,7 +2516,7 @@ index 5a80cdc27..9486a6c71 100644
  		printk(UM_KERN_ERR
  		       "%s : the stub is gone. If this happened at startup, the "
  		       "host refused to exec it from a memfd; pass "
-@@ -320,9 +381,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+@@ -320,9 +422,7 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
  		printk(UM_KERN_ERR
  		       "%s : failed to wait for stub, pid = %d, errno = %d\n",
  		       __func__, mm_idp->pid, errno);
@@ -1261,7 +2527,7 @@ index 5a80cdc27..9486a6c71 100644
  }
  
  extern unsigned long current_stub_stack(void);
-@@ -359,7 +418,7 @@ extern char __syscall_stub_start[];
+@@ -359,7 +459,7 @@ extern char __syscall_stub_start[];
  static int stub_exe_fd;
  
  struct tramp_data {
@@ -1270,7 +2536,7 @@ index 5a80cdc27..9486a6c71 100644
  	/* 0 is inherited, 1 is the kernel side */
  	int sockpair[2];
  };
-@@ -422,6 +481,7 @@ static void cloexec_all_fds(void)
+@@ -422,6 +522,7 @@ static void cloexec_all_fds(void)
  static int userspace_tramp(void *data)
  {
  	struct tramp_data *tramp_data = data;
@@ -1278,7 +2544,7 @@ index 5a80cdc27..9486a6c71 100644
  	char *const argv[] = { "uml-userspace", NULL };
  	unsigned long long offset;
  	struct stub_init_data init_data = {
-@@ -432,6 +492,12 @@ static int userspace_tramp(void *data)
+@@ -432,6 +533,12 @@ static int userspace_tramp(void *data)
  	int ret;
  
  	if (using_seccomp) {
@@ -1291,7 +2557,7 @@ index 5a80cdc27..9486a6c71 100644
  		init_data.signal_handler = STUB_CODE +
  					   (unsigned long) stub_signal_interrupt -
  					   (unsigned long) __syscall_stub_start;
-@@ -449,9 +515,19 @@ static int userspace_tramp(void *data)
+@@ -449,9 +556,19 @@ static int userspace_tramp(void *data)
  					      &offset);
  	init_data.stub_code_offset = MMAP_OFFSET(offset);
  
@@ -1312,7 +2578,7 @@ index 5a80cdc27..9486a6c71 100644
  
  	/*
  	 * Avoid leaking unneeded FDs to the stub by setting CLOEXEC on all FDs
-@@ -641,11 +717,11 @@ int start_userspace(struct mm_id *mm_id)
+@@ -641,11 +758,12 @@ int start_userspace(struct mm_id *mm_id)
  {
  	struct stub_data *proc_data = (void *)mm_id->stack;
  	struct tramp_data tramp_data = {
@@ -1322,11 +2588,12 @@ index 5a80cdc27..9486a6c71 100644
  	void *stack;
  	unsigned long sp;
 -	int status, n, err;
++	unsigned long long phase = 0;
 +	int status, n, err, pid;
  
  	/* setup a temporary stack page */
  	stack = mmap(NULL, UM_KERN_PAGE_SIZE,
-@@ -666,6 +742,7 @@ int start_userspace(struct mm_id *mm_id)
+@@ -666,6 +784,7 @@ int start_userspace(struct mm_id *mm_id)
  		err = -errno;
  		printk(UM_KERN_ERR "%s : socketpair failed, errno = %d\n",
  		       __func__, errno);
@@ -1334,25 +2601,52 @@ index 5a80cdc27..9486a6c71 100644
  		return err;
  	}
  
-@@ -688,10 +765,9 @@ int start_userspace(struct mm_id *mm_id)
+@@ -687,11 +806,33 @@ int start_userspace(struct mm_id *mm_id)
+ 	proc_data->spin_ticks = have_stub_cycles ?
  		seccomp_spin_us * stub_cycles_per_us() : 0;
  	}
++	if (using_seccomp && uml_parallel_stats_enabled()) {
++		unsigned int frequency = 0;
  
 -	mm_id->pid = clone(userspace_tramp, (void *) sp,
 -		    CLONE_VFORK | CLONE_VM | SIGCHLD,
 -		    (void *)&tramp_data);
 -	if (mm_id->pid < 0) {
++#ifdef __aarch64__
++		if (have_stub_cycles) {
++			unsigned long counter_frequency;
++
++			__asm__ volatile("mrs %0, cntfrq_el0" : "=r" (counter_frequency));
++			frequency = counter_frequency;
++		}
++#endif
++		proc_data->stats_enabled = 1;
++		proc_data->stats_counter_hz = frequency;
++		if (mm_id->pool) {
++			for (unsigned int index = 0; index < mm_id->pool->count; index++) {
++				struct stub_data *worker = (void *)mm_id->pool->workers[index].stack;
++
++				worker->stats_enabled = 1;
++				worker->stats_counter_hz = frequency;
++			}
++			phase = uml_parallel_now();
++		}
++	}
++
 +	pid = clone(userspace_tramp, (void *)sp,
 +		    CLONE_VFORK | CLONE_VM | SIGCHLD, &tramp_data);
 +	if (pid < 0) {
  		err = -errno;
  		printk(UM_KERN_ERR "%s : clone failed, errno = %d\n",
  		       __func__, errno);
-@@ -699,8 +775,31 @@ int start_userspace(struct mm_id *mm_id)
+@@ -699,8 +840,35 @@ int start_userspace(struct mm_id *mm_id)
  	}
  
  	if (using_seccomp) {
 -		wait_stub_done_seccomp(mm_id, 1, 1);
++		uml_parallel_elapsed(UML_PARALLEL_PROMOTE_CREATE_NS, phase);
++		if (phase)
++			phase = uml_parallel_now();
 +		if (__atomic_load_n(&mm_id->pid, __ATOMIC_ACQUIRE) != pid) {
 +			err = -ESRCH;
 +			goto out_kill;
@@ -1376,12 +2670,13 @@ index 5a80cdc27..9486a6c71 100644
 +				}
 +			}
 +		}
++		uml_parallel_elapsed(UML_PARALLEL_PROMOTE_HANDSHAKE_NS, phase);
  	} else {
 +		mm_id->pid = pid;
  		do {
  			CATCH_EINTR(n = waitpid(mm_id->pid, &status,
  						WUNTRACED | __WALL));
-@@ -761,12 +860,15 @@ int start_userspace(struct mm_id *mm_id)
+@@ -761,12 +929,15 @@ int start_userspace(struct mm_id *mm_id)
  	return 0;
  
  out_kill:
@@ -1399,24 +2694,30 @@ index 5a80cdc27..9486a6c71 100644
  
  	return err;
  }
-@@ -809,14 +911,8 @@ void userspace(struct uml_pt_regs *regs)
+@@ -809,14 +980,15 @@ void userspace(struct uml_pt_regs *regs)
  	interrupt_end();
  
  	while (1) {
 -		struct mm_id *mm_id = current_mm_id();
--
++		struct mm_id *leader = current_mm_id();
++		struct mm_id *mm_id = enter_stub(leader);
+ 
 -		/*
 -		 * At any given time, only one CPU thread can enter the
 -		 * turnstile to operate on the same stub process, including
 -		 * executing stub system calls (mmap and munmap).
 -		 */
 -		enter_turnstile(mm_id);
-+		struct mm_id *leader = current_mm_id();
-+		struct mm_id *mm_id = enter_stub(leader);
++		if (!mm_id) {
++			uml_parallel_stat(UML_PARALLEL_RESUME_EARLY, 1);
++			if (sync_worker_maps(leader))
++				fatal_sigsegv();
++			continue;
++		}
  
  		/*
  		 * When we are in time-travel mode, userspace can theoretically
-@@ -843,50 +939,55 @@ void userspace(struct uml_pt_regs *regs)
+@@ -843,50 +1015,58 @@ void userspace(struct uml_pt_regs *regs)
  
  		time_travel_print_bc_msg();
  
@@ -1427,6 +2728,8 @@ index 5a80cdc27..9486a6c71 100644
  		if (using_seccomp) {
  			struct stub_data *proc_data = (void *) mm_id->stack;
  
++			if (leader != mm_id)
++				uml_parallel_stat(UML_PARALLEL_RESUME_COPY, 1);
  			err = set_stub_state(regs, proc_data, singlestepping());
 -			if (err) {
 -				printk(UM_KERN_ERR "%s - failed to set regs: %d",
@@ -1448,6 +2751,7 @@ index 5a80cdc27..9486a6c71 100644
 +			if (leader != mm_id) {
 +				err = resume_worker(leader, mm_id);
 +				if (err == -EAGAIN) {
++					uml_parallel_stat(UML_PARALLEL_RESUME_RETRY, 1);
 +					leave_stub(leader, mm_id);
 +					if (sync_worker_maps(leader))
 +						fatal_sigsegv();
@@ -1495,7 +2799,7 @@ index 5a80cdc27..9486a6c71 100644
  			si = &si_local;
  			memcpy(si, &proc_data->sigstack[proc_data->si_offset], sizeof(*si));
  
-@@ -1128,8 +1229,8 @@ void userspace(struct uml_pt_regs *regs)
+@@ -1128,8 +1308,8 @@ void userspace(struct uml_pt_regs *regs)
  			}
  		}
  

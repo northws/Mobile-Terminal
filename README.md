@@ -6,7 +6,9 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 ARM64 UML 可以让同一个进程的 pthread 和 OpenMP 线程同时执行用户代码。首次安装时，或关闭 UML 后进入「设置 → 资源与磁盘」，先选 4 核，打开「进程内多线程并行（实验）」并保存。启动后在资源页核对在线核数、运行模式和线程池状态。要求 2–8 个 vCPU 和 SECCOMP。默认关闭，已有 Debian 盘无需更换。仅建议用于可信程序。
 
-荣耀 MagicPad3 Pro（Android 17）同一版内核、4 vCPU、4 线程固定总量整数计算，关闭与开启的中位数分别是 544.131 和 135.968 ms。首次创建线程、频繁更改内存映射或大量系统调用时，开启反而可能变慢。这是 `beta` 分支的改动，不在下方已发布的 v0.4.0 中。详见[实现、gVisor 对照与复现](docs/uml-parallel.md)及[真机验证](docs/verification.md)。
+本轮修复并行 `FUTEX_WAKE_OP` 丢计数和连续多页映射的 PFN 步长，减少并发缺页时的扫描和宿主交接。荣耀 MagicPad3 Pro（Android 17）4 vCPU、4 线程固定总量整数计算，关闭与开启的中位数分别为 539.246 和 136.591 ms。开启后，同进程 16 MiB zlib 压缩相对单线程在 4 / 6 核分别提速 3.03 / 3.30 倍。建议混合负载先试 4 核，长时间计算再试 6 核。首次写页、频繁切换权限或高频系统调用不一定受益。
+
+这是 `beta` 分支的改动，不在已发布的 v0.4.0 中。重新构建请使用干净的 `WARP_UPSTREAM_DIR`，按锁定版本运行 `bash scripts/build-uml --core-only`，不要将新补丁叠到旧并行内核上。详见[实现、gVisor 对照与复现](docs/uml-parallel.md)、[独立启动对照脚本](scripts/test-uml-review.py)和[真机验证](docs/verification.md)。
 
 ## v0.4.0 端口映射与应用图标
 

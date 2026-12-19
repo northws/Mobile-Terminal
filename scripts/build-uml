@@ -82,6 +82,10 @@ build_kernel() {
         echo 'UML mapping replay requires the shared page table lock.' >&2
         exit 1
     fi
+    if ! grep -qx 'CONFIG_MMU_GATHER_RCU_TABLE_FREE=y' "$out/.config"; then
+        echo 'UML mapping replay requires RCU-protected page table release.' >&2
+        exit 1
+    fi
     required_config=(
         SMP HAS_DMA HAS_IOMEM DRM DRM_VGEM UDMABUF
         "PAGE_SIZE_${page}KB" STATIC_LINK FUSE_FS INOTIFY_USER SIGNALFD FHANDLE TMPFS_XATTR SYNC_FILE DMA_SHARED_BUFFER UML_NET_VECTOR HOSTFS NAMESPACES NET_NS PID_NS USER_NS UTS_NS IPC_NS

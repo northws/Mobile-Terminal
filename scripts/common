@@ -9,7 +9,7 @@ ndk_version=27.2.12479018
 
 checkout() {
     local name=$1 url=$2 revision=$3 directory="$cache/$1"
-    if [[ ! -d "$directory/.git" ]]; then
+    if [[ ! -e "$directory/.git" ]]; then
         git init --quiet "$directory"
         git -C "$directory" remote add origin "$url"
         git -C "$directory" fetch --depth 1 origin "$revision"

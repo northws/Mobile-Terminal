@@ -15,12 +15,23 @@ aarch64-linux-gnu-gcc -static -pthread -fopenmp -O2 -Wall -Wextra -Werror \
     "$root/scripts/test-uml-parallel.c" -o "$temp/parallel"
 aarch64-linux-gnu-gcc -static -pthread -O2 -Wall -Wextra -Werror \
     "$root/scripts/test-uml-parallel-stress.c" -lm -o "$temp/stress"
+aarch64-linux-gnu-gcc -static -pthread -O2 -Wall -Wextra -Werror \
+    "$root/scripts/test-uml-steady.c" -o "$temp/steady"
+aarch64-linux-gnu-gcc -static -pthread -O2 -Wall -Wextra -Werror \
+    "$root/scripts/test-uml-futex.c" -o "$temp/futex"
 cat > "$temp/init" <<'SH'
 #!/bin/sh
 export PATH=/bin
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 echo "test online=$(/bin/busybox cat /sys/devices/system/cpu/online)"
+snapshot_metrics() {
+    if [ "${metrics_snapshot:-0}" = 1 ] && [ -r /proc/uml_parallel_stats ]; then
+        echo "steady_metrics_snapshot=$1"
+        /bin/busybox cat /proc/uml_parallel_stats
+    fi
+}
+snapshot_metrics before
 if [ "${loss:-0}" = 1 ]; then
     ulimit -c 0
     /bin/stress probe-loss
@@ -40,11 +51,17 @@ if [ "${stress:-0}" = 2 ]; then
     test "$failed" = 0
 elif [ "${stress:-0}" = 1 ]; then
     /bin/stress
+elif [ "${futex:-0}" = 1 ]; then
+    /bin/futex
+elif [ -n "${steady:-}" ]; then
+    /bin/steady "$steady" "${workers:-4}" "${rounds:-9}" "$steps" "${placement:-free}" ${resident:+"$resident"}
 else
     /bin/parallel "${workers:-2}" "${rounds:-3}" "${steps:-8000000}" "${placement:-free}" \
         "${workload:-compute}" ${resident:+"$resident"}
 fi
-echo "test status=$?"
+status=$?
+snapshot_metrics after
+echo "test status=$status"
 /bin/busybox poweroff -f
 SH
 cat > "$temp/manifest" <<EOF
@@ -59,6 +76,8 @@ file /bin/busybox $temp/busybox 0755 0 0
 slink /bin/sh busybox 0777 0 0
 file /bin/parallel $temp/parallel 0755 0 0
 file /bin/stress $temp/stress 0755 0 0
+file /bin/steady $temp/steady 0755 0 0
+file /bin/futex $temp/futex 0755 0 0
 file /init $temp/init 0755 0 0
 EOF
 "$generator" "$temp/manifest" | gzip -1 > "$out/parallel-initrd.gz"
