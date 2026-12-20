@@ -236,7 +236,7 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
     dockGraphics: GraphicsSessions? = null, uml: UmlEnvironment? = null) {
     val pixels = with(LocalDensity.current) { 56.dp.roundToPx().coerceAtMost(256) }
     val cache = remember(icons, pixels) { LruCache<LinuxApp, Bitmap>(64) }
-    val builtinCache = remember { LruCache<String, Bitmap>(12) }
+    val builtinCache = uml?.desktop?.icons ?: remember { LruCache<String, Bitmap>(12) }
     val visibleApps = remember(apps) { apps.distinctLaunchers() }
     LazyVerticalGrid(columns = GridCells.Adaptive(if (LocalAppearance.current.compactDock) 88.dp else 112.dp), modifier = modifier, contentPadding = PaddingValues(vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -245,10 +245,11 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
                 Builtin.ChromiumGpu -> Builtin.Chromium
                 else -> entry
             }
-            val png = builtinApps.firstOrNull { it.umlBuiltin == source }?.umlPng
-            val bitmap by produceState<Bitmap?>(png?.let(builtinCache::get), png) {
-                value = png?.let { key -> builtinCache.get(key) ?: withContext(Dispatchers.Default) {
-                    decodeUmlIcon(key)?.also { builtinCache.put(key, it) }
+            val sourceApp = builtinApps.firstOrNull { it.umlBuiltin == source }
+            val iconKey = sourceApp?.umlIconKey
+            val bitmap by produceState<Bitmap?>(iconKey?.let(builtinCache::get), iconKey, builtinCache) {
+                value = iconKey?.let { key -> builtinCache.get(key) ?: withContext(Dispatchers.Default) {
+                    sourceApp.umlPng?.let(::decodeUmlIcon)?.also { builtinCache.put(key, it) }
                 } }
             }
             val action = when (entry) {
@@ -267,11 +268,19 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
             }
         }
         items(visibleApps, key = LinuxApp::id) { app ->
-            val bitmap by produceState<Bitmap?>(cache.get(app), cache, app) {
-                value = cache.get(app) ?: withContext(Dispatchers.IO) {
-                    val icon = if (app.umlPng != null) decodeUmlIcon(app.umlPng) else icons.load(app, null, pixels)
-                    icon?.also { cache.put(app, it) }
-                }
+            val iconKey = app.umlIconKey
+            val bitmap = when {
+                iconKey != null -> produceState(builtinCache.get(iconKey), iconKey, builtinCache) {
+                    value = builtinCache.get(iconKey) ?: withContext(Dispatchers.Default) {
+                        app.umlPng?.let(::decodeUmlIcon)?.also { builtinCache.put(iconKey, it) }
+                    }
+                }.value
+                app.umlPng != null -> null
+                else -> produceState(cache.get(app), cache, app) {
+                    value = cache.get(app) ?: withContext(Dispatchers.IO) {
+                        icons.load(app, null, pixels)?.also { cache.put(app, it) }
+                    }
+                }.value
             }
             AppTile(app.displayName, open = { open(app) }, menu = if (dockGraphics == null) null else { dismiss ->
                 if (uml != null) UmlDisplayMenu(app.displayName, UmlAction.DESKTOP, app.id, uml, dockGraphics.launchPreferences, dismiss, app.desktopRendering)

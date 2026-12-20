@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
+#include <vector>
 
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
@@ -28,6 +29,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "gpu/ipc/service/command_buffer_stub.h"
 #include "gpu/ipc/service/gpu_channel.h"
+#include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/ipc/service/gpu_channel_shared_image_interface.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/sequence_bound.h"
@@ -274,8 +276,11 @@ class UmlVideoDecoder final : public VideoDecoder {
           if (frame->stride(plane) == cols) {
             if (!Read(bytes.first(cols * rows))) return false;
           } else {
+            plane_.resize(rows * cols);
+            if (!Read(base::span(plane_))) return false;
+            auto packed = base::span(plane_);
             for (size_t row = 0; row < rows; ++row)
-              if (!Read(bytes.subspan(row * frame->stride(plane), cols))) return false;
+              bytes.subspan(row * frame->stride(plane), cols).copy_from(packed.subspan(row * cols, cols));
           }
         }
         batch->data.frames.push_back(std::move(frame));
@@ -319,20 +324,24 @@ class UmlVideoDecoder final : public VideoDecoder {
     };
     using Pool = base::RefCountedData<PoolData>;
     scoped_refptr<Pool> pool_;
-    // All pool mutations run on the GPU sequence. Never reuse an image when
-    // the consumer did not supply a verified fence, or across stream epochs.
     static void Recycle(GetStub get_stub, scoped_refptr<Pool> pool,
-                        scoped_refptr<gpu::ClientSharedImage> image, const gpu::SyncToken& token) {
-      image->UpdateDestructionSyncToken(token);
-      if (!token.HasData() || !token.verified_flush()) return;
+                        scoped_refptr<gpu::ClientSharedImage> image, const gpu::SyncToken& token,
+                        bool lost) {
+      if (token.HasData()) image->UpdateDestructionSyncToken(token);
+      if (lost || (token.HasData() && !token.verified_flush())) return;
       auto* stub = get_stub.Run();
       if (!stub) return;
       auto* shared = stub->channel()->shared_image_stub();
-      if (!shared) return;
+      if (!shared || !shared->shared_context_state() ||
+          shared->shared_context_state()->context_lost()) return;
+      if (!token.HasData()) {
+        if (pool->data.idle.size() < 12) pool->data.idle.push_back(std::move(image));
+        return;
+      }
       stub->channel()->scheduler()->ScheduleTask(gpu::Scheduler::Task(
           shared->sequence(), base::BindOnce([](scoped_refptr<Pool> pool,
                                       scoped_refptr<gpu::ClientSharedImage> image) {
-            if (pool->data.idle.size() < 6) pool->data.idle.push_back(std::move(image));
+            if (pool->data.idle.size() < 12) pool->data.idle.push_back(std::move(image));
           }, std::move(pool), std::move(image)), std::vector<gpu::SyncToken>{token}));
     }
     static void ImportFrame(GetStub get_stub, scoped_refptr<Pool> pool, scoped_refptr<Batch> batch,
@@ -343,12 +352,17 @@ class UmlVideoDecoder final : public VideoDecoder {
       auto* shared = stub ? stub->channel()->shared_image_stub() : nullptr;
       auto& data = pool->data;
       scoped_refptr<gpu::ClientSharedImage> image;
+      if (!shared || !shared->shared_context_state() ||
+          shared->shared_context_state()->context_lost()) {
+        batch->data.failed = true;
+        return;
+      }
       if (!data.idle.empty()) {
         image = std::move(data.idle.back());
         data.idle.pop_back();
         ++data.reused;
       }
-      if (!shared || !shared->shared_image_interface() ||
+      if (!shared->shared_image_interface() ||
           !shared->shared_image_interface()->ImportUmlVideo(size, key.data(), &image)) {
         batch->data.failed = true;
         return;
@@ -356,8 +370,9 @@ class UmlVideoDecoder final : public VideoDecoder {
       auto release = base::BindPostTaskToCurrentDefault(
           base::BindOnce(&Stream::Recycle, get_stub, pool, image));
       auto frame = VideoFrame::WrapSharedImage(PIXEL_FORMAT_ABGR, image,
-          image->creation_sync_token(), std::move(release), gfx::Rect(size), natural, timestamp);
+          image->creation_sync_token(), {}, gfx::Rect(size), natural, timestamp);
       if (!frame) { batch->data.failed = true; return; }
+      frame->SetReleaseMailboxCB(std::move(release));
       frame->metadata().power_efficient = true;
       frame->metadata().read_lock_fences_enabled = true;
       batch->data.frames.push_back(std::move(frame));
@@ -431,6 +446,7 @@ class UmlVideoDecoder final : public VideoDecoder {
     bool retiring_ = false;
     bool diagnostics_ = false;
     unsigned outputs_ = 0;
+    std::vector<uint8_t> plane_;
     uint64_t pixel_bytes_ = 0;
     base::ScopedFD fd_;
     VideoDecoderConfig config_;

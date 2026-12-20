@@ -53,15 +53,17 @@ class UmlChromiumAffinityTest {
     @Test fun chromiumAffinityInForegroundWayland() = runBlocking {
         assumeTrue(options.getString("umlChromiumAffinity") == "true")
         val context = instrumentation.targetContext
-        check(context.packageName == "dev.warpterminal.mobile.beta.preview") { "Install the isolated preview APK" }
+        check(context.packageName in setOf("dev.warpterminal.mobile.beta.preview", "dev.warpterminal.mobile.beta.perfqa")) {
+            "Install an isolated test APK"
+        }
         check(umlSupported()) { "UML is unavailable on this device" }
-        val cores = option("umlCpus", 6, 5..8)
+        val mode = options.getString("waylandBenchmarkMode") ?: "affinity"
+        val cores = option("umlCpus", 6, if (mode == "uml-default-video") 2..8 else 5..8)
         val pairs = option("waylandPairs", 3, 1..8)
         val background = option("waylandBackgroundWorkers", 4, 1..8)
         val memory = option("umlMemoryMiB", 3072, 2048..8192)
         val minHeight = option("waylandMinHeight", 240, 150..2048)
-        val mode = options.getString("waylandBenchmarkMode") ?: "affinity"
-        check(mode in setOf("affinity", "uml-affinity")) { "Select affinity or uml-affinity" }
+        check(mode in setOf("affinity", "uml-affinity", "uml-default-video")) { "Unknown benchmark mode" }
         val first = options.getString("waylandFirstPolicy") ?: "auto"
         check(first in setOf("auto", "off")) { "Select auto or off" }
         val uploaded = options.getString("waylandScript") ?: "uml-wayland-bench.cjs"
@@ -69,6 +71,7 @@ class UmlChromiumAffinityTest {
         val script = File(context.cacheDir, uploaded)
         check(script.isFile && script.length() in 1L..1_048_576L) { "Upload the benchmark to the preview app cache first" }
         val video = options.getString("waylandVideo") == "true"
+        require(mode != "uml-default-video" || video)
         val clip = File(context.cacheDir, "$uploaded.mp4")
         if (video) check(clip.isFile && clip.length() in 1L..33_554_432L) { "Upload the MP4 fixture first" }
 
@@ -147,7 +150,8 @@ class UmlChromiumAffinityTest {
                                     it == "affinity-waiting-surface" || it.startsWith("UML-WAYQA-EXIT-")
                                 }
                                 check(ready == "affinity-waiting-surface") { "Browser failed before its surface was ready: $ready. ${console.recent()}" }
-                                val view = awaitSurface(scenario, host, service, minHeight, stateBefore)
+                                val view = awaitSurface(scenario, host, service, minHeight, stateBefore,
+                                    if (mode == "uml-default-video") "UML video test" else "Chromium input timing")
                                 progress("surface", "trial" to label)
                                 check(gate.createNewFile()) { "Could not acknowledge the test surface" }
                                 val (line, frames) = awaitReport(scenario, view, console, label)
@@ -222,7 +226,7 @@ class UmlChromiumAffinityTest {
     }
 
     private suspend fun awaitSurface(scenario: ActivityScenario<MainActivity>, host: FrameLayout,
-        service: TerminalService, minHeight: Int, baseline: CompositorState): GraphicsView {
+        service: TerminalService, minHeight: Int, baseline: CompositorState, title: String): GraphicsView {
         var view: GraphicsView? = null
         var active = false
         val ready = withTimeoutOrNull(25_000) {
@@ -230,7 +234,7 @@ class UmlChromiumAffinityTest {
                 scenario.onActivity { activity ->
                     activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     if (view == null) {
-                        val tab = service.graphics.tabs.singleOrNull { !it.pending && it.error == null && "Chromium input timing" in it.title }
+                        val tab = service.graphics.tabs.singleOrNull { !it.pending && it.error == null && title in it.title }
                         if (tab != null) {
                             val surface = GraphicsView(activity, tab.windowId, detached = false)
                             host.addView(surface, FrameLayout.LayoutParams(-1, -1))
@@ -287,7 +291,13 @@ class UmlChromiumAffinityTest {
         check(report.getString("mode") == mode && report.getString("policy") == policy)
         val full = "0-${cores - 1}"
         check(report.getString("runnerCpus") == full)
-        check(report.getString("browserCpus") == if (policy == "auto") "1-3" else full)
+        check(report.getString("browserCpus") == if (policy == "auto" && cores > 4) "1-3" else full)
+        if (mode == "uml-default-video") {
+            val video = report.getJSONObject("video")
+            check(report.getInt("inputs") == 0 && report.getJSONObject("background").getInt("workers") == 0)
+            check(video.getInt("sharedImages") >= video.getInt("playbackFrames") && video.getInt("coloredPixels") > 0)
+            return
+        }
         check(report.getInt("inputs") == 120 && report.getInt("frameIntervals") > 0)
         for (name in listOf("handlerMs", "secondRafMs", "frameIntervalMs")) {
             val metric = report.getJSONObject(name)

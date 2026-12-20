@@ -6,6 +6,18 @@ import org.junit.Test
 class UmlResourcesTest {
     private val limits = UmlLimits(8, 11438)
 
+    @Test fun detectsLateWorkersAcrossShortReadsWithoutReadingTheWholeLog() {
+        val boot = "Userspace mode: SECCOMP\nUML RAM backing: file\nUML CPUs online: 4\n"
+        val log = boot + "warning\n".repeat(3000) + "UML workers: active\n" +
+            "warning\n".repeat(6000) + "UML workers: serial fallback\n"
+        val stream = object : java.io.ByteArrayInputStream(log.toByteArray()) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int) =
+                super.read(buffer, offset, minOf(length, 37))
+        }
+        assertEquals(UmlBootStatus(UmlCpuStatus(4, "SECCOMP", true, false), "file"), UmlBootStatus.read(stream))
+        assertEquals(log.length - 65536, stream.available())
+    }
+
     @Test fun reportsBootedCpusAndOnlyObservedWorkerPools() {
         val boot = "Userspace mode: SECCOMP\nUML CPUs online: 4\n"
         assertNull(UmlCpuStatus.parse("Userspace mode: SECCOMP\nncpus=4\nparallel_stub=1"))
@@ -40,6 +52,20 @@ class UmlResourcesTest {
         assertFalse(limits.accepts(UmlResources(4, 3073, 15)))
         assertFalse(limits.accepts(UmlResources(4, 3073, 257)))
         assertTrue(limits.accepts(UmlResources(4, 3073, 256)))
+    }
+
+    @Test fun selectsBackingAtBootAndAllowsCompatibilityMode() {
+        val restored = limits.restore(4, 4096, null, 16, true)
+        assertTrue(restored.preferSharedRam)
+        assertEquals(listOf("ncpus=4", "mem=4096M", "parallel_stub=1"), restored.kernelArgs)
+        val file = limits.restore(4, 4096, null, 16, true, preferSharedRam = false)
+        assertEquals(listOf("ncpus=4", "mem=4096M", "uml_ram=file", "parallel_stub=1"), file.kernelArgs)
+        val boot = "Userspace mode: SECCOMP\nUML CPUs online: 4\n"
+        assertNull(UmlBootStatus.parse(boot)?.ram)
+        assertNull(UmlBootStatus.parse("UML RAM backing: memfd\n"))
+        assertNull(UmlBootStatus.parse(boot + "UML RAM backing: mem")?.ram)
+        assertEquals("memfd", UmlBootStatus.parse(boot + "UML RAM backing: memfd\r\n")?.ram)
+        assertEquals("file", UmlBootStatus.parse(boot + "UML memfd unavailable: errno=13\nUML RAM backing: file\n")?.ram)
     }
 
     @Test fun migratesLegacySizesAndBoundsRestoredValues() {

@@ -24,7 +24,7 @@ tar xf "$src/generated/uml/virgl-guest.tar" -C "$work/gpu"
 tar xf "$src/generated/uml/wayland-guest.tar" -C "$work/wayland"
 install -m 755 "$root/scripts/uml-guest-init.sh" "$work/wayland/umarm-init"
 install -m 755 "$root/scripts/uml-gpu" "$work/gpu/uml-gpu"
-install -m 755 "$root/scripts/uml-desktop" "$work/gpu/uml-desktop"
+install -m 755 "$root/scripts/"{uml-desktop,uml-jobs} "$work/gpu/"
 # Keep all launchers, runtime libraries, media controls, licenses and drivers.
 # GPU conformance fixtures and sample windows belong to debug images only.
 probes=(uml-egl-window uml-vk-window uml-gpu-probe uml-vk-check uml-vk-dispatch uml-gpu-bench uml-webgpu)
@@ -47,7 +47,7 @@ install -m644 uml-chromium-video.cjs video.html Node-LICENSE /usr/local/lib/uml-
 install -m644 libvulkan.so.1 Loader-LICENSE /usr/local/lib/uml-vk14/
 install -m644 libwayland-client.so.0 Wayland-COPYING libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst \
     uml.json uml14.json libvulkan_uml.so uml-electron-drain.cjs /usr/local/lib/uml-gpu/
-install -m755 uml-desktop uml-media uml-gpu /usr/local/bin/
+install -m755 uml-desktop uml-jobs uml-media uml-gpu /usr/local/bin/
 INSTALL
 for tool in wayland gpu; do
     name=wayland; if [[ $tool == gpu ]]; then name=virgl; fi
@@ -60,7 +60,7 @@ mount -o loop,nosuid,nodev "$image" "$mountdir"
 mountpoint -q "$mountdir"
 [[ -x $mountdir/usr/sbin/resize2fs && -x $mountdir/opt/chromium-uml/chrome ]]
 install -m755 "$work/wayland/umarm-init" "$mountdir/umarm-init"
-install -m755 "$work/gpu/uml-gpu" "$work/gpu/uml-desktop" "$mountdir/usr/local/bin/"
+install -m755 "$work/gpu/uml-gpu" "$work/gpu/uml-desktop" "$work/gpu/uml-jobs" "$mountdir/usr/local/bin/"
 for name in "${probes[@]}" mobile-terminal-verify uml-docker-hello; do rm -f -- "$mountdir/usr/local/bin/$name"; done
 for name in "${pages[@]}" bin/glxgears bin/es2gears_x11; do rm -f -- "$mountdir/usr/local/lib/uml-gpu/$name"; done
 rm -f -- "$mountdir/opt/electron/demo.js" "$mountdir/usr/local/lib/uml-webgpu/"{uml-webgpu.cjs,dawn.node,webgpu-verify.js}

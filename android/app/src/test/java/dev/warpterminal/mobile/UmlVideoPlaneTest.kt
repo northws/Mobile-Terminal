@@ -6,6 +6,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UmlVideoPlaneTest {
+    @Test fun interleavesCroppedChromaWithoutTrailingPadding() {
+        val blue = ByteBuffer.wrap(byteArrayOf(0, 1, 0, 3, 0, 0, 5, 0, 7))
+        val red = ByteBuffer.wrap(byteArrayOf(2, 4, 0, 6, 8))
+        for (scratch in listOf(0, 8)) {
+            val output = ByteArray(9)
+            copyUmlChroma(blue, 1, 5, 2, red, 0, 3, 1, 2, 2, output, 1, ByteArray(scratch))
+            assertArrayEquals(ByteArray(9) { it.toByte() }, output)
+            assertEquals(0, blue.position())
+            assertEquals(0, red.position())
+        }
+    }
+
     @Test fun croppedPlanesWithNoTrailingPadding() {
         for (stride in listOf(1, 2, 3)) for (padding in listOf(0, 7)) {
             val row = 4 * stride + padding

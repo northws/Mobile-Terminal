@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -92,26 +93,26 @@ abstract class SessionActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        terminal?.uml?.videoPlayer?.foreground(playbackOwner)
+        terminal?.umlPlayer?.foreground(playbackOwner)
     }
 
     override fun onPause() {
         resumed = false
-        terminal?.uml?.videoPlayer?.background(playbackOwner)
+        terminal?.umlPlayer?.background(playbackOwner)
         super.onPause()
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
-        if (topResumed) terminal?.uml?.videoPlayer?.foreground(playbackOwner)
+        if (topResumed) terminal?.umlPlayer?.foreground(playbackOwner)
         updateScreenOn()
     }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             terminal = (service as TerminalService.LocalBinder).service
-            if (resumed) terminal?.uml?.videoPlayer?.foreground(playbackOwner)
+            if (resumed) terminal?.umlPlayer?.foreground(playbackOwner)
         }
         override fun onServiceDisconnected(name: ComponentName) { terminal = null }
     }
@@ -162,7 +163,7 @@ abstract class SessionActivity : ComponentActivity() {
                                 CircularProgressIndicator()
                             }
                         } else {
-                            UmlVideoDialog(service.uml.videoPlayer, playbackOwner)
+                            UmlVideoDialog(service.umlPlayer, playbackOwner)
                             SessionContent(service, bars, appearance, changeAppearance = { next ->
                                 appearance = next
                                 prefs.edit().putString("palette", next.palette.name).putString("size", next.size.name)
@@ -181,7 +182,7 @@ abstract class SessionActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        terminal?.uml?.videoPlayer?.destroy(playbackOwner)
+        terminal?.umlPlayer?.destroy(playbackOwner)
         unbindService(connection)
         super.onDestroy()
     }
@@ -237,7 +238,9 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
             }
         } else onDispose { }
     }
-    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val imeOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     BackHandler(enabled = fullscreen && !imeOpen) { owner = null }
     BackHandler(enabled = !settings && dock && selected != null && !imeOpen) { selected?.let(service::selectTab) }
     BackHandler(enabled = !settings && gui && !imeOpen) { service.openDock() }
@@ -250,23 +253,22 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     var scanError by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     val scanning = ready && (dock || (tawcBackend && settings))
-    LaunchedEffect(scanning, ready, service.backendChoice, service.uml.running(), graphics.installRevision, refresh) {
+    LaunchedEffect(scanning, ready, service.backendChoice, service.umlRunning, graphics.installRevision, refresh) {
         if (!scanning) return@LaunchedEffect
         if (!tawcBackend) {
-            val desktop = service.uml.desktop()
-            // Read the persisted catalogue once even while the guest is off.
-            do {
+            val desktop = service.uml.desktop
+            suspend fun loadApps() {
                 try {
-                    desktop.changes()?.let { apps = it }
+                    apps = desktop.snapshot()
                     scanError = false
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
                     scanError = true
                 }
-                if (!service.uml.running()) return@LaunchedEffect
-                delay(1500)
-            } while (service.uml.running())
+            }
+            if (service.uml.running()) desktop.updates().collect { loadApps() } else loadApps()
+            return@LaunchedEffect
         }
         graphics.detectGraphics(includeChromium = true)
         scanError = false
@@ -636,7 +638,6 @@ private fun SessionPanel(
     val raw = tab.rawMode && !appActive
     val state = rememberLazyListState(tab.scrollIndex, tab.scrollOffset)
     var followTail by remember { mutableStateOf(tab.followTail) }
-    var outputHeight by remember { mutableIntStateOf(0) }
     LaunchedEffect(state) {
         snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }.collect { (index, offset) ->
             tab.scrollIndex = index
@@ -655,32 +656,7 @@ private fun SessionPanel(
         }
     }
     Column(modifier) {
-        if (showToolbar) BoxWithConstraints(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(start = 12.dp, end = 4.dp)) {
-            val compact = maxWidth < if (windowMenu == null) 400.dp else 500.dp
-            val modeTitle = if (appActive) "打开终端应用" else if (raw) "命令块" else "终端"
-            val switchMode = { if (appActive || tab.running && !raw) openApp() else tab.rawMode = !raw }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tab.directory, Modifier.weight(1f), fontFamily = FontFamily.Monospace, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (compact) {
-                    ToolbarMenuButton(button = { open ->
-                        TextButton(onClick = open) { Text("操作") }
-                    }) { dismiss ->
-                        if (!raw && !followTail) DropdownMenuItem(text = { Text("回到最新") },
-                            onClick = { dismiss(); followTail = true })
-                        DropdownMenuItem(text = { Text(modeTitle) }, enabled = !tab.exited,
-                            onClick = { dismiss(); switchMode() })
-                        DropdownMenuItem(text = { Text("关闭标签") }, onClick = { dismiss(); close() })
-                    }
-                } else {
-                    if (!raw && !followTail) TextButton(onClick = { followTail = true }) { Text("回到最新") }
-                    TextButton(onClick = switchMode, enabled = !tab.exited) { Text(modeTitle) }
-                    TextButton(onClick = close) { Text("关闭") }
-                }
-                windowMenu?.invoke()
-            }
-        }
+        if (showToolbar) SessionToolbar(tab, raw, appActive, followTail, { followTail = true }, openApp, close, windowMenu)
         if (tab.directoryFallback) Text("快捷方式的工作目录不可用，已打开 $DEBIAN_HOME。",
             Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
         tab.inputWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -688,86 +664,136 @@ private fun SessionPanel(
         if (raw) {
             TerminalSurface(tab, Modifier.weight(1f))
         } else {
-            val lastBlock = tab.blocks.lastOrNull()
-            LaunchedEffect(state) {
-                snapshotFlow {
-                    state.layoutInfo.totalItemsCount > 0 && !state.isScrollInProgress && !state.canScrollForward
-                }.collect { atTail ->
-                    if (atTail) followTail = true
+            SessionOutputList(tab, appActive, state, followTail, { followTail = true }, manualScroll, Modifier.weight(1f))
+            if (!tab.exited && !appActive) SessionInputBar(tab)
+        }
+    }
+}
+
+@Composable
+private fun SessionToolbar(
+    tab: TerminalTab, raw: Boolean, appActive: Boolean, followTail: Boolean,
+    toTail: () -> Unit, openApp: () -> Unit, close: () -> Unit, windowMenu: (@Composable () -> Unit)?,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .padding(start = 12.dp, end = 4.dp)) {
+        val compact = maxWidth < if (windowMenu == null) 400.dp else 500.dp
+        val modeTitle = if (appActive) "打开终端应用" else if (raw) "命令块" else "终端"
+        val switchMode = { if (appActive || tab.running && !raw) openApp() else tab.rawMode = !raw }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tab.directory, Modifier.weight(1f), fontFamily = FontFamily.Monospace, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (compact) {
+                ToolbarMenuButton(button = { open ->
+                    TextButton(onClick = open) { Text("操作") }
+                }) { dismiss ->
+                    if (!raw && !followTail) DropdownMenuItem(text = { Text("回到最新") },
+                        onClick = { dismiss(); toTail() })
+                    DropdownMenuItem(text = { Text(modeTitle) }, enabled = !tab.exited,
+                        onClick = { dismiss(); switchMode() })
+                    DropdownMenuItem(text = { Text("关闭标签") }, onClick = { dismiss(); close() })
                 }
+            } else {
+                if (!raw && !followTail) TextButton(onClick = { toTail() }) { Text("回到最新") }
+                TextButton(onClick = switchMode, enabled = !tab.exited) { Text(modeTitle) }
+                TextButton(onClick = close) { Text("关闭") }
             }
-            LaunchedEffect(lastBlock, followTail, outputHeight) {
-                if (followTail) snapshotFlow { lastBlock?.outputRevision to lastBlock?.code }.collect {
-                    withFrameNanos { }
-                    if (tab.blocks.isNotEmpty()) state.requestScrollToItem(tab.blocks.size)
-                }
+            windowMenu?.invoke()
+        }
+    }
+}
+
+@Composable
+private fun SessionOutputList(
+    tab: TerminalTab, appActive: Boolean, state: LazyListState, followTail: Boolean,
+    toTail: () -> Unit, scroll: NestedScrollConnection, modifier: Modifier,
+) {
+    var outputHeight by remember { mutableIntStateOf(0) }
+    val lastBlock = tab.blocks.lastOrNull()
+    LaunchedEffect(state) {
+        snapshotFlow {
+            state.layoutInfo.totalItemsCount > 0 && !state.isScrollInProgress && !state.canScrollForward
+        }.collect { atTail ->
+            if (atTail) toTail()
+        }
+    }
+    LaunchedEffect(lastBlock, followTail, outputHeight) {
+        if (followTail) snapshotFlow { lastBlock?.outputRevision to lastBlock?.code }.collect {
+            withFrameNanos { }
+            if (tab.blocks.isNotEmpty()) state.requestScrollToItem(tab.blocks.size)
+        }
+    }
+    val fontPx = gridFontPixels()
+    val measure = remember(fontPx) { TerminalGrid.renderer(fontPx) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(viewport, measure, appActive) {
+        if (!appActive) TerminalGrid.resize(tab, measure, viewport.width, viewport.height)
+    }
+    Column(
+        modifier.fillMaxWidth().onSizeChanged { viewport = it },
+    ) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().nestedScroll(scroll).onSizeChanged { outputHeight = it.height },
+            state = state, contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (tab.blocks.isEmpty()) item {
+                Text(if (tab.ready) "输入第一条 Bash 命令" else if (tab.exited) "会话已结束" else "正在启动 Bash",
+                    Modifier.padding(8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            val fontPx = gridFontPixels()
-            val measure = remember(fontPx) { TerminalGrid.renderer(fontPx) }
-            var viewport by remember { mutableStateOf(IntSize.Zero) }
-            LaunchedEffect(viewport, measure, appActive) {
-                if (!appActive) TerminalGrid.resize(tab, measure, viewport.width, viewport.height)
-            }
-            Column(
-                Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it },
-            ) {
-                LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth().nestedScroll(manualScroll).onSizeChanged { outputHeight = it.height },
-                    state = state, contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (tab.blocks.isEmpty()) item {
-                        Text(if (tab.ready) "输入第一条 Bash 命令" else if (tab.exited) "会话已结束" else "正在启动 Bash",
-                            Modifier.padding(8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            items(tab.blocks, key = { it.id }) { block -> BlockCard(block) }
+            if (tab.blocks.isNotEmpty()) item(key = "output-tail") { Spacer(Modifier.height(1.dp)) }
+        }
+        SessionStatusBar(tab)
+    }
+}
+
+@Composable
+private fun SessionStatusBar(tab: TerminalTab) {
+    tab.statusLine?.let { CommandStatus(it) }
+}
+
+@Composable
+private fun SessionInputBar(tab: TerminalTab) {
+    val running = tab.running
+    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        key(running) {
+            OutlinedTextField(
+                shape = MaterialTheme.shapes.large,
+                value = if (running) tab.replyDraft else tab.draft,
+                onValueChange = {
+                    if (it.length <= 16_384) {
+                        if (running) tab.replyDraft = it else if (tab.ready) tab.draft = it
                     }
-                    items(tab.blocks, key = { it.id }) { block -> BlockCard(block) }
-                    if (tab.blocks.isNotEmpty()) item(key = "output-tail") { Spacer(Modifier.height(1.dp)) }
-                }
-                tab.statusLine?.let { CommandStatus(it) }
+                },
+                modifier = Modifier.weight(1f).onPreviewKeyEvent { event ->
+                    val key = event.nativeKeyEvent
+                    if (tab.running && (key.keyCode == KeyEvent.KEYCODE_ENTER ||
+                            key.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                    ) {
+                        if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) tab.sendReply()
+                        true
+                    } else false
+                },
+                label = { Text(if (running) "进程输入" else "Bash 命令") },
+                singleLine = running,
+                maxLines = if (running) 1 else 5,
+                enabled = tab.ready || running,
+                keyboardOptions = if (running) KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send)
+                    else KeyboardOptions.Default,
+                keyboardActions = KeyboardActions(onSend = { tab.sendReply() }),
+                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
+        if (running) {
+            Button(onClick = tab::sendReply) { Text("发送") }
+            FilledTonalButton(onClick = { tab.input(byteArrayOf(3)) },
+                enabled = tab.running) {
+                Text("Ctrl+C")
             }
-            if (!tab.exited && !appActive) {
-                val running = tab.running
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    key(running) {
-                        OutlinedTextField(
-                            shape = MaterialTheme.shapes.large,
-                            value = if (running) tab.replyDraft else tab.draft,
-                            onValueChange = {
-                                if (it.length <= 16_384) {
-                                    if (running) tab.replyDraft = it else if (tab.ready) tab.draft = it
-                                }
-                            },
-                            modifier = Modifier.weight(1f).onPreviewKeyEvent { event ->
-                                val key = event.nativeKeyEvent
-                                if (tab.running && (key.keyCode == KeyEvent.KEYCODE_ENTER ||
-                                        key.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
-                                ) {
-                                    if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) tab.sendReply()
-                                    true
-                                } else false
-                            },
-                            label = { Text(if (running) "进程输入" else "Bash 命令") },
-                            singleLine = running,
-                            maxLines = if (running) 1 else 5,
-                            enabled = tab.ready || running,
-                            keyboardOptions = if (running) KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send)
-                                else KeyboardOptions.Default,
-                            keyboardActions = KeyboardActions(onSend = { tab.sendReply() }),
-                            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace),
-                        )
-                    }
-                    if (running) {
-                        Button(onClick = tab::sendReply) { Text("发送") }
-                        FilledTonalButton(onClick = { tab.input(byteArrayOf(3)) },
-                            enabled = tab.running) {
-                            Text("Ctrl+C")
-                        }
-                    } else {
-                        Button(onClick = tab::submit, enabled = tab.ready && tab.draft.isNotBlank()) { Text("运行") }
-                    }
-                }
-            }
+        } else {
+            Button(onClick = tab::submit, enabled = tab.ready && tab.draft.isNotBlank()) { Text("运行") }
         }
     }
 }
@@ -802,13 +828,14 @@ private fun Shortcut(label: String, key: Int, tab: TerminalTab) {
 @Composable
 private fun BlockCard(block: CommandBlock) {
     val clipboard = LocalClipboardManager.current
-    val output by produceState(emptyList<CommandBlock.Section>(), block) {
+    val finished = block.code != null
+    val initial = remember(block, finished) { block.sections() }
+    val output = if (finished) initial else produceState(initial, block) {
         snapshotFlow { block.outputRevision }.collect {
             withFrameNanos { }
             value = block.sections()
-            delay(16)
         }
-    }
+    }.value
     Card(shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -936,20 +963,27 @@ private fun HomePicker(exchange: FileExchange, root: String, close: () -> Unit, 
     )
 }
 
+private val outputStyles = android.util.LruCache<Int, SpanStyle>(64)
+
+private fun Output.spanStyle(): SpanStyle {
+    val key = (foreground?.and(0xffffff) ?: 0x1000000) or (if (bold) 0x2000000 else 0)
+    outputStyles.get(key)?.let { return it }
+    val color = foreground?.let { Color(it or 0xff000000.toInt()) } ?: Color.Unspecified
+    return SpanStyle(color = color, fontWeight = if (bold) FontWeight.Bold else null)
+        .also { outputStyles.put(key, it) }
+}
+
 @Composable
 private fun BlockSection(section: CommandBlock.Section, continues: Boolean) {
     val annotated = remember(section) {
-        buildAnnotatedString {
+        section.annotated ?: buildAnnotatedString {
             section.runs.forEach { line ->
                 if (line.foreground == null && !line.bold) append(line.text)
                 else {
-                    val color = line.foreground?.let { Color(it or 0xff000000.toInt()) } ?: Color.Unspecified
-                    withStyle(SpanStyle(color = color, fontWeight = if (line.bold) FontWeight.Bold else null)) {
-                        append(line.text)
-                    }
+                    withStyle(line.spanStyle()) { append(line.text) }
                 }
             }
-        }
+        }.also { section.annotated = it }
     }
     // Keep the LF selectable, but let the next section occupy its final empty row.
     val lastTop = remember(section) { intArrayOf(0) }

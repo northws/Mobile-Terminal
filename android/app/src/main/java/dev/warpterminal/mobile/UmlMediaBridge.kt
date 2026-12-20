@@ -51,7 +51,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                             val input = DataInputStream(peer.inputStream.buffered())
                             require(input.readInt() == 0x554d5631) // UMV1, big endian
                             val mode = input.readInt()
-                            val slot = if (mode == 7) vaSlot else videoSlot
+                            val slot = if (mode in 7..8) vaSlot else videoSlot
                             val header = Header(input.readInt(), input.readInt(), input.readInt(), input.readInt())
                             val output = DataOutputStream(peer.outputStream.buffered())
                             val admission = slot.acquire()
@@ -96,10 +96,10 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
 
     private fun stream(peer: LocalSocket, mode: Int, input: DataInputStream, output: DataOutputStream,
                        header: Header, decoder: UmlMediaSlot) {
-        require(mode in 1..7 && (mode !in 5..6 || android.os.Build.VERSION.SDK_INT >= 33))
+        require(mode in 1..8 && (mode !in 5..6 || android.os.Build.VERSION.SDK_INT >= 33))
         // Synchronous progressive AVC for VA-API. No decoder reordering or
         // pending frames may cross an EndPicture response in this mode.
-        val lowDelay = mode == 7
+        val lowDelay = mode in 7..8
         require(!lowDelay || android.os.Build.VERSION.SDK_INT >= 30)
         val encode = mode == 1
         val play = mode == 3 || mode == 5
@@ -108,19 +108,24 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
         require(width in 64..1920 && height in 64..1080 && (width or height) and 1 == 0)
         require(fps in 1..60 && rate in 64_000..20_000_000)
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
-        val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.first { info ->
+        val codecInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.first { info ->
             info.isEncoder == encode && info.isHardwareAccelerated && !info.isSoftwareOnly &&
                 mime in info.supportedTypes && info.getCapabilitiesForType(mime).let { caps ->
                     (!lowDelay || caps.isFeatureSupported("low-latency")) &&
                     (play || texture || COLOR_FormatYUV420Flexible in caps.colorFormats) && caps.videoCapabilities?.isSizeSupported(width, height) == true
                 }
-        }.name
+        }
+        val name = codecInfo.name
         val fmt = MediaFormat.createVideoFormat(mime, width, height).apply {
             if (!play && !texture) setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FormatYUV420Flexible)
             if (lowDelay && android.os.Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             if (texture || lowDelay) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
-                setFloat(MediaFormat.KEY_OPERATING_RATE, fps.toFloat())
+                val ceiling = runCatching {
+                    codecInfo.getCapabilitiesForType(mime).videoCapabilities
+                        ?.getSupportedFrameRatesFor(width, height)?.upper?.toFloat()
+                }.getOrNull() ?: fps.toFloat()
+                setFloat(MediaFormat.KEY_OPERATING_RATE, maxOf(fps * 2f, 120f).coerceAtMost(ceiling))
             }
             if (encode) {
                 setInteger(MediaFormat.KEY_BIT_RATE, rate)
@@ -152,7 +157,15 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
             if (mode == 5 && android.os.Build.VERSION.SDK_INT >= 33) {
                 hardware = UmlHardwareVideo(checkNotNull(video), width, height)
             }
-            codec.configure(fmt, textures?.surface ?: hardware?.surface ?: target, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
+            val surface = textures?.surface ?: hardware?.surface ?: target
+            try {
+                codec.configure(fmt, surface, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
+            } catch (failure: RuntimeException) {
+                if (!texture && !lowDelay) throw failure
+                codec.reset()
+                fmt.removeKey(MediaFormat.KEY_OPERATING_RATE)
+                codec.configure(fmt, surface, null, 0)
+            }
             val rendered = java.util.concurrent.atomic.AtomicInteger()
             if (mode == 3) codec.setOnFrameRenderedListener({ _, _, _ -> rendered.incrementAndGet() },
                 android.os.Handler(android.os.Looper.getMainLooper()))
@@ -161,7 +174,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
             output.writeInt(id.size)
             output.write(id)
             output.flush()
-            pump(codec, input, output, encode, width, height, fps, video, hardware?.committed ?: rendered, mode == 4 || texture, hardware, textures, lowDelay, peer, decoder)
+            pump(codec, input, output, encode, width, height, fps, video, hardware?.committed ?: rendered, mode == 4 || texture, hardware, textures, lowDelay, mode == 8, peer, decoder)
         } finally {
             decoder.retiring()
             try { codec.release() } finally {
@@ -174,7 +187,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
 
     private fun pump(codec: MediaCodec, input: DataInputStream, output: DataOutputStream,
                      encode: Boolean, w: Int, h: Int, fps: Int, video: UmlVideo?,
-                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?, textures: UmlVideoTextures?, lowDelay: Boolean,
+                     rendered: java.util.concurrent.atomic.AtomicInteger, timed: Boolean, hardware: UmlVideoOutput?, textures: UmlVideoTextures?, lowDelay: Boolean, nv12: Boolean,
                      peer: LocalSocket, decoder: UmlMediaSlot) {
         val frame = ByteArray(if (video == null && textures == null) w * h * 3 / 2 else 0)
         var pixelBytes = 0L
@@ -205,7 +218,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
             val deadline = SystemClock.elapsedRealtime() + if (lowDelay) 1500 else 10_000
             while (!stopped && SystemClock.elapsedRealtime() < deadline) {
                 if (!queued) {
-                    val slot = codec.dequeueInputBuffer(5_000)
+                    val slot = codec.dequeueInputBuffer(0)
                     if (slot >= 0) {
                         if (!end && encode) {
                             checkNotNull(codec.getInputImage(slot)).use { transfer(it, frame, w, h, scratch, true) }
@@ -216,7 +229,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                     }
                 }
                 val poll = queued && !end && !lowDelay
-                val slot = codec.dequeueOutputBuffer(info, if (poll) 0 else 5_000)
+                val slot = codec.dequeueOutputBuffer(info, if (poll) 0 else if (!queued) 1_000 else 5_000)
                 if (slot == MediaCodec.INFO_TRY_AGAIN_LATER && poll) break
                 if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && !encode) {
                     val format = codec.outputFormat
@@ -233,7 +246,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                     nextFrame = maxOf(nextFrame, System.nanoTime())
                     while (nextFrame - System.nanoTime() > 5_000_000L) {
                         check(!stopped && !video.cancelled)
-                        Thread.sleep(3)
+                        java.util.concurrent.locks.LockSupport.parkNanos(minOf(2_000_000L, nextFrame - System.nanoTime()))
                     }
                     check(!stopped && !video.cancelled)
                     if (hardware != null) {
@@ -250,7 +263,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
                             output.writeInt(info.size)
                             output.write(packet, 0, info.size)
                         } else {
-                            checkNotNull(codec.getOutputImage(slot)).use { transfer(it, frame, w, h, scratch) }
+                            checkNotNull(codec.getOutputImage(slot)).use { transfer(it, frame, w, h, scratch, nv12 = nv12) }
                             if (lowDelay) {
                                 check(info.presentationTimeUs == pts && !end && queued)
                                 delivered = true
@@ -295,16 +308,26 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
     }
 
     // I420 on the wire. Android may use padded rows or interleaved chroma planes.
-    private fun transfer(image: Image, frame: ByteArray, w: Int, h: Int, scratch: ByteArray, encode: Boolean = false) {
+    private fun transfer(image: Image, frame: ByteArray, w: Int, h: Int, scratch: ByteArray, encode: Boolean = false, nv12: Boolean = false) {
         val crop = image.cropRect
         require(image.format == ImageFormat.YUV_420_888 && crop.width() == w && crop.height() == h)
         var offset = 0
-        image.planes.forEachIndexed { i, plane ->
+        val planes = image.planes
+        planes.forEachIndexed { i, plane ->
+            if (nv12 && i == 2) return@forEachIndexed
             val buffer = plane.buffer
             val scale = if (i == 0) 1 else 2
             val stride = plane.pixelStride
             val width = w / scale
             val start = buffer.position() + crop.left / scale * stride + crop.top / scale * plane.rowStride
+            if (nv12 && i == 1) {
+                val other = planes[2]
+                val otherStart = other.buffer.position() + crop.left / scale * other.pixelStride + crop.top / scale * other.rowStride
+                copyUmlChroma(buffer, start, plane.rowStride, stride, other.buffer, otherStart,
+                    other.rowStride, other.pixelStride, width, h / scale, frame, offset, scratch)
+                offset += w * (h / scale)
+                return@forEachIndexed
+            }
             if (!encode) {
                 copyUmlPlane(buffer, start, plane.rowStride, stride, width, h / scale,
                     frame, offset, scratch)

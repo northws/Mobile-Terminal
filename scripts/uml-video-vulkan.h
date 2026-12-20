@@ -18,7 +18,8 @@
 
 // Decoder and compositor rotate independent queues. Imports retain the
 // existing gralloc storage. Allocate only on a miss, never preallocate AHBs.
-#define VIDEO_VK_SLOTS 16u
+#define VIDEO_VK_SLOTS 8u
+#define VIDEO_VK_IMPORTS 16u
 #define VIDEO_VK_WAIT_NS 3000000000ull
 #define VIDEO_VK_FN(device, name) ((PFN_##name)vkGetDeviceProcAddr((device), #name))
 
@@ -38,17 +39,17 @@ struct video_vk_image {
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
+    VkDescriptorSet descriptor;
+    VkFramebuffer framebuffer;
+    uint64_t used;
 };
 
 struct video_vk_slot {
-    struct video_vk_image input;
-    struct video_vk_image output;
-    VkFramebuffer framebuffer;
+    struct video_vk_image *input, *output;
     VkCommandBuffer command;
     VkFence retire;
     VkSemaphore acquire;
     VkSemaphore release;
-    VkDescriptorSet descriptor;
     bool pending;
     VkQueryPool timestamps;
 };
@@ -74,7 +75,8 @@ struct video_vk_state {
     struct video_vk_key key;
     bool key_valid;
     struct video_vk_slot slots[VIDEO_VK_SLOTS];
-    uint32_t next_slot, slot_limit, hits_in, hits_out;
+    struct video_vk_image inputs[VIDEO_VK_IMPORTS], outputs[VIDEO_VK_IMPORTS];
+    uint32_t next_slot, hits_in, hits_out;
     float period;
     uint32_t timestamp_bits;
 };
@@ -153,17 +155,42 @@ static void video_vk_wait_slot(struct video_vk_slot *slot)
     slot->pending = false;
 }
 
-static void video_vk_clear_slot(struct video_vk_slot *slot)
+static void video_vk_evict(struct video_vk_image *image)
 {
-    video_vk_wait_slot(slot);
-    if (slot->framebuffer) vkDestroyFramebuffer(video_vk.device, slot->framebuffer, NULL);
-    slot->framebuffer = VK_NULL_HANDLE;
-    video_vk_destroy_image(&slot->input);
-    video_vk_destroy_image(&slot->output);
+    for (unsigned index = 0; index < VIDEO_VK_SLOTS; ++index) {
+        struct video_vk_slot *slot = &video_vk.slots[index];
+        if (slot->input == image || slot->output == image) {
+            video_vk_wait_slot(slot);
+            slot->input = slot->output = NULL;
+        }
+    }
+    VkDescriptorSet descriptor = image->descriptor;
+    if (image->framebuffer) vkDestroyFramebuffer(video_vk.device, image->framebuffer, NULL);
+    video_vk_destroy_image(image);
+    image->descriptor = descriptor;
+}
+
+static void video_vk_expire(uint64_t cutoff)
+{
+    for (unsigned index = 0; index < VIDEO_VK_IMPORTS; ++index) {
+        if (video_vk.inputs[index].used <= cutoff) video_vk_evict(video_vk.inputs + index);
+        if (video_vk.outputs[index].used <= cutoff) video_vk_evict(video_vk.outputs + index);
+    }
+}
+
+static struct video_vk_image *video_vk_lookup(struct video_vk_image *entries, uint64_t id)
+{
+    struct video_vk_image *oldest = entries;
+    for (unsigned index = 0; index < VIDEO_VK_IMPORTS; ++index) {
+        if (id && entries[index].id == id) return entries + index;
+        if (entries[index].used < oldest->used) oldest = entries + index;
+    }
+    return oldest;
 }
 
 // At most one sleeper per vtest worker. It never owns the driver context
 // across sleep, and checks the current stream again under the submit lock.
+static const VkPipelineStageFlags video_acquire_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 static uint64_t video_last_submit;
 static bool video_reaper_running;
 static void *video_vk_reap_idle(void *unused)
@@ -173,10 +200,12 @@ static void *video_vk_reap_idle(void *unused)
         const struct timespec delay = {.tv_sec = 2};
         nanosleep(&delay, NULL);
         pthread_mutex_lock(&video_vk_mutex);
-        if (!video_vk.device || video_vk_clock() - video_last_submit >= 2000000000ull) {
-            if (video_vk.device) {
-                for (uint32_t i = 0; i < video_vk.slot_limit; ++i) video_vk_clear_slot(&video_vk.slots[i]);
-            }
+        uint64_t now = video_vk_clock();
+        if (video_vk.device && now >= 2000000000ull) video_vk_expire(now - 2000000000ull);
+        if (now - video_last_submit >= 2000000000ull) {
+#ifdef VIDEO_IDLE_CLOSE
+            VIDEO_IDLE_CLOSE();
+#endif
             video_reaper_running = false;
             pthread_mutex_unlock(&video_vk_mutex);
             return NULL;
@@ -185,10 +214,22 @@ static void *video_vk_reap_idle(void *unused)
     }
 }
 
+static void video_note_submit(void)
+{
+    video_last_submit = video_vk_clock();
+    if (!video_reaper_running) {
+        pthread_t thread;
+        if (!pthread_create(&thread, NULL, video_vk_reap_idle, NULL)) {
+            pthread_detach(thread);
+            video_reaper_running = true;
+        }
+    }
+}
+
 static void video_vk_destroy_cache(void)
 {
     if (!video_vk.device) return;
-    for (uint32_t i = 0; i < VIDEO_VK_SLOTS; ++i) video_vk_clear_slot(&video_vk.slots[i]);
+    video_vk_expire(UINT64_MAX);
     if (video_vk.pipeline) vkDestroyPipeline(video_vk.device, video_vk.pipeline, NULL);
     if (video_vk.pipeline_layout) vkDestroyPipelineLayout(video_vk.device, video_vk.pipeline_layout, NULL);
     if (video_vk.descriptor_pool) vkDestroyDescriptorPool(video_vk.device, video_vk.descriptor_pool, NULL);
@@ -232,6 +273,9 @@ static void video_vk_shutdown(void)
 {
     pthread_mutex_lock(&video_vk_mutex);
     video_vk_shutdown_locked();
+#ifdef VIDEO_IDLE_CLOSE
+    VIDEO_IDLE_CLOSE();
+#endif
     pthread_mutex_unlock(&video_vk_mutex);
 }
 
@@ -550,23 +594,23 @@ static VkResult video_vk_build_cache(const struct video_vk_key *key)
     VkDescriptorPoolSize pool_size = {
         .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         /* A combined immutable YCbCr sampler can use several descriptors. */
-        .descriptorCount = 4 * VIDEO_VK_SLOTS,
+        .descriptorCount = 4 * VIDEO_VK_IMPORTS,
     };
     VkDescriptorPoolCreateInfo descriptor_pool_info = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = VIDEO_VK_SLOTS,
+        .maxSets = VIDEO_VK_IMPORTS,
         .poolSizeCount = 1,
         .pPoolSizes = &pool_size,
     };
     if ((r = vkCreateDescriptorPool(video_vk.device, &descriptor_pool_info, NULL,
                                      &video_vk.descriptor_pool)) != VK_SUCCESS) return r;
-    VkDescriptorSetLayout layouts[VIDEO_VK_SLOTS];
-    for (uint32_t i = 0; i < VIDEO_VK_SLOTS; ++i) layouts[i] = video_vk.descriptor_layout;
-    VkDescriptorSet sets[VIDEO_VK_SLOTS];
+    VkDescriptorSetLayout layouts[VIDEO_VK_IMPORTS];
+    for (uint32_t i = 0; i < VIDEO_VK_IMPORTS; ++i) layouts[i] = video_vk.descriptor_layout;
+    VkDescriptorSet sets[VIDEO_VK_IMPORTS];
     VkDescriptorSetAllocateInfo set_info = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = video_vk.descriptor_pool,
-        .descriptorSetCount = VIDEO_VK_SLOTS,
+        .descriptorSetCount = VIDEO_VK_IMPORTS,
         .pSetLayouts = layouts,
     };
     if ((r = vkAllocateDescriptorSets(video_vk.device, &set_info, sets)) != VK_SUCCESS) return r;
@@ -695,7 +739,7 @@ pipeline_done:
     vkDestroyShaderModule(video_vk.device, fragment, NULL);
     vkDestroyShaderModule(video_vk.device, vertex, NULL);
     if (r != VK_SUCCESS) return r;
-    for (uint32_t i = 0; i < VIDEO_VK_SLOTS; ++i) video_vk.slots[i].descriptor = sets[i];
+    for (uint32_t i = 0; i < VIDEO_VK_IMPORTS; ++i) video_vk.inputs[i].descriptor = sets[i];
     fprintf(stderr, "UML-DISPLAY video VK pipeline format=%u external=%u ycbcr=%u model=%u range=%u\n",
             key->format, key->format == VK_FORMAT_UNDEFINED, key->ycbcr, key->model, key->range);
     video_vk.key = *key;
@@ -758,7 +802,7 @@ static VkResult video_vk_record(struct video_vk_slot *slot, const uint32_t crop[
             .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
             .dstQueueFamilyIndex = video_vk.queue_family,
-            .image = slot->input.image,
+            .image = slot->input->image,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
         },
         {
@@ -769,18 +813,18 @@ static VkResult video_vk_record(struct video_vk_slot *slot, const uint32_t crop[
             .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
             .dstQueueFamilyIndex = video_vk.queue_family,
-            .image = slot->output.image,
+            .image = slot->output->image,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
         },
     };
-    vkCmdPipelineBarrier(slot->command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+    vkCmdPipelineBarrier(slot->command, video_acquire_stage,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          0, 0, NULL, 0, NULL, 2, acquire);
 
     VkRenderPassBeginInfo render = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = video_vk.render_pass,
-        .framebuffer = slot->framebuffer,
+        .framebuffer = slot->output->framebuffer,
         .renderArea = {{0, 0}, {crop[2], crop[3]}},
     };
     if (slot->timestamps) {
@@ -790,7 +834,7 @@ static VkResult video_vk_record(struct video_vk_slot *slot, const uint32_t crop[
     vkCmdBeginRenderPass(slot->command, &render, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(slot->command, VK_PIPELINE_BIND_POINT_GRAPHICS, video_vk.pipeline);
     vkCmdBindDescriptorSets(slot->command, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            video_vk.pipeline_layout, 0, 1, &slot->descriptor, 0, NULL);
+                            video_vk.pipeline_layout, 0, 1, &slot->input->descriptor, 0, NULL);
     VkViewport viewport = {
         .x = 0.0f,
         .y = 0.0f,
@@ -824,7 +868,7 @@ static VkResult video_vk_record(struct video_vk_slot *slot, const uint32_t crop[
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
             .srcQueueFamilyIndex = video_vk.queue_family,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
-            .image = slot->input.image,
+            .image = slot->input->image,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
         },
         {
@@ -835,12 +879,12 @@ static VkResult video_vk_record(struct video_vk_slot *slot, const uint32_t crop[
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
             .srcQueueFamilyIndex = video_vk.queue_family,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
-            .image = slot->output.image,
+            .image = slot->output->image,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
         },
     };
     vkCmdPipelineBarrier(slot->command, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 2, release);
+                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 2, release);
     return vkEndCommandBuffer(slot->command);
 }
 
@@ -854,9 +898,11 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         if (acquire_fd >= 0) close(acquire_fd);
         return false;
     }
-    const bool measure = getenv("UML_VIDEO_STATS") != NULL;
-    uint64_t start = measure ? video_vk_clock() : 0;
     pthread_mutex_lock(&video_vk_mutex);
+    static int stats = -1;
+    if (stats < 0) stats = getenv("UML_VIDEO_STATS") != NULL;
+    const bool measure = stats;
+    uint64_t start = video_vk_clock();
     if (!video_vk.instance) {
         VkResult init = video_vk_init();
         if (init != VK_SUCCESS) {
@@ -879,16 +925,8 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         crop[2] > input_desc.width - crop[0] || crop[3] > input_desc.height - crop[1] ||
         crop[2] != output_desc.width || crop[3] != output_desc.height) goto done;
 
-    // 1080p60 rotates more than eight output textures, including frames
-    // held by Viz and pending verified recycle tokens. Cache imports only,
-    // never allocate spare buffers. The idle reaper drops retained storage.
-    uint32_t limit = (uint64_t)input_desc.width * input_desc.height > 1280u * 736u ? VIDEO_VK_SLOTS : 12u;
-    for (uint32_t i = limit; i < video_vk.slot_limit; ++i) video_vk_clear_slot(&video_vk.slots[i]);
-    video_vk.slot_limit = limit;
-    uint32_t index = video_vk.next_slot++ % limit;
-    slot = &video_vk.slots[index];
-    // Imports hold a gralloc reference through VkDeviceMemory. Move only
-    // retired bindings between slots, and keep the framebuffer with its view.
+    uint32_t limit = VIDEO_VK_SLOTS;
+    slot = &video_vk.slots[video_vk.next_slot++ % limit];
     typedef int (*GetId)(const AHardwareBuffer *, uint64_t *);
     static GetId get_id;
     if (!get_id) get_id = (GetId)dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId");
@@ -903,45 +941,31 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
             slot->timestamps = VK_NULL_HANDLE;
     }
     uint64_t available = measure ? video_vk_clock() : 0;
-    VkAndroidHardwareBufferPropertiesANDROID in_props;
-    VkAndroidHardwareBufferFormatPropertiesANDROID in_format;
-    VkResult r = video_vk_get_ahb_properties(input, &in_props, &in_format);
-    if (r != VK_SUCCESS) { video_vk_log("input-properties", r); goto done; }
-    struct video_vk_key key;
-    if ((r = video_vk_make_key(&in_format, &key)) != VK_SUCCESS) { video_vk_log("input-format", r); goto done; }
-    if (!video_vk.key_valid || !video_vk_key_equal(&video_vk.key, &key)) {
-        if ((r = video_vk_build_cache(&key)) != VK_SUCCESS) { video_vk_log("pipeline-cache", r); goto done; }
-    }
-
-    for (unsigned i=0; i<limit; ++i) {
-        struct video_vk_slot *other=&video_vk.slots[i];
-        if (other==slot) continue;
-        if (src && other->input.id==src) {
-            video_vk_wait_slot(other);
-            struct video_vk_image tmp=other->input;
-            other->input=slot->input; slot->input=tmp;
+    VkResult r;
+    struct video_vk_image *source = video_vk_lookup(video_vk.inputs, src);
+    bool new_input = !src || source->id != src;
+    if (new_input) {
+        VkAndroidHardwareBufferPropertiesANDROID in_props;
+        VkAndroidHardwareBufferFormatPropertiesANDROID in_format;
+        struct video_vk_key key;
+        r = video_vk_get_ahb_properties(input, &in_props, &in_format);
+        if (r != VK_SUCCESS) { video_vk_log("input-properties", r); goto done; }
+        if ((r = video_vk_make_key(&in_format, &key)) != VK_SUCCESS) { video_vk_log("input-format", r); goto done; }
+        if (!video_vk.key_valid || !video_vk_key_equal(&video_vk.key, &key)) {
+            if ((r = video_vk_build_cache(&key)) != VK_SUCCESS) { video_vk_log("pipeline-cache", r); goto done; }
+            source = video_vk.inputs;
         }
-        if (dst && other->output.id==dst) {
-            video_vk_wait_slot(other);
-            struct video_vk_image tmp=other->output;
-            other->output=slot->output; slot->output=tmp;
-            VkFramebuffer fb=other->framebuffer;
-            other->framebuffer=slot->framebuffer; slot->framebuffer=fb;
-        }
-    }
-    if (src && slot->input.id==src) ++video_vk.hits_in;
-    else {
-        video_vk_destroy_image(&slot->input);
-        r = video_vk_import_image(&slot->input, input, &input_desc, VK_IMAGE_USAGE_SAMPLED_BIT,
-                                  &in_props, &in_format);
+        video_vk_evict(source);
+        VkDescriptorSet descriptor = source->descriptor;
+        r = video_vk_import_image(source, input, &input_desc, VK_IMAGE_USAGE_SAMPLED_BIT, &in_props, &in_format);
+        source->descriptor = descriptor;
         if (r != VK_SUCCESS) { video_vk_log("input-import", r); goto done; }
-        slot->input.id=src;
-    }
-    if (dst && slot->output.id==dst) ++video_vk.hits_out;
+        source->id = src;
+    } else ++video_vk.hits_in;
+    struct video_vk_image *target = video_vk_lookup(video_vk.outputs, dst);
+    if (dst && target->id == dst) ++video_vk.hits_out;
     else {
-        if (slot->framebuffer) vkDestroyFramebuffer(video_vk.device,slot->framebuffer,NULL);
-        slot->framebuffer=VK_NULL_HANDLE;
-        video_vk_destroy_image(&slot->output);
+        video_vk_evict(target);
         VkAndroidHardwareBufferPropertiesANDROID output_props;
         VkAndroidHardwareBufferFormatPropertiesANDROID output_format;
         r = video_vk_get_ahb_properties(output, &output_props, &output_format);
@@ -950,11 +974,14 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
             !(output_format.formatFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
             video_vk_log("output-format", VK_ERROR_FORMAT_NOT_SUPPORTED); goto done;
         }
-        r = video_vk_import_image(&slot->output, output, &output_desc, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        r = video_vk_import_image(target, output, &output_desc, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                                   &output_props, &output_format);
         if (r != VK_SUCCESS) { video_vk_log("output-import", r); goto done; }
-        slot->output.id=dst;
+        target->id = dst;
     }
+    slot->input = source;
+    slot->output = target;
+    source->used = target->used = start;
     if (measure && video_vk.next_slot % 120 == 0)
         fprintf(stderr,"UML-DISPLAY vk reuse input=%u output=%u ids=%d/%d slots=%u\n",
                 video_vk.hits_in, video_vk.hits_out, !!src, !!dst, limit);
@@ -963,28 +990,28 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
         .renderPass = video_vk.render_pass,
         .attachmentCount = 1,
-        .pAttachments = &slot->output.view,
+        .pAttachments = &slot->output->view,
         .width = output_desc.width,
         .height = output_desc.height,
         .layers = 1,
     };
-    if (!slot->framebuffer && (r = vkCreateFramebuffer(video_vk.device, &framebuffer_info, NULL, &slot->framebuffer)) != VK_SUCCESS) {
+    if (!slot->output->framebuffer && (r = vkCreateFramebuffer(video_vk.device, &framebuffer_info, NULL, &slot->output->framebuffer)) != VK_SUCCESS) {
         video_vk_log("framebuffer", r); goto done;
     }
     VkDescriptorImageInfo image_info = {
         .sampler = VK_NULL_HANDLE,
-        .imageView = slot->input.view,
+        .imageView = slot->input->view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
     VkWriteDescriptorSet write = {
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = slot->descriptor,
+        .dstSet = slot->input->descriptor,
         .dstBinding = 0,
         .descriptorCount = 1,
         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .pImageInfo = &image_info,
     };
-    vkUpdateDescriptorSets(video_vk.device, 1, &write, 0, NULL);
+    if (new_input) vkUpdateDescriptorSets(video_vk.device, 1, &write, 0, NULL);
     if ((r = video_vk_record(slot, crop, input_desc.width, input_desc.height)) != VK_SUCCESS) {
         video_vk_log("record", r); goto done;
     }
@@ -996,12 +1023,11 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         video_vk_log("import-acquire-fd", r); goto done;
     }
     acquire_fd = -1; /* A successful import consumes the descriptor. */
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .waitSemaphoreCount = wait ? 1u : 0u,
         .pWaitSemaphores = &slot->acquire,
-        .pWaitDstStageMask = &wait_stage,
+        .pWaitDstStageMask = &video_acquire_stage,
         .commandBufferCount = 1,
         .pCommandBuffers = &slot->command,
         .signalSemaphoreCount = 1,
@@ -1038,19 +1064,12 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         video_vk_sample(&record, "record", recorded - imported);
         video_vk_sample(&submit_time, "submit", end - recorded);
     }
-    video_last_submit = video_vk_clock();
-    if (!video_reaper_running) {
-        pthread_t thread;
-        if (!pthread_create(&thread, NULL, video_vk_reap_idle, NULL)) {
-            pthread_detach(thread);
-            video_reaper_running = true;
-        }
-    }
+    video_note_submit();
     *release_fd_out = release_fd;
     result = true;
 done:
     if (acquire_fd >= 0) close(acquire_fd);
-    if (!result && slot && video_vk.device) video_vk_clear_slot(slot);
+    if (!result && slot && video_vk.device) video_vk_destroy_cache();
     pthread_mutex_unlock(&video_vk_mutex);
     return result;
 }

@@ -40,6 +40,9 @@ internal class UmlHardwareVideo(private val video: UmlVideo, private val w: Int,
     private val released = Semaphore(0)
     private val available = Semaphore(0)
     private var submitted = 0
+    private var previousCrop: android.graphics.Rect? = null
+    private var previousBounds: Pair<Int, Int>? = null
+    private var previousSpace: Int? = null
 
     init {
         reader.setOnImageAvailableListener({ available.release() }, notifications)
@@ -70,12 +73,19 @@ internal class UmlHardwareVideo(private val video: UmlVideo, private val w: Int,
                                 finally { frame.close(); released.release() }
                             }
                         }
-                        tx.setCrop(layer, crop).setScale(layer, sx, sy)
-                            .setPosition(layer, -crop.left * sx, -crop.top * sy)
-                            .setDataSpace(layer, frame.dataSpace).setLayer(layer, 1).setVisibility(layer, true)
+                        val space = frame.dataSpace
+                        if (previousCrop != crop || previousBounds != bounds) {
+                            tx.setCrop(layer, crop).setScale(layer, sx, sy)
+                                .setPosition(layer, -crop.left * sx, -crop.top * sy)
+                        }
+                        if (previousSpace != space) tx.setDataSpace(layer, space)
+                        if (submitted == 0) tx.setLayer(layer, 1).setVisibility(layer, true)
                         tx.addTransactionCommittedListener(Runnable::run) { committed.incrementAndGet() }
                         tx.apply()
                         queued = true
+                        previousCrop = crop
+                        previousBounds = bounds
+                        previousSpace = space
                         submitted++
                     }
                 }

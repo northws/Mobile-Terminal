@@ -5,11 +5,11 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event {
-    Output { text: String, foreground: Option<u32>, bold: bool },
+    Output { text: std::ops::Range<usize>, foreground: Option<u32>, bold: bool },
     LineEdit { operation: &'static str, column: Option<usize> },
     StatusLine { text: Option<String> },
     Screen { alternate: bool },
-    Started { command: String },
+    Started { command: String, id: u64 },
     Prompt { directory: String },
     Finished { code: i32 },
 }
@@ -48,6 +48,9 @@ pub struct Terminal {
     active: bool,
     alternate: bool,
     text: String,
+    text_start: usize,
+    command_id: u64,
+    muted: bool,
     pending_cr: bool,
     status: StatusLine,
     prompt_directory: Option<String>,
@@ -61,7 +64,7 @@ impl Terminal {
     pub fn new(session: SessionId, rows: u16) -> Self {
         Self {
             session, rows: usize::from(rows), active: false, alternate: false, text: String::new(),
-            pending_cr: false, status: StatusLine::default(), prompt_directory: None,
+            text_start: 0, command_id: 0, muted: false, pending_cr: false, status: StatusLine::default(), prompt_directory: None,
             foreground: None, bold: false, events: Vec::new(), encoded: Vec::with_capacity(512),
         }
     }
@@ -70,11 +73,19 @@ impl Terminal {
         self.rows = usize::from(rows);
     }
 
+    pub fn mute_block(&mut self, id: u64) {
+        if self.active && id == self.command_id {
+            self.muted = true;
+            self.pending_cr = false;
+        }
+    }
+
     fn flush_text(&mut self) {
-        if !self.text.is_empty() {
+        if self.text_start < self.text.len() {
             self.events.push(Event::Output {
-                text: std::mem::take(&mut self.text), foreground: self.foreground, bold: self.bold,
+                text: self.text_start..self.text.len(), foreground: self.foreground, bold: self.bold,
             });
+            self.text_start = self.text.len();
         }
         if std::mem::take(&mut self.pending_cr) {
             self.events.push(Event::LineEdit { operation: "column", column: Some(0) });
@@ -82,7 +93,7 @@ impl Terminal {
     }
 
     fn line_edit(&mut self, operation: &'static str, column: Option<usize>) {
-        if self.active && !self.alternate && !self.status.writing {
+        if self.active && !self.muted && !self.alternate && !self.status.writing {
             self.flush_text();
             self.events.push(Event::LineEdit { operation, column });
         }
@@ -112,10 +123,35 @@ impl Terminal {
             self.events.push(Event::StatusLine { text: text.map(str::to_owned) });
         }
         for event in self.events.drain(..) {
-            self.encoded.clear();
-            serde_json::to_writer(&mut self.encoded, &event)?;
-            protocol::write(writer, protocol::JSON, &self.encoded)?;
+            if let Event::Output { text, foreground, bold } = event {
+                #[derive(Serialize)]
+                struct Output<'text> {
+                    r#type: &'static str,
+                    text: &'text str,
+                    foreground: Option<u32>,
+                    bold: bool,
+                }
+                let mut remaining = &self.text[text];
+                while !remaining.is_empty() {
+                    let mut end = remaining.len().min(32 * 1024);
+                    while !remaining.is_char_boundary(end) { end -= 1; }
+                    self.encoded.clear();
+                    serde_json::to_writer(&mut self.encoded, &Output {
+                        r#type: "output", text: &remaining[..end], foreground, bold,
+                    })?;
+                    protocol::write(writer, protocol::JSON, &self.encoded)?;
+                    remaining = &remaining[end..];
+                }
+            } else {
+                self.encoded.clear();
+                serde_json::to_writer(&mut self.encoded, &event)?;
+                protocol::write(writer, protocol::JSON, &self.encoded)?;
+            }
         }
+        self.text.clear();
+        if self.text.capacity() > 64 * 1024 { self.text = String::new(); }
+        if self.encoded.capacity() > 64 * 1024 { self.encoded = Vec::new(); }
+        self.text_start = 0;
         Ok(())
     }
 }
@@ -129,7 +165,9 @@ impl Handler for Terminal {
         self.flush_text();
         self.status.reset();
         self.active = true;
-        self.events.push(Event::Started { command: data.command });
+        self.command_id += 1;
+        self.muted = false;
+        self.events.push(Event::Started { command: data.command, id: self.command_id });
     }
 
     fn command_finished(&mut self, data: CommandFinishedValue) {
@@ -161,14 +199,14 @@ impl Handler for Terminal {
                 if self.status.text.len() < 4096 {
                     self.status.text.push(character);
                 }
-            } else {
+            } else if !self.muted {
                 self.text.push(character);
             }
         }
     }
 
     fn put_tab(&mut self, count: u16) {
-        for _ in 0..count { self.input('\t'); }
+        for _ in 0..count.min(500) { self.input('\t'); }
     }
 
     fn backspace(&mut self) {
@@ -206,25 +244,20 @@ impl Handler for Terminal {
     }
 
     fn terminal_attribute(&mut self, attr: Attr) {
-        match attr {
-            Attr::Reset => {
-                self.flush_text();
-                self.foreground = None;
-                self.bold = false;
-            }
-            Attr::Bold | Attr::CancelBold | Attr::CancelBoldDim => {
-                self.flush_text();
-                self.bold = attr == Attr::Bold;
-            }
-            Attr::Foreground(color) => {
-                self.flush_text();
-                self.foreground = match color {
-                    Color::Named(name) => palette(name.into_color_index()),
-                    Color::Indexed(index) => palette(index as usize),
-                    Color::Spec(rgb) => Some(u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b])),
-                };
-            }
-            _ => {}
+        let (foreground, bold) = match attr {
+            Attr::Reset => (None, false),
+            Attr::Bold | Attr::CancelBold | Attr::CancelBoldDim => (self.foreground, attr == Attr::Bold),
+            Attr::Foreground(color) => (match color {
+                Color::Named(name) => palette(name.into_color_index()),
+                Color::Indexed(index) => palette(index as usize),
+                Color::Spec(rgb) => Some(u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b])),
+            }, self.bold),
+            _ => return,
+        };
+        if (foreground, bold) != (self.foreground, self.bold) {
+            self.flush_text();
+            self.foreground = foreground;
+            self.bold = bold;
         }
     }
 
@@ -253,7 +286,7 @@ impl Handler for Terminal {
     fn move_up_and_cr(&mut self, _: usize) {}
     fn carriage_return(&mut self) {
         if self.pending_cr { self.flush_text(); }
-        self.pending_cr = self.active && !self.alternate && !self.status.writing;
+        self.pending_cr = self.active && !self.muted && !self.alternate && !self.status.writing;
     }
     fn bell(&mut self) {}
     fn substitute(&mut self) {}
@@ -353,8 +386,9 @@ mod tests {
                 for event in t.events.drain(..) {
                     match event {
                         Event::Output { text, foreground, .. } => {
+                            let text = &t.text[text];
                             if text.contains('Y') { assert_eq!(foreground, palette(1)); }
-                            result.push_str(&text);
+                            result.push_str(text);
                         }
                         Event::LineEdit { operation: "column", column: Some(0) } => edits += 1,
                         _ => panic!("unexpected event"),
@@ -364,6 +398,49 @@ mod tests {
             assert_eq!(result, "a\nb\ncXY\n");
             assert_eq!(edits, 1 + usize::from(i > 0 && raw[i-1] == b'\r' && raw.get(i) == Some(&b'\n')));
         }
+    }
+
+    #[test]
+    fn large_escaped_output_keeps_utf8_and_style() {
+        let mut terminal = Terminal::new(SessionId::from(1u64), 24);
+        terminal.active = true;
+        terminal.bold = true;
+        terminal.put_tab(u16::MAX);
+        let expected = "\t".repeat(500) + &"\u{1}".repeat(32267) + &"中文🙂".repeat(24000);
+        terminal.text.push_str(&expected[500..]);
+        let mut frames = Vec::new();
+        terminal.send_events(&mut frames).unwrap();
+        assert!(terminal.text.capacity() <= 65536 && terminal.encoded.capacity() <= 65536);
+        let mut bytes = frames.as_slice();
+        let mut actual = String::new();
+        while let Some((_, body)) = protocol::read(&mut bytes).unwrap() {
+            let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(event["bold"], true);
+            actual.push_str(event["text"].as_str().unwrap());
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn stale_mute_does_not_drop_the_next_command() {
+        let mut terminal = Terminal::new(SessionId::from(1u64), 24);
+        terminal.active = true;
+        terminal.command_id = 3;
+        terminal.mute_block(2);
+        terminal.input('a');
+        terminal.mute_block(3);
+        terminal.input('b');
+        terminal.finish(0);
+        let mut frames = Vec::new();
+        terminal.send_events(&mut frames).unwrap();
+        let mut bytes = frames.as_slice();
+        let mut event = || {
+            let (_, body) = protocol::read(&mut bytes).unwrap().unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        assert_eq!(event()["text"], "a");
+        assert_eq!(event()["type"], "finished");
+        assert!(bytes.is_empty());
     }
 
     #[test]

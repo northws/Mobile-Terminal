@@ -42,10 +42,20 @@ static inline int uml_prime_nv12(int fd, const struct uml_nv12_layout *prime,
     if (base==MAP_FAILED) return -1;
     int rc=uml_prime_sync(fd,DMA_BUF_SYNC_START|access);
     if (!rc) {
-        for (unsigned i=0; i<2; ++i) for (uint32_t y=0; y<(h>>i); ++y) {
-            uint8_t *a=base+prime->offset[i]+y*prime->pitch[i];
-            uint8_t *b=(uint8_t *)mapped+stage->offset[i]+y*stage->pitch[i];
-            if (to_prime) memcpy(a,b,w); else memcpy(b,a,w);
+        for (unsigned plane=0; plane<2; ++plane) {
+            uint8_t *external=base+prime->offset[plane];
+            uint8_t *local=(uint8_t *)mapped+stage->offset[plane];
+            uint32_t rows=h>>plane;
+            if (prime->pitch[plane]==w && stage->pitch[plane]==w) {
+                if (to_prime) memcpy(external,local,(size_t)w*rows);
+                else memcpy(local,external,(size_t)w*rows);
+                continue;
+            }
+            for (uint32_t row=0; row<rows; ++row) {
+                uint8_t *outside=external+(size_t)row*prime->pitch[plane];
+                uint8_t *inside=local+(size_t)row*stage->pitch[plane];
+                if (to_prime) memcpy(outside,inside,w); else memcpy(inside,outside,w);
+            }
         }
         rc=uml_prime_sync(fd,DMA_BUF_SYNC_END|access);
     }

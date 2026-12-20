@@ -92,6 +92,7 @@ gpu_stage=$(mktemp -d "$guest/tmp/virgl.XXXXXXXX")
 tar -xf "$assets/virgl-guest.tar" -C "$gpu_stage"
 chroot "$guest" /bin/bash "${gpu_stage#"$guest"}/install.sh"
 cmp "$guest/usr/local/bin/uml-desktop" "$root/scripts/uml-desktop"
+cmp "$guest/usr/local/bin/uml-jobs" "$root/scripts/uml-jobs"
 rm -rf -- "$gpu_stage"
 chroot "$guest" dpkg --audit >"$out/dpkg-audit.txt"
 [[ ! -s "$out/dpkg-audit.txt" ]] || { cat "$out/dpkg-audit.txt"; exit 1; }

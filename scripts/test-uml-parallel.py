@@ -218,11 +218,16 @@ def main():
     parser.add_argument('--spin-us', type=int, choices=[0, 3, 10, 20, 50])
     parser.add_argument('--tune', type=int, choices=range(4), help='UML optimization mask for review comparisons')
     parser.add_argument('--mode', choices=['on', 'off', 'stock'], default='on')
+    parser.add_argument('--ram-backing', choices=['auto', 'file', 'memfd'],
+                        help='Select RAM backing and require the requested backend unless auto')
     parser.add_argument('--pin', action='store_true')
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument('--stress', action='store_true')
     workload.add_argument('--futex', action='store_true')
     workload.add_argument('--map-pressure', action='store_true', help='Exercise at least 70,000 separate host mappings')
+    workload.add_argument('--free-pages', action='store_true', help='Reclaim discarded ranges and verify live data')
+    parser.add_argument('--no-adaptive-write', action='store_true')
+    parser.add_argument('--no-reclaim', action='store_true')
     workload.add_argument('--workload', choices=['compute', 'syscall', 'openmp', 'cold', 'fault'])
     workload.add_argument('--steady', choices=['compute', 'syscall', 'mixed', 'packed', 'spread', 'revoke', 'cold', 'barrier'])
     parser.add_argument('--prefault-kib', type=int, help='Limit anonymous fault-around in KiB (0 disables)')
@@ -233,6 +238,10 @@ def main():
     parser.add_argument('--label', help='Identifier for a baseline or kernel variant')
     parser.add_argument('--adb-port', type=int)
     args = parser.parse_args()
+    if args.free_pages and (args.no_reclaim or args.mode == 'stock'):
+        parser.error('--free-pages requires page reporting')
+    if args.mode == 'stock' and (args.no_adaptive_write or args.no_reclaim or args.ram_backing):
+        parser.error('Memory policy overrides require a patched kernel')
     args.workload = args.workload or 'compute'
     active_workload = args.steady or args.workload
     if args.prefault_kib is not None and (active_workload not in ('packed', 'spread', 'fault') or
@@ -250,7 +259,7 @@ def main():
     if args.steady and (args.width > args.cpus or 96 % args.width):
         parser.error('Select a --width at most --cpus that divides 96 evenly')
     if args.observe and (args.mode != 'on' or args.width < 2 or args.stress or args.futex or
-                         args.map_pressure or active_workload == 'cold'):
+                         args.map_pressure or args.free_pages or active_workload == 'cold'):
         parser.error('--observe requires a parallel benchmark with at least two CPUs')
     if args.label and not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', args.label):
         parser.error('Invalid variant label')
@@ -303,6 +312,8 @@ def main():
                 path = subprocess.check_output(['wslpath', '-w', path], text=True).strip()
             subprocess.run(adb + ['push', path, f'{remote}/{destination}'], check=True, stdout=subprocess.DEVNULL)
         option = '' if args.mode == 'stock' else f'parallel_stub={int(args.mode == "on")}'
+        if args.ram_backing:
+            option += f' uml_ram={args.ram_backing}'
         if args.tune is not None:
             option += f' uml_parallel_tune={args.tune}'
         if args.spin_us is not None:
@@ -317,6 +328,12 @@ def main():
             option += ' futex=1'
         if args.map_pressure:
             option += ' map_pressure=1'
+        if args.free_pages:
+            option += ' free_pages=1'
+        if args.no_reclaim:
+            option += ' uml_reclaim=0'
+        if args.no_adaptive_write:
+            option += ' uml_adaptive_write=0'
         if args.metrics:
             option += ' uml_parallel_metrics=1=1 metrics_snapshot=1'
         placement = 'pin' if args.pin else 'free'
@@ -342,7 +359,14 @@ exit "$status"'''
         result = 'stress PASS' if args.stress else 'futex PASS' if args.futex else 'steady PASS' if args.steady else 'parallel PASS'
         if args.map_pressure:
             result = 'map pressure PASS'
+        if args.free_pages:
+            result = 'reclaim PASS'
         required = ['Userspace mode: SECCOMP', f'test online={expected}', 'test status=0', 'reboot: Power down', result]
+        if args.ram_backing:
+            actual = [line for line in lines if line.startswith('UML RAM backing: ')]
+            allowed = ('file', 'memfd') if args.ram_backing == 'auto' else (args.ram_backing,)
+            if len(actual) != 1 or actual[0] not in {f'UML RAM backing: {mode}' for mode in allowed}:
+                raise SystemExit(f'Unexpected RAM backing for {args.ram_backing}: {actual}')
         pool = 'UML parallel stub: worker pool active'
         if args.mode != 'stock':
             required.append(f'UML CPUs online: {args.cpus}')
@@ -357,8 +381,15 @@ exit "$status"'''
             required.append('UML parallel stub: unavailable (1 possible CPUs)')
         if args.workload == 'cold':
             required.append(f'cold resident_bytes={args.resident_mib * 1024 * 1024}')
+        if args.no_reclaim and 'Free page reporting enabled' in lines:
+            raise SystemExit('Unexpected page reporting activation')
         if args.stress:
             required.append(f'stress cpus={args.cpus} page={guest}')
+        elif args.free_pages:
+            reports = list(fields_for(lines, 'reclaim_sample'))
+            if ([row.get('trial') for row in reports] != ['1', '2'] or
+                    any(int(row['page']) != guest or int(row['delta']) < 16 << 20 for row in reports)):
+                raise SystemExit('Invalid free page reporting counters')
         elif args.map_pressure:
             required.extend(f'map_pressure pass={number} pages=70000 page={guest}' for number in (1, 2))
             layouts = list(fields_for(lines, 'map_distribution'))
@@ -383,12 +414,13 @@ exit "$status"'''
             raise SystemExit(f'Missing UML output: {missing}')
         if any(
                 re.search(r'BUG:|WARNING:|Kernel panic|Unexpectedly lost|worker (startup|stop) failed|'
+                          r'oom-kill:|UML free page reporting stopped|'
                           r'UML workers: serial fallback|UML ran out of memory|lost UML worker|stub syscall type .* failed|^FAIL ', line)
                 for line in lines):
             raise SystemExit('UML verification failed')
         if args.steady:
             summarize_steady(lines, args, guest)
-        elif not (args.stress or args.futex or args.map_pressure):
+        elif not (args.stress or args.futex or args.map_pressure or args.free_pages):
             summarize(lines, args)
         if args.metrics and not any(line.startswith('UML parallel stats: ') for line in lines):
             raise SystemExit('Missing UML parallel metrics. Build the instrumented kernel or omit --metrics.')

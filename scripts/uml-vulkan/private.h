@@ -29,7 +29,7 @@ static void clear_private(uint64_t object) {
 }
 static void release_local(void *object) {
     if (!object) return;
-    pthread_mutex_lock(&lock);
+    enter_call();
     clear_private((uintptr_t)object);
     pthread_mutex_unlock(&lock);
     free(object);
@@ -47,7 +47,7 @@ static void wrap_vkDestroyPrivateDataSlot(VkDevice device, VkPrivateDataSlot han
         const VkAllocationCallbacks *allocator) {
     struct local_slot *slot = (void *)handle;
     if (!slot) return;
-    pthread_mutex_lock(&lock);
+    enter_call();
     while (slot->head) unlink_value(slot->head);
     clear_private((uintptr_t)slot);
     pthread_mutex_unlock(&lock);
@@ -62,7 +62,7 @@ static VkResult wrap_vkSetPrivateData(VkDevice device, VkObjectType type, uint64
         VkPrivateDataSlot handle, uint64_t data) {
     struct local_slot *slot = (void *)handle;
     if (slot->device != device) return VK_ERROR_INITIALIZATION_FAILED;
-    pthread_mutex_lock(&lock);
+    enter_call();
     struct private_value *v = private_find(slot, type, object);
     if (!data) {
         if (v) unlink_value(v);
@@ -83,7 +83,7 @@ static VkResult wrap_vkSetPrivateData(VkDevice device, VkObjectType type, uint64
 static void wrap_vkGetPrivateData(VkDevice device, VkObjectType type, uint64_t object,
         VkPrivateDataSlot handle, uint64_t *data) {
     struct local_slot *slot = (void *)handle;
-    pthread_mutex_lock(&lock);
+    enter_call();
     struct private_value *v = private_find(slot, type, object);
     *data = v && slot->device == device ? v->data : 0;
     pthread_mutex_unlock(&lock);

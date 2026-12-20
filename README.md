@@ -2,6 +2,34 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## v1.1.0：UML 内存、终端与图形性能更新
+
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.1.0) · [验证记录](docs/verification.md)
+
+升级前请备份重要文件，正常关闭 UML 和其他会话，再覆盖安装正式包。新内核直接适用于已有 UML 磁盘。升级不会重置磁盘，也不会自动替换盘内的 Chromium、图形驱动或命令行工具。独立测试包的数据不与正式版共享。
+
+### 复测入口
+
+[9c208e4d 后续修复](docs/verification.md#beta-9c208e4d-审查修复)的主机回归使用 `python3 scripts/test-umnetx.py "$WARP_UPSTREAM_DIR/umnetx/umnetx.cpp"` 和 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan`。Android 端运行 `PerfStreamTest`，内存后备回归另见 [UmlRamTest 的构建要求](docs/uml-memory.md)。
+
+对照 [f1bdc200 审查修复与验证范围](docs/verification.md#beta-f1bdc200-审查修复)，在 Linux 构建环境中运行 `bash scripts/test-host` 和 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan`。后者需要 Khronos 校验层。分别运行 `bash scripts/build-uml --core-only`、`bash scripts/build-uml-gpu` 和 `bash scripts/build-backend` 可重建对应组件。视频回收逻辑还需要重编 Chromium 和更新客体中的浏览器。Android 流式读取与桌面监听回归见 `PerfStreamTest`。
+
+### 物理内存后备
+
+v1.1.0 默认开启 **优先使用共享内存**。启动时，UML 根据宿主内存余量和映射能力选择 `memfd` 或临时文件。设置 → 资源与磁盘会显示实际后备。需要恢复原行为时，正常关闭 UML，关闭该开关后再启动。无需重建 Debian 盘。详见[内存策略](docs/uml-memory.md)和[四核固定工作量对照](docs/thetest.md)。
+
+### 按宿主资源选择编译并发
+
+在新版 UML Debian 盘里运行 `make -j"$(uml-jobs)"`。边编译边使用桌面时可用 `make -j"$(uml-jobs --interactive)"`。它综合客体可用核数、Android 启动时可读的核心上限及客体可用内存，不调整 Android 策略。手动指定 `-j8` 仍然可行，但 8 个 vCPU 不代表 8 个物理核都能调度。
+
+荣耀平板上，8 线程反复切换内存权限的耗时中位数下降约 21%；固定并发 GCC 编译时间基本不变，Chromium 720p30 硬解仍明显丢帧。[实现与旧盘安装](docs/performance-review.md) · [实测和限制](docs/verification.md)。
+
+### UML 空闲内存回收和写页预取
+
+关闭桌面应用后，UML 会把成块的空闲物理页批量归还给 Android，不需要关掉整个 Debian 环境。4 KiB 并行模式还会缩小反复出现的短写入序列的预取窗口。两项随新版内核默认启用，不需要换盘或修改内存配额。回收不会删掉 Debian 文件，也不会回收仍在用的页。它主要改善释放后的占用，不保证降低应用启动峰值。
+
+[实现和复测方法](docs/uml-memory.md) · [ChatGPT 和 Chromium 真机对照](docs/verification.md)
+
 ## v1.0.1：修复 UML 桌面应用因映射耗尽反复重启
 
 [下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.0.1) · [升级与性能验证](docs/verification.md)
@@ -55,7 +83,7 @@ UML 原生 Wayland 现在支持 Qt 5 的 `text-input-v2`。打开 Konsole，点�
 
 程序坞缓存应用图标，关闭 UML 后停止轮询。原生 Wayland 下的 Chromium GPU 可复用视频纹理和 Vulkan 导入对象。模式 6 直接传递 MediaCodec 原生同步文件，并按 600 帧统计 GPU 排队和导入耗时。专用 Chromium 也可为标记为低延迟的 H.264 分片视频请求 AHB 硬解。参见 [MSE 分片测试](docs/uml-chromium.md#mse-分片视频)、[视频验证方法](docs/uml-chromium.md#网页-sharedimage-实验入口)和[真机记录](docs/verification.md)。升级 APK 会保留已有磁盘。要使用全部视频优化，还需配套更新客体 Mesa、`uml-gpu` 和 Chromium。Vulkan 映射回读修复需要更新客体 `libvulkan_uml.so`。
 
-Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和 ThinLTO 构建 ARM64 终端后端。Release 另启用 R8、资源压缩和 Baseline Profile。改动原生组件后，先用 `bash scripts/build-debug` 生成配套库和模板，再按下方步骤构建 Release。测试命令为 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`，视频同步可单独用 `bash scripts/test-uml-video-sync` 验证。
+Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和 Fat LTO 构建 ARM64 终端后端。Release 另启用 R8、资源压缩和 Baseline Profile。改动原生组件后，先用 `bash scripts/build-debug` 生成配套库和模板，再按下方步骤构建 Release。测试命令为 `WARP_TEST_WAYLAND_WSI=1 WARP_TEST_VK_EXTERNAL=1 bash scripts/test-host`，视频同步可单独用 `bash scripts/test-uml-video-sync` 验证。
 
 ## 安装与升级
 
@@ -66,7 +94,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
 
-从 v0.2.15、v0.3.0、v0.4.0 或 v1.0.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
+从 v0.2.15、v0.3.0、v0.4.0、v1.0.0 或 v1.0.1 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
 
 ### 界面和设置
 

@@ -9,6 +9,7 @@ val tawc = file(System.getenv("WARP_TAWC_DIR") ?: "../../.upstream/tawc")
 val revisions = rootProject.file("../upstream/revisions.env").readLines().associate { line ->
     line.substringBefore('=') to line.substringAfter('=')
 }
+val perfTest = providers.gradleProperty("warpPerfTest").orNull == "true"
 val vkGpuTest = providers.gradleProperty("warpVkGpuTest").orNull == "true"
 val waylandGpuTest = providers.gradleProperty("warpWaylandGpuTest").orNull == "true"
 val waylandTest = providers.gradleProperty("warpWaylandTest").orNull == "true"
@@ -29,8 +30,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name"
         minSdk = 29
         targetSdk = 36
-        versionCode = 38
-        versionName = "1.0.1"
+        versionCode = 39
+        versionName = "1.1.0"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
@@ -47,7 +48,10 @@ android {
     buildTypes.named("debug") {
         applicationIdSuffix = ".beta"
         manifestPlaceholders["appLabel"] = "@string/app_name_beta"
-        if (vkGpuTest) {
+        if (perfTest) {
+            applicationIdSuffix = ".beta.perfqa"
+            manifestPlaceholders["appLabel"] = "@string/app_name_preview"
+        } else if (vkGpuTest) {
             applicationIdSuffix = ".beta.vkqa"
             manifestPlaceholders["appLabel"] = "@string/app_name_vk_gpu_test"
         } else if (waylandGpuTest) {

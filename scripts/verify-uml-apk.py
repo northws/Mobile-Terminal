@@ -47,7 +47,7 @@ with ZipFile(apk) as package:
             raise SystemExit('Incomplete UML Wayland upgrade archive')
     with package.open(assets + 'virgl-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size}
-        required = {'uml_drv_video.so', 'libva-COPYING', 'uml-prime.h', 'uml-desktop', 'uml14.json', 'libvulkan.so.1', 'Loader-LICENSE', 'uml-webgpu', 'uml-webgpu.cjs',
+        required = {'uml_drv_video.so', 'libva-COPYING', 'uml-prime.h', 'uml-desktop', 'uml-jobs', 'uml14.json', 'libvulkan.so.1', 'Loader-LICENSE', 'uml-webgpu', 'uml-webgpu.cjs',
                     'webgpu.html', 'webgpu-verify.js', 'video.html', 'uml-chromium-video.cjs',
                     'node', 'dawn.node', 'Node-LICENSE', 'Dawn-LICENSE', 'uml-media', 'uml-egl-window', 'uml-vk-window', 'libwayland-client.so.0', 'Wayland-COPYING',
                     'libGL.so.1', 'libEGL.so.1', 'libGLESv2.so.2', 'swrast_dri.so', 'uml-gpu-probe',

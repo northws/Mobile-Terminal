@@ -16,12 +16,16 @@ static void *render(void *arg)
 {
     struct peer *peer=arg;
     int previous=-1;
+    struct video_registry registry={0};
+    unsigned registrations=0;
     for (int i=0; i<FRAMES; ++i) {
-        uint32_t crop[4];
-        struct iovec vec={crop,sizeof(crop)};
+        struct video_packet packet;
+        uint32_t *crop=packet.crop;
+        struct iovec vec={&packet,sizeof(packet)};
         union { struct cmsghdr header; char data[CMSG_SPACE(sizeof(int))]; } rights={0};
         struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=rights.data,.msg_controllen=sizeof(rights)};
-        CHECK(recvmsg(peer->fd,&msg,MSG_WAITALL|MSG_CMSG_CLOEXEC)==sizeof(crop));
+        CHECK(recvmsg(peer->fd,&msg,MSG_WAITALL|MSG_CMSG_CLOEXEC)==sizeof(packet));
+        registrations += packet.present;
         CHECK(!(msg.msg_flags & MSG_CTRUNC));
         for (int j=0; j<4; ++j) crop[j]=ntohl(crop[j]);
         CHECK(!crop[0] && !crop[1] && crop[2]==WIDTH && crop[3]==HEIGHT);
@@ -46,11 +50,10 @@ static void *render(void *arg)
         } else if (previous>=0) {
             acquire=previous;
         }
-        AHardwareBuffer *input=NULL;
-        CHECK(!AHardwareBuffer_recvHandleFromUnixSocket(peer->fd,&input));
+        AHardwareBuffer *input=video_receive(peer->fd,&packet,&registry);
+        CHECK(input);
         int release=-1;
         CHECK(video_vk_blit(input,peer->output,crop,acquire,&release));
-        AHardwareBuffer_release(input);
         CHECK(release>=0 && valid_fence(release));
         unsigned char status=2;
         vec=(struct iovec){&status,1};
@@ -63,6 +66,9 @@ static void *render(void *arg)
         CHECK(sendmsg(peer->fd,&msg,MSG_NOSIGNAL)==1);
         previous=release;
     }
+    video_forget(&registry);
+    fprintf(stderr,"registrations=%u hits=%u frames=%d%c",registrations,FRAMES-registrations,FRAMES,10);
+    CHECK(registrations && registrations < FRAMES);
     if (previous>=0) close(previous);
     return NULL;
 }
@@ -88,7 +94,8 @@ int main(void)
     int sockets[2];
     CHECK(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,sockets));
     struct frame invalid={.acquire=sockets[1]};
-    CHECK(transfer(&invalid,sockets[0])==-2);
+    struct video_sender sender={0};
+    CHECK(transfer(&invalid,sockets[0],&sender)==-2);
     AHardwareBuffer_Desc desc={.width=WIDTH,.height=HEIGHT,.layers=1,
         .format=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
         .usage=AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT|AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE|
@@ -107,7 +114,7 @@ int main(void)
         jlong frame=METHOD(acquireFrame)(NULL,NULL,reader,WIDTH,HEIGHT);
         CHECK(frame);
         produced[i]=((struct frame *)(uintptr_t)frame)->acquire>=0;
-        jlong result=METHOD(exchange)(NULL,NULL,frame,sockets[0]);
+        jlong result=exchange_frame(frame,sockets[0],&sender);
         int release=(int32_t)result;
         CHECK(release>=0 && valid_fence(release) && (fcntl(release,F_GETFD)&FD_CLOEXEC));
         CHECK((result>>32)==produced[i]);

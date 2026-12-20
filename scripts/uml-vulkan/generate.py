@@ -611,7 +611,7 @@ class Generator:
         else:
             error = '0' if address else 'VK_ERROR_DEVICE_LOST' if result else ''
             sliced = cmd in ('vkWaitForFences', 'vkWaitSemaphores')
-            prefix = 'slice' if sliced else 'direct' if cmd in ('vkQueueWaitIdle','vkDeviceWaitIdle') else 'wrap'
+            prefix = 'slice' if sliced else 'direct' if cmd in ('vkQueueWaitIdle','vkDeviceWaitIdle','vkDestroyDevice') else 'wrap'
             body = [f'static {ret} {prefix}_{cmd}({proto}) {{', f'BEGIN_CALL({error});']
             # Split before BEGIN_CALL acquires the transport lock. The single
             # region calls still use the normal command batching and wire ABI.
@@ -690,7 +690,8 @@ class Generator:
                 body.append('uint32_t api = pCreateInfo->pApplicationInfo ? pCreateInfo->pApplicationInfo->apiVersion : 0;')
                 body.append('if (guest_api() > VK_API_VERSION_1_1 && !negotiate_api()) { end_call(); return VK_ERROR_INCOMPATIBLE_DRIVER; }')
             send = 'call_host'
-            if cmd.startswith('vkCmd'):
+            if cmd.startswith('vkCmd') or cmd in ('vkUpdateDescriptorSets', 'vkFreeCommandBuffers',
+                                                    'vkResetQueryPool', 'vkTrimCommandPool'):
                 assert not result and not out
                 send = 'record_command'
             body.extend([*pre, f'{send}({op});'])
@@ -734,7 +735,9 @@ class Generator:
                 body.append('if (!result) { image_formats[(uintptr_t)*pImage] = pCreateInfo->format; shared_reqs[(uintptr_t)*pImage].size=0; }')
             if cmd == 'vkGetDeviceQueue':
                 body.append('if (*pQueue) register_queue(*pQueue, device, queueFamilyIndex, queueIndex);')
-            if cmd in ('vkWaitForFences','vkWaitSemaphores','vkGetSemaphoreCounterValue','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus'):
+            if cmd == 'vkGetSemaphoreCounterValue':
+                body.append('if (result == VK_SUCCESS) sync_counter(device, semaphore, *pValue);')
+            if cmd in ('vkWaitForFences','vkWaitSemaphores','vkQueueWaitIdle','vkDeviceWaitIdle','vkGetFenceStatus'):
                 owner = 'queues[(VK_LOADER_DATA *)queue - handles].device' if cmd == 'vkQueueWaitIdle' else 'device'
                 body.append(f'if (result == VK_SUCCESS) sync_mappings({owner}, false);')
             if cmd == 'vkInvalidateMappedMemoryRanges':
@@ -747,16 +750,20 @@ class Generator:
                 assert args.endswith(', timeout')
                 limit = '0' if cmd == 'vkWaitSemaphores' else 'left < 4000000 ? left : 4000000'
                 body.extend([f'static VkResult wrap_{cmd}({proto}) {{',
-                             'uint64_t start = now_ns(), left = timeout, delay = 200000;',
+                             'uint64_t start = timeout == UINT64_MAX ? 0 : now_ns(), left = timeout;' + (' uint64_t delay = 200000;' if cmd == 'vkWaitSemaphores' else ''),
                              'for (;;) {',
                              f'    uint64_t part = {limit};',
                              f'    VkResult result = slice_{cmd}({args[:-7]}part);',
                              '    if (result != VK_TIMEOUT || left <= part) return result;',
-                             '    uint64_t elapsed = now_ns() - start;',
+                             '    uint64_t elapsed = timeout == UINT64_MAX ? 0 : now_ns() - start;',
                              '    if (elapsed >= timeout) return VK_TIMEOUT;',
                              '    left = timeout - elapsed;',
+                             *(['    atomic_thread_fence(memory_order_seq_cst);',
+                                '    if (!atomic_load_explicit(&lock_waiters, memory_order_seq_cst)) continue;',
+                                '    uint64_t delay = 200000;'] if cmd == 'vkWaitForFences' else []),
                              '    nanosleep(&(struct timespec){.tv_nsec=left < delay ? left : delay}, NULL);',
-                             '    if (delay < 2000000) delay = delay == 200000 ? 500000 : delay * 2;',
+                             *(['    if (delay < 2000000) delay = delay == 200000 ? 500000 : delay * 2;'] if cmd == 'vkWaitSemaphores' else []),
+                             '    if (timeout == UINT64_MAX) continue;',
                              '    elapsed = now_ns() - start;',
                              '    if (elapsed >= timeout) return VK_TIMEOUT;',
                              '    left = timeout - elapsed;', '}', '}'])

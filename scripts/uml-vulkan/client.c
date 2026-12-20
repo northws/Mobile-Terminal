@@ -4,7 +4,11 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 /* Private guest ICD. The Vulkan loader writes a dispatch pointer into each
  * dispatchable wrapper. Neither that pointer nor Android handles go on wire. */
+#define UML_SERVER_READAHEAD
 #include "wire.h"
+#include <sys/mman.h>
+#include <stdatomic.h>
+#include <sched.h>
 #include <vulkan/vk_icd.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -15,6 +19,7 @@
 #include <stdio.h>
 #include <time.h>
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static void enter_call(void);
 #include "private.h"
 static jmp_buf failed;
 static bool lost;
@@ -24,12 +29,14 @@ static _Noreturn void fail(void) {
     if (publishing >= 0) { close(publishing); publishing = -1; }
     if (stream >= 0) close(stream);
     stream = -1;
+    buffered.pos = buffered.end = 0;
     lost = true;
     longjmp(failed, 1);
 }
 static void connect_renderer(void) {
     if (lost) fail();
     if (stream >= 0) return;
+    buffered.pos = buffered.end = 0;
     struct sockaddr_un addr = {.sun_family=AF_UNIX, .sun_path="/tmp/.virgl_test"};
 #ifdef UML_ICD_TEST
     const char *path = getenv("UML_TEST_SOCKET");
@@ -58,35 +65,39 @@ static void connect_renderer(void) {
     if (driver && !strcmp(driver, "turnip")) hello[1] = UML_TURNIP_MAGIC;
     transfer(hello, sizeof(hello), true);
 }
+static atomic_uint lock_waiters;
+static void enter_call(void) {
+    if (!pthread_mutex_trylock(&lock)) return;
+    atomic_fetch_add_explicit(&lock_waiters, 1, memory_order_seq_cst);
+    pthread_mutex_lock(&lock);
+    atomic_fetch_sub_explicit(&lock_waiters, 1, memory_order_relaxed);
+}
 #define BEGIN_CALL(error) \
-    pthread_mutex_lock(&lock); \
+    enter_call(); \
     if (setjmp(failed)) { pthread_mutex_unlock(&lock); return error; } \
     connect_renderer()
-/* Only generated, void vkCmd* calls with no outputs may be pipelined.
- * Preserve every original header and empty reply so old hosts need no changes.
- * All other operations (including EndCommandBuffer and destroy) drain first.
- * Keep both directions bounded even on a blocking full-duplex connection. */
 static struct {
-    uint8_t data[65536];
+    uint8_t data[256 * 1024];
     uint32_t bytes, count;
     uint64_t sent, batches;
     bool enabled;
 } recording;
-static void flush_recording(void) {
+static void finish_recording(void) {
     if (!recording.count) return;
     uint32_t lengths[64];
-    transfer(recording.data, recording.bytes, true);
     transfer(lengths, recording.count * sizeof(*lengths), false);
     for (uint32_t i = 0; i < recording.count; ++i) if (lengths[i]) fail();
     recording.sent += recording.count;
     ++recording.batches;
     recording.bytes = recording.count = 0;
 }
+static uint64_t rpc_sequence;
 static void call_host(uint32_t op) {
-    flush_recording();
+    ++rpc_sequence;
     check_end();
     uint32_t header[] = {op, outgoing.len};
-    send_pair(header, sizeof(header), outgoing.data, outgoing.len);
+    send_packet(recording.data, recording.bytes, header, sizeof(header), outgoing.data, outgoing.len);
+    finish_recording();
     outgoing.len = 0;
     receive_packet();
 }
@@ -95,11 +106,15 @@ static void record_command(uint32_t op) {
     uint32_t header[] = {op, outgoing.len};
     size_t n = sizeof(header) + outgoing.len;
     if (!recording.enabled || n > sizeof(recording.data)) { call_host(op); return; }
-    if (recording.count == 64 || n > sizeof(recording.data) - recording.bytes) flush_recording();
+    if (recording.count == 64 || n > sizeof(recording.data) - recording.bytes) {
+        transfer(recording.data, recording.bytes, true);
+        finish_recording();
+    }
     uint8_t *p = recording.data + recording.bytes;
     memcpy(p, header, sizeof(header));
     memcpy(p + sizeof(header), outgoing.data, outgoing.len);
     recording.bytes += n;
+    ++rpc_sequence;
     ++recording.count;
     outgoing.len = 0;
 }
@@ -139,9 +154,10 @@ static void objects(void *p, size_t count, unsigned type, bool dispatchable) {
 }
 /* Conservative until an ordinary allocation has known, read-only bindings.
  * Keep writes sticky even after destruction (aliased ranges and late waits). */
-struct access_info { bool explicit_sync, tracked, bound, may_write, source_only, readback; };
+struct access_info { bool explicit_sync, tracked, bound, may_write, source_only, readback, flushed; };
 static struct access_info access_map[MAX_OBJECTS];
 static uint32_t noncoherent[MAX_OBJECTS];
+static struct { uintptr_t id; uint32_t bits; } extension_cache;
 /* Mesa 22 Zink chooses the first cached type for staging buffers. With
  * persistent suballocations that can leave stale bytes in a noncoherent
  * mapping after a fence. Restrict the earlier type to device use only if
@@ -193,6 +209,7 @@ static void output_objects(void *p, size_t count, unsigned type, bool dispatchab
          * both representations before publishing a replacement object. */
         if (id && (fresh || (type != T_VkPhysicalDevice && type != T_VkQueue))) {
             access_map[id] = (struct access_info){0};
+            if (extension_cache.id == id) extension_cache.id = 0;
             clear_private(id);
             clear_private((uintptr_t)(handles + id));
         }
@@ -211,6 +228,7 @@ static void output_objects(void *p, size_t count, unsigned type, bool dispatchab
 struct mapping {
     struct mapping_request r;
     uint8_t *data, *last, *allocation;
+    size_t mapped_bytes;
     uint64_t base;
     bool delta;
     struct mapping *next;
@@ -227,10 +245,13 @@ static uint64_t map_clock(void) {
 }
 static uint32_t extension_bits(VkPhysicalDevice gpu) {
     struct query_request q = {.id = object_id((uintptr_t)gpu, true), .type = QUERY_EXTENSIONS};
+    if (q.id && extension_cache.id == q.id) return extension_cache.bits;
     input(&q, sizeof(q));
     call_host(QUERY_11);
     uint32_t bits;
     output(&bits, sizeof(bits));
+    extension_cache.id = q.id;
+    extension_cache.bits = bits;
     return bits;
 }
 static uint32_t probe_mapping(VkPhysicalDevice gpu) {
@@ -261,7 +282,7 @@ static void sync_delta(struct mapping *m, uint64_t offset, uint64_t bytes, bool 
             } else dirty = put_changes(m->data + offset, m->last + offset, r.size, use_spans);
             if (dirty) {
                 uploaded += outgoing.len - sizeof(r);
-                call_host(use_spans ? UPLOAD_SPANS : UPLOAD_DELTA);
+                record_command(use_spans ? UPLOAD_SPANS : UPLOAD_DELTA);
             } else outgoing.len = 0;
         } else {
             call_host(use_spans ? DOWNLOAD_SPANS : DOWNLOAD_DELTA);
@@ -300,32 +321,97 @@ static void sync_one(struct mapping *m, bool upload) {
 /* A tail fence has no guest-visible memory operations. Skip its redundant
  * upload/download scans. Other threads and the final idle call still sync. */
 static _Thread_local bool internal_tail;
+enum { DOWNLOAD_BATCH = 16 };
+struct download_batch {
+    struct map_packet { uint32_t op, bytes; struct mapping_request range; } requests[DOWNLOAD_BATCH];
+    struct mapping *targets[DOWNLOAD_BATCH];
+    size_t count;
+};
+_Static_assert(sizeof(struct map_packet) == 8 + sizeof(struct mapping_request), "download framing");
+static void flush_downloads(struct download_batch *batch) {
+    if (!batch->count) return;
+    check_end();
+    if (outgoing.len) fail();
+    send_packet(recording.data, recording.bytes, batch->requests,
+                batch->count * sizeof(*batch->requests), NULL, 0);
+    finish_recording();
+    for (size_t index = 0; index < batch->count; ++index) {
+        struct mapping *map = batch->targets[index];
+        struct mapping_request range = batch->requests[index].range;
+        receive_packet();
+        downloaded += incoming.len;
+        get_changes(map->data + range.offset, map->last + range.offset, range.size, use_spans);
+        check_end();
+    }
+    batch->count = 0;
+}
 static void sync_mappings(VkDevice device, bool upload) {
     if (internal_tail) return;
     uintptr_t id = object_id((uintptr_t)device, true);
+    struct download_batch batch;
+    batch.count = 0;
     for (struct mapping *m=maps; m; m=m->next)
         if (m->r.device == id) {
             struct access_info a = access_map[m->r.memory];
             if (a.explicit_sync && (upload || !a.readback || !a.tracked)) continue;
             if (!upload && a.tracked && a.bound && !a.may_write) continue;
-            sync_one(m, upload);
+            if (upload || !m->delta || !recording.enabled) {
+                flush_downloads(&batch);
+                sync_one(m, upload);
+                continue;
+            }
+            for (uint64_t offset = 0; offset < m->r.size; offset += UML_MAP_CHUNK) {
+                struct mapping_request range = m->r;
+                range.offset = offset;
+                range.size -= offset;
+                if (range.size > UML_MAP_CHUNK) range.size = UML_MAP_CHUNK;
+                batch.targets[batch.count] = m;
+                batch.requests[batch.count++] = (struct map_packet){
+                    use_spans ? DOWNLOAD_SPANS : DOWNLOAD_DELTA, sizeof(range), range};
+                if (batch.count == DOWNLOAD_BATCH) flush_downloads(&batch);
+            }
         }
+    flush_downloads(&batch);
+}
+static void sync_counter(VkDevice device, VkSemaphore semaphore, uint64_t value) {
+    static VkSemaphore last;
+    static uint64_t counter, sequence;
+    if (internal_tail) return;
+    if (last != semaphore || counter != value || sequence + 1 != rpc_sequence)
+        sync_mappings(device, false);
+    last = semaphore;
+    counter = value;
+    sequence = rpc_sequence;
 }
 static void sync_explicit(struct mapping *m, uint64_t pos, uint64_t size, bool upload) {
     struct mapping_request r = m->r;
     while (size) {
         r.offset = pos;
         r.size = size < UML_MAP_CHUNK ? size : UML_MAP_CHUNK;
-        input(&r, sizeof(r));
         if (upload) {
-            input(m->data + pos, r.size);
-            call_host(m->delta ? UPLOAD_RANGE : UPLOAD);
+            access_map[m->r.memory].flushed = true;
+            uint32_t op = m->delta ? UPLOAD_RANGE : UPLOAD;
+            if (r.size + sizeof(r) + 8 > sizeof(recording.data)) {
+                check_end();
+                if (outgoing.len) fail();
+                struct map_packet header = {op, sizeof(r) + r.size, r};
+                ++rpc_sequence;
+                send_packet(recording.data, recording.bytes, &header, sizeof(header), m->data + pos, r.size);
+                finish_recording();
+                receive_packet();
+            } else {
+                input(&r, sizeof(r));
+                input(m->data + pos, r.size);
+                record_command(op);
+            }
             check_end();
-            memcpy(m->last + pos, m->data + pos, r.size);
+            if (m->last) memcpy(m->last + pos, m->data + pos, r.size);
             uploaded += r.size;
         } else {
+            input(&r, sizeof(r));
             call_host(m->delta ? DOWNLOAD_RANGE : DOWNLOAD);
-            get_range(m->data + pos, m->last + pos, r.size);
+            if (m->last) get_range(m->data + pos, m->last + pos, r.size);
+            else { output(m->data + pos, r.size); check_end(); }
             downloaded += r.size;
         }
         size -= r.size;
@@ -347,6 +433,24 @@ static void sync_ranges(VkDevice device, const VkMappedMemoryRange *ranges, uint
         else sync_one(m, upload);
     }
 }
+static bool allocate_mapping(struct mapping *mapping, size_t size, size_t pad, bool explicit_only) {
+    size_t bytes = size * (explicit_only ? 1 : 2) + pad;
+    if (size < 65536) return !posix_memalign((void **)&mapping->allocation, 65536, bytes);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t span = (bytes + page - 1) & ~(page - 1);
+    void *raw = mmap(NULL, span + 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) return false;
+    size_t prefix = (-(uintptr_t)raw) & 65535;
+    mapping->allocation = (uint8_t *)raw + prefix;
+    mapping->mapped_bytes = span;
+    if (prefix) munmap(raw, prefix);
+    munmap(mapping->allocation + span, 65536 - prefix);
+    return true;
+}
+static void release_mapping(struct mapping *mapping) {
+    if (mapping->mapped_bytes) munmap(mapping->allocation, mapping->mapped_bytes);
+    else free(mapping->allocation);
+}
 static void drop_map(VkDeviceMemory memory) {
     for (struct mapping **link=&maps; *link; link=&(*link)->next) {
         struct mapping *m = *link;
@@ -355,7 +459,7 @@ static void drop_map(VkDeviceMemory memory) {
         input(&m->r, sizeof(m->r));
         call_host(UNMAP);
         *link = m->next;
-        free(m->allocation);
+        release_mapping(m);
         free(m);
         return;
     }
@@ -375,7 +479,9 @@ static VkResult wrap_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDevic
         struct mapping *m = calloc(1, sizeof(*m));
         /* The pointer minus the mapping offset must remain aligned. */
         uint64_t pad = offset % 65536;
-        if (!m || posix_memalign((void **)&m->allocation, 65536, 2*r.size + pad)) {
+        struct access_info access = access_map[r.memory];
+        bool explicit_only = use_delta && access.explicit_sync && access.bound && !access.readback && !access.flushed;
+        if (!m || !allocate_mapping(m, r.size, pad, explicit_only)) {
             free(m);
             if (!use_delta) pull(r.size);
             r.offset = 0;
@@ -387,14 +493,14 @@ static VkResult wrap_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDevic
         m->data = m->allocation + pad;
         r.offset = 0;
         m->r = r;
-        m->last = m->data + r.size;
+        m->last = explicit_only ? NULL : m->data + r.size;
         m->base = offset;
         m->delta = use_delta;
         m->next = maps;
         maps = m;
         if (m->delta) {
-            memset(m->data, 0, 2*r.size);
-            sync_one(m, false);
+            if (!m->mapped_bytes) memset(m->data, 0, r.size * (explicit_only ? 1 : 2));
+            if (!explicit_only) sync_one(m, false);
         } else {
             output(m->data, r.size);
             memcpy(m->last, m->data, r.size);
@@ -796,7 +902,7 @@ __attribute__((destructor)) static void disconnect_renderer(void) {
     while (maps) {
         struct mapping *m = maps;
         maps = m->next;
-        free(m->allocation);
+        release_mapping(m);
         free(m);
     }
 }

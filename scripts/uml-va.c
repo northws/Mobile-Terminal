@@ -30,11 +30,11 @@ struct decoder {
     struct surface surfaces[SURFACES];
     struct buffer buffers[BUFFERS];
     unsigned w,h,target,bytes,nslice;
-    int socket;
+    int socket, udma;
     bool active,have_pic,have_idr,idr,invalid;
     VAPictureParameterBufferH264 pic;
     VASliceParameterBufferH264 slices[128];
-    uint8_t packet[MAX_PACKET],chroma[1920*1080/2];
+    uint8_t packet[MAX_PACKET];
 };
 #include "uml-va-avc.h"
 
@@ -59,7 +59,7 @@ static bool open_codec(struct decoder *d) {
     struct timeval t={.tv_sec=5};
     int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
     if (fd<0) return false;
-    uint32_t hello[]={htonl(0x554d5631),htonl(7),htonl(d->w),htonl(d->h),htonl(30),htonl(4000000)};
+    uint32_t hello[]={htonl(0x554d5631),htonl(8),htonl(d->w),htonl(d->h),htonl(60),htonl(4000000)};
     char name[256];
     unsigned size;
     if (setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&(int){1},sizeof(int)) ||
@@ -76,13 +76,16 @@ static bool decode(struct decoder *d,struct surface *s) {
     unsigned pixels=d->w*d->h, size;
     uint32_t n=htonl(d->bytes);
     int fd=d->socket;
-    if (!transfer(fd,&n,4,true) || !transfer(fd,d->packet,d->bytes,true) || !read_word(fd,&size) ||
-        size!=pixels*3/2 || !transfer(fd,s->map,pixels,false) || !transfer(fd,d->chroma,pixels/2,false) ||
+    struct iovec vec[]={{&n,sizeof(n)},{d->packet,d->bytes}};
+    struct msghdr msg={.msg_iov=vec,.msg_iovlen=2};
+    ssize_t sent;
+    do sent=sendmsg(fd,&msg,MSG_NOSIGNAL); while (sent<0 && errno==EINTR);
+    if (sent<=0) return false;
+    if (sent<4 && !transfer(fd,(uint8_t *)&n+sent,4-sent,true)) return false;
+    unsigned offset=sent>4 ? (unsigned)sent-4 : 0;
+    if ((offset<d->bytes && !transfer(fd,d->packet+offset,d->bytes-offset,true)) ||
+        !read_word(fd,&size) || size!=pixels*3/2 || !transfer(fd,s->map,size,false) ||
         !read_word(fd,&size) || size) return false;
-    for (unsigned i=0; i<pixels/4; ++i) {
-        s->map[pixels+2*i]=d->chroma[i];
-        s->map[pixels+2*i+1]=d->chroma[pixels/4+i];
-    }
     s->ready=true;
     return true;
 }
@@ -360,11 +363,10 @@ static VAStatus export_surface(CTX,VASurfaceID sid,uint32_t type,uint32_t flags,
     if ((flags&VA_EXPORT_SURFACE_SEPARATE_LAYERS) && (flags&VA_EXPORT_SURFACE_COMPOSED_LAYERS)) return INVALID;
     if (!output || sync_surface(ctx,sid)) return VA_STATUS_ERROR_INVALID_SURFACE;
     struct surface *s=&D->surfaces[sid];
-    int udma=open("/dev/udmabuf",O_RDWR|O_CLOEXEC);
-    if (udma<0) return VA_STATUS_ERROR_OPERATION_FAILED;
+    if (D->udma<0) D->udma=open("/dev/udmabuf",O_RDWR|O_CLOEXEC);
+    if (D->udma<0) return VA_STATUS_ERROR_OPERATION_FAILED;
     struct udmabuf_create create={.memfd=s->fd,.flags=UDMABUF_FLAGS_CLOEXEC,.size=s->bytes};
-    int fd=ioctl(udma,UDMABUF_CREATE,&create);
-    close(udma);
+    int fd=ioctl(D->udma,UDMABUF_CREATE,&create);
     if (fd<0) return VA_STATUS_ERROR_OPERATION_FAILED;
     VADRMPRIMESurfaceDescriptor *out=output;
     *out=(VADRMPRIMESurfaceDescriptor){.fourcc=VA_FOURCC_NV12,.width=s->w,.height=s->h,.num_objects=1,
@@ -385,6 +387,7 @@ static VAStatus terminate(CTX) {
     if (D->active) destroy_context(ctx,1);
     for (unsigned i=1;i<SURFACES;++i) free_surface(&D->surfaces[i]);
     for (unsigned i=1;i<BUFFERS;++i) if (D->buffers[i].data) drop_buffer(ctx,i);
+    if (D->udma>=0) close(D->udma);
     free(D); ctx->pDriverData=NULL;
     return VA_STATUS_SUCCESS;
 }
@@ -427,6 +430,7 @@ VAStatus __vaDriverInit_1_17(CTX) {
     ctx->pDriverData=calloc(1,sizeof(struct decoder));
     if (!ctx->pDriverData) return VA_STATUS_ERROR_ALLOCATION_FAILED;
     D->socket=-1;
+    D->udma=-1;
     ctx->version_major=1; ctx->version_minor=17;
     ctx->max_profiles=1; ctx->max_entrypoints=1; ctx->max_attributes=3;
     ctx->max_image_formats=1; ctx->max_subpic_formats=1; ctx->max_display_attributes=1;

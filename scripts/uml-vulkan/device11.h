@@ -56,39 +56,60 @@ static void expand_template(VkDevice d, VkDescriptorSet set, VkCommandBuffer cmd
         VkPipelineLayout layout, uint32_t index, bool second,
         VkDescriptorUpdateTemplate handle, const void *data) {
     const struct uml_template *t = (const void *)handle;
-    for (uint32_t i = 0; i < t->count; ++i) {
-        const VkDescriptorUpdateTemplateEntry *e = t->entries+i;
-        if (e->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
-            /* Inline data is contiguous, irrespective of the entry's stride. */
-            VkWriteDescriptorSetInlineUniformBlock block = {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
-                .dataSize=e->descriptorCount, .pData=(const uint8_t *)data+e->offset};
-            VkWriteDescriptorSet write = {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .pNext=&block, .dstSet=set,
-                .dstBinding=e->dstBinding, .dstArrayElement=e->dstArrayElement, .descriptorCount=e->descriptorCount,
-                .descriptorType=e->descriptorType};
-            wrap_vkUpdateDescriptorSets(d,1,&write,0,NULL);
-            continue;
+    for (uint32_t first = 0; first < t->count;) {
+        VkWriteDescriptorSet writes[64];
+        VkWriteDescriptorSetInlineUniformBlock blocks[64];
+        void *scratch[64] = {0};
+        uint32_t count = 0;
+        size_t used = 0;
+        while (first < t->count && count < 64) {
+            const VkDescriptorUpdateTemplateEntry *entry = t->entries + first;
+            bool inlined = entry->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK;
+            size_t unit = inlined ? 1 : descriptor_bytes(entry->descriptorType);
+            size_t bytes = unit * entry->descriptorCount;
+            if (count && used + bytes + 256 > MAX_PACKET / 2) break;
+            used += bytes + 256;
+            VkWriteDescriptorSet *write = writes + count;
+            *write = (VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet=set, .dstBinding=entry->dstBinding, .dstArrayElement=entry->dstArrayElement,
+                .descriptorCount=entry->descriptorCount, .descriptorType=entry->descriptorType};
+            const uint8_t *src = (const uint8_t *)data + entry->offset;
+            if (inlined) {
+                blocks[count] = (VkWriteDescriptorSetInlineUniformBlock){
+                    .sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
+                    .dataSize=entry->descriptorCount, .pData=src};
+                write->pNext = blocks + count;
+            } else {
+                const void *values = src;
+                if ((entry->descriptorCount != 1 && entry->stride != unit) || ((uintptr_t)src & 7)) {
+                    uint8_t *packed = malloc(bytes);
+                    if (!packed) {
+                        for (uint32_t slot = 0; slot < count; slot++) free(scratch[slot]);
+                        enter_call();
+                        lost = true;
+                        pthread_mutex_unlock(&lock);
+                        return;
+                    }
+                    for (uint32_t item = 0; item < entry->descriptorCount; item++)
+                        memcpy(packed + item*unit, src + item*entry->stride, unit);
+                    values = scratch[count] = packed;
+                }
+                if (entry->descriptorType <= 3 || entry->descriptorType == 10) write->pImageInfo = values;
+                else if (entry->descriptorType <= 5) write->pTexelBufferView = values;
+                else write->pBufferInfo = values;
+            }
+            count++;
+            first++;
         }
-        size_t unit = descriptor_bytes(e->descriptorType);
-        /* One entry can spill into consecutive bindings. Preserve its count. */
-        void *values = malloc(unit*e->descriptorCount);
-        if (!values) { pthread_mutex_lock(&lock); lost = true; pthread_mutex_unlock(&lock); return; }
-        for (uint32_t j = 0; j < e->descriptorCount; ++j)
-            memcpy((uint8_t *)values+j*unit, (const uint8_t *)data+e->offset+j*e->stride, unit);
-        VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
-            .dstBinding = e->dstBinding, .dstArrayElement = e->dstArrayElement, .descriptorCount = e->descriptorCount,
-            .descriptorType = e->descriptorType};
-        if (e->descriptorType <= 3 || e->descriptorType == 10) w.pImageInfo = values;
-        else if (e->descriptorType <= 5) w.pTexelBufferView = values;
-        else w.pBufferInfo = values;
-        if (!cmd) wrap_vkUpdateDescriptorSets(d, 1, &w, 0, NULL);
-        else if (!second) wrap_vkCmdPushDescriptorSet(cmd, t->bind, layout, index, 1, &w);
+        if (!cmd) wrap_vkUpdateDescriptorSets(d, count, writes, 0, NULL);
+        else if (!second) wrap_vkCmdPushDescriptorSet(cmd, t->bind, layout, index, count, writes);
         else {
             VkPushDescriptorSetInfo info = {.sType=VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO,
                 .stageFlags=t->bind == VK_PIPELINE_BIND_POINT_COMPUTE ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS,
-                .layout=layout, .set=index, .descriptorWriteCount=1, .pDescriptorWrites=&w};
+                .layout=layout, .set=index, .descriptorWriteCount=count, .pDescriptorWrites=writes};
             wrap_vkCmdPushDescriptorSet2(cmd, &info);
         }
-        free(values);
+        for (uint32_t slot = 0; slot < count; slot++) if (scratch[slot]) free(scratch[slot]);
     }
 }
 static void wrap_vkUpdateDescriptorSetWithTemplate(VkDevice d, VkDescriptorSet set,

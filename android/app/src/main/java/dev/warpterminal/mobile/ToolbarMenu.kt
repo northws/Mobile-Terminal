@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 
 private class MenuEntry(val items: @Composable (dismiss: () -> Unit) -> Unit) {
+    var coords: androidx.compose.ui.layout.LayoutCoordinates? = null
     var bounds by mutableStateOf(IntRect.Zero)
     val buttonFocus = FocusRequester()
 }
@@ -42,9 +43,17 @@ internal fun ToolbarMenuButton(button: @Composable (open: () -> Unit) -> Unit,
     val active = LocalToolbarMenu.current
     val latest by rememberUpdatedState(items)
     val entry = remember { MenuEntry { dismiss -> latest(dismiss) } }
-    Box(Modifier.onGloballyPositioned { entry.bounds = it.boundsInRoot().roundToIntRect() }
+    Box(Modifier.onGloballyPositioned {
+        entry.coords = it
+        if (active.value === entry) entry.bounds = it.boundsInRoot().roundToIntRect()
+    }
         .focusRequester(entry.buttonFocus)) {
-        button { active.value = entry }
+        button {
+            entry.coords?.takeIf { it.isAttached }?.let {
+                entry.bounds = it.boundsInRoot().roundToIntRect()
+                active.value = entry
+            }
+        }
     }
     DisposableEffect(active, entry) {
         onDispose { if (active.value === entry) active.value = null }

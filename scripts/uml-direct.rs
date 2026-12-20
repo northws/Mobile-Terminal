@@ -58,6 +58,11 @@ unsafe extern "C" fn on_release(context: Ptr, fd: i32) {
     let lease = Arc::from_raw(context.cast::<Retirement>());
     lease.displayed.store(true, std::sync::atomic::Ordering::Release);
     if fd >= 0 {
+        let mut status = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        if libc::poll(&mut status, 1, 0) == 1 && status.revents == libc::POLLIN {
+            drop(OwnedFd::from_raw_fd(fd));
+            return;
+        }
         let sender = lease.notices.clone();
         if sender
             .send(super::Notice::Display(
@@ -75,6 +80,8 @@ unsafe extern "C" fn on_release(context: Ptr, fd: i32) {
 pub struct Layer {
     surface: Ptr,
     frames: u64,
+    geometry: Option<([i32; 4], [i32; 4])>,
+    transparency: Option<i8>,
     parent_size: Option<Size<i32, Physical>>,
 }
 impl Layer {
@@ -129,28 +136,26 @@ impl Layer {
                 }
             }
             let tx = ASurfaceTransaction_create();
-            ASurfaceTransaction_setVisibility(tx, self.surface, 1);
-            ASurfaceTransaction_setZOrder(tx, self.surface, 1);
-            // wl_surface and Android both use premultiplied alpha. The
-            // parent is cleared to the same background as EGL composition.
-            ASurfaceTransaction_setBufferTransparency(
-                tx,
-                self.surface,
-                if image.alpha && !opaque { 1 } else { 2 },
-            );
-            ASurfaceTransaction_setGeometry(
-                tx,
-                self.surface,
-                [0, 0, image.size.w, image.size.h].as_ptr(),
-                [
-                    dst.loc.x,
-                    dst.loc.y,
-                    dst.loc.x + dst.size.w,
-                    dst.loc.y + dst.size.h,
-                ]
-                .as_ptr(),
-                0,
-            );
+            if self.geometry.is_none() {
+                ASurfaceTransaction_setVisibility(tx, self.surface, 1);
+                ASurfaceTransaction_setZOrder(tx, self.surface, 1);
+            }
+            let transparency = if image.alpha && !opaque { 1 } else { 2 };
+            if self.transparency != Some(transparency) {
+                ASurfaceTransaction_setBufferTransparency(tx, self.surface, transparency);
+                self.transparency = Some(transparency);
+            }
+            let src = [0, 0, image.size.w, image.size.h];
+            let target = [
+                dst.loc.x,
+                dst.loc.y,
+                dst.loc.x + dst.size.w,
+                dst.loc.y + dst.size.h,
+            ];
+            if self.geometry != Some((src, target)) {
+                ASurfaceTransaction_setGeometry(tx, self.surface, src.as_ptr(), target.as_ptr(), 0);
+                self.geometry = Some((src, target));
+            }
             submit(
                 tx,
                 self.surface,

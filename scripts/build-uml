@@ -31,17 +31,20 @@ if ! grep -Fq "Pkg.Revision = $uml_ndk_version" "$uml_ndk/source.properties"; th
     echo "NDK at $uml_ndk does not match $uml_ndk_version." >&2
     exit 2
 fi
-for tool in git make gcc g++ python3 file sha256sum curl gzip dd truncate dumpe2fs e2fsck resize2fs debugfs; do
+for tool in git patch make gcc g++ python3 file sha256sum curl gzip dd truncate dumpe2fs e2fsck resize2fs debugfs; do
     command -v "$tool" >/dev/null || { echo "Missing UML build command $tool" >&2; exit 2; }
 done
 
 checkout uml-kernel "$UML_KERNEL_REPO" "$kernel_revision"
 checkout umnetx "$UMNETX_REPO" "$net_revision"
-for kernel_patch in "$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents,uml-sync-file,uml-vgem-syncobj,uml-parallel-stub,uml-host-maps}.patch; do
-    if ! git -C "$kernel_repo" apply --reverse --check "$kernel_patch" 2>/dev/null; then
-        git -C "$kernel_repo" apply "$kernel_patch"
-    fi
+kernel_patches=("$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents,uml-sync-file,uml-vgem-syncobj,uml-parallel-stub,uml-host-maps,uml-memory,uml-runtime-perf,uml-ram-backing,uml-ram-exec}.patch)
+applied=${#kernel_patches[@]}
+while (( applied )) && ! cat "${kernel_patches[@]:0:applied}" | git -C "$kernel_repo" apply --reverse --check 2>/dev/null; do
+    applied=$((applied - 1))
 done
+if (( applied < ${#kernel_patches[@]} )); then
+    cat "${kernel_patches[@]:applied}" | git -C "$kernel_repo" apply
+fi
 mkdir -p "$uml_build/kernel" "$uml_output" "$artifacts/android-assets/generated/uml" \
     "$artifacts/android-libs/arm64-v8a"
 
@@ -69,7 +72,7 @@ build_kernel() {
     # Keep the ordinary read/write path until a tested upstream fix is available.
     "$kernel_repo/scripts/config" --file "$out/.config" -e STATIC_LINK -e FUSE_FS -e SYNC_FILE -e UML_NET_VECTOR -e EXPERT -d IO_URING \
         -e UML_DMA_EMULATION -e UML_IOMEM_EMULATION -e DRM -e DRM_VGEM -e UDMABUF \
-        -e SMP --set-val NR_CPUS 64 -d FORCE_NR_CPUS \
+        -e SMP -e PAGE_REPORTING --set-val NR_CPUS 64 -d FORCE_NR_CPUS \
         -d PAGE_SIZE_4KB -d PAGE_SIZE_16KB -e "PAGE_SIZE_${page}KB"
     "$kernel_repo/scripts/kconfig/merge_config.sh" -m -O "$out" "$out/.config" \
         "$kernel_repo/tools/um-arm64/config/docker.config"
@@ -87,7 +90,7 @@ build_kernel() {
         exit 1
     fi
     required_config=(
-        SMP HAS_DMA HAS_IOMEM DRM DRM_VGEM UDMABUF
+        SMP PAGE_REPORTING HAS_DMA HAS_IOMEM DRM DRM_VGEM UDMABUF
         "PAGE_SIZE_${page}KB" STATIC_LINK FUSE_FS INOTIFY_USER SIGNALFD FHANDLE TMPFS_XATTR SYNC_FILE DMA_SHARED_BUFFER UML_NET_VECTOR HOSTFS NAMESPACES NET_NS PID_NS USER_NS UTS_NS IPC_NS
         CGROUPS CGROUP_DEVICE CGROUP_PIDS CGROUP_BPF BPF BPF_SYSCALL MEMCG OVERLAY_FS BRIDGE VETH NETFILTER
         NETFILTER_XTABLES NF_CONNTRACK NF_NAT IP_NF_IPTABLES IP_NF_NAT

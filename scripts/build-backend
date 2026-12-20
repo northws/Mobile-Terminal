@@ -11,7 +11,8 @@ target=aarch64-unknown-linux-gnu
 (
     cd "$cache/warp"
     rustup target add "$target"
-    CARGO_PROFILE_RELEASE_LTO=thin cargo build --release -p warp_android_backend --target "$target"
+    CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort \
+        cargo build --release -p warp_android_backend --target "$target"
 )
 aarch64-linux-gnu-strip --strip-unneeded \
     -o "$WARP_ANDROID_ASSETS/generated/warp-android-backend" \

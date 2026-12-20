@@ -98,13 +98,14 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
         peer.soTimeout = 5000
         val input = DataInputStream(peer.inputStream)
         val token = ByteArray(16)
+        val cache = java.nio.ByteBuffer.allocateDirect((16 * 2 + 1) * Long.SIZE_BYTES)
         ParcelFileDescriptor.dup(peer.fileDescriptor).use { socket ->
             while (!closing) {
                 input.readFully(token)
                 val lease = synchronized(lock) { pending.remove(tokenKey(token)) } ?: return
                 listener.removeCallbacks(lease)
                 val image = lease.image
-                val reply = exchange(image, socket.fd)
+                val reply = exchange(image, socket.fd, cache)
                 val release = reply.toInt()
                 if (release < -1) {
                     synchronized(lock) { unacknowledged.add(image) }
@@ -194,7 +195,7 @@ internal class UmlVideoTextures(private val path: File, private val width: Int, 
     private external fun readerSurface(reader: Long): android.view.Surface?
     private external fun deleteReader(reader: Long)
     private external fun acquireFrame(reader: Long, width: Int, height: Int): Long
-    private external fun exchange(frame: Long, socket: Int): Long
+    private external fun exchange(frame: Long, socket: Int, cache: java.nio.ByteBuffer): Long
     private external fun retireFrame(frame: Long, release: Int)
 
     companion object {

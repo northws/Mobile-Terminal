@@ -65,10 +65,10 @@ static void transport(struct decoder *d,struct surface *s) {
         assert(transfer(pair[1],&size,1,true));
         assert(transfer(pair[1],(uint8_t *)&size+1,3,true));
         uint8_t plane[320*240];
-        for (unsigned i=0;i<3;++i) {
-            memset(plane,1+i,sizeof(plane));
-            assert(transfer(pair[1],plane,i ? sizeof(plane)/4 : sizeof(plane),true));
-        }
+        memset(plane,1,sizeof(plane));
+        assert(transfer(pair[1],plane,sizeof(plane),true));
+        for (size_t offset=0;offset<sizeof(plane)/2;offset++) plane[offset]=2+(offset&1);
+        assert(transfer(pair[1],plane,sizeof(plane)/2,true));
         size=0;
         assert(transfer(pair[1],&size,4,true));
         close(pair[1]);

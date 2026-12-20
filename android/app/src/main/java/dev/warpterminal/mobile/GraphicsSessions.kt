@@ -40,6 +40,10 @@ internal data class LinuxApp(val id: String, val name: String, val desktopFile: 
     val electron: ElectronLaunch? = null, val launchIdentity: String? = null,
     val umlPng: String? = null, val umlBuiltin: Builtin? = null,
     val desktopRendering: DesktopRendering = DesktopRendering.DEFAULT) {
+    val umlIconKey = umlPng?.takeIf { it.isNotEmpty() }?.let { encoded ->
+        java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(encoded.toByteArray()))
+    }
     val isDebianChromium get() = desktopFile == CHROMIUM_DESKTOP
     val confirmLaunch get() = isDebianChromium || electron != null
     val displayName get() = if (electron != null && name.equals("OpenCode", true)) "OpenCode Desktop" else name
@@ -80,6 +84,7 @@ internal class GraphicsSessions(
     private data class WindowMetadata(val title: String, val desktopId: String?, val processId: Int, val iconPath: String?)
     private val metadata = mutableMapOf<String, WindowMetadata>()
     private var prepared = false
+    val displayReady get() = prepared && allowX11
     private var compositorStarted = false
     val acceleration get() = linux.acceleration
     val launchPreferences = LaunchPreferences(context)
@@ -169,6 +174,7 @@ internal class GraphicsSessions(
         }
         allowX11 = enableX11
         NativeBridge.sessions = this
+        linux.displayActivated = true
         prepared = true
     }
 
@@ -628,7 +634,7 @@ internal class GraphicsSessions(
     }
 
     private fun directory(file: File) {
-        if (!file.isDirectory && !file.mkdirs()) throw IOException("无法创建图形运行目录 ${file.name}")
+        if (!file.isDirectory && !file.mkdirs() && !file.isDirectory) throw IOException("无法创建图形运行目录 ${file.name}")
     }
 
     private fun linkExecutable(directory: File, name: String, library: String) {
