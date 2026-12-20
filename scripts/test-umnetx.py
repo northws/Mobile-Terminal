@@ -206,6 +206,11 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.
     shutil.copyfile(sys.argv[1], source)
     patch = Path(__file__).with_name('patch-umnetx.py')
     subprocess.run([sys.executable, patch, source], check=True)
+    window_test = Path(tmp) / 'window-test'
+    subprocess.run(['g++', '-std=c++17', '-I', tmp, Path(__file__).with_name('test-umnetx-window.cpp'),
+                    '-o', window_test], check=True)
+    subprocess.run([window_test], check=True)
+    print('umnetx flushed queued bytes on window update and preserved zero window on FIN')
     # Route test DNS to an ephemeral unprivileged loopback resolver only.
     resolver.bind(('127.0.0.1', 0))
     target = 'to.sin_port = htons(flow.dport);'

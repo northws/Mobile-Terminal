@@ -7,6 +7,7 @@ import java.io.DataOutputStream
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -74,6 +75,29 @@ class PerfStreamTest {
         assertEquals(BackendEvent.Unknown, events.first())
         assertTrue((events[1] as BackendEvent.Terminal).data.contentEquals(raw))
         assertEquals(String(raw), (events.last() as Output).text)
+    }
+
+    @Test fun reopeningDesktopKeepsParsedAppsUntilTheFileChanges() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "dock-cache").toFile()
+        try {
+            val file = File(root, "apps.json")
+            file.writeText("""[{"key":"${"c".repeat(64)}","name":"first"}]""")
+            val desktop = UmlDesktop(file)
+            withTimeout(5000) {
+                desktop.updates().first()
+                val apps = desktop.snapshot()
+                assertTrue(apps.single().umlIconKey == null)
+                desktop.updates().first()
+                assertTrue(apps === desktop.snapshot())
+                file.writeText(file.readText().replace("first", "other"))
+                desktop.updates().first()
+                assertEquals("other", desktop.snapshot().single().name)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+        Unit
     }
 
     @Test fun desktopTracksReplacementAndRemoval() = runBlocking {

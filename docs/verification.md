@@ -1,5 +1,19 @@
 # Mobile Terminal 验证记录
 
+## beta 9c208e4d 审查修复
+
+2026-12-21，基于 [9c208e4d](https://github.com/northws/Mobile-Terminal/commit/9c208e4de3460a30dd4e201722364126234ad8de)。
+
+ARM64 QEMU 的 4 KiB 和 16 KiB 组合各通过 15 组，包含两种后备的回收、容量回退、映射压力、线程池故障和多进程压力。将窗口重开用例单独放回修复前的 umnetx，能复现 ACK 返回时没有发出排队数据的问题。
+
+- **程序坞**。重新订阅时仍立即读取元数据，只有文件事件才增加版本号。快照同时比较 inode、大小、修改时间和状态变更时间，未变化时复用列表。空字符串继续标识无图标的 UML 应用，保留 Konsole 等应用的占位图选择，跳过哈希、图片解码和普通桌面图标加载。非空图标使用标准 Java Base64 编码摘要，缓存实例参与 Compose 状态键。
+- **终端和启动日志**。数值使用 JsonReader 的类型化接口，异常值按字段默认值处理。分片回放覆盖无符号 32 位前景色和未知事件的超范围数值。未测量 Android 平台内部的字符串分配量。启动状态读取能处理短读，最多读取 64 KiB，覆盖 8 KiB 之后出现的 worker 标记。
+- **网络**。端口转发处理 ACK 后直接尝试刷新，保留拥塞队列和在途偏移检查。原有轮询也会调用转发服务，没有实测证据表明每次都要等 200 ms。测试直接调用 ACK 处理函数，验证通道受阻时不推进序号、恢复后立即发送且重复 ACK 不重复发送。FIN 使用实际接收窗口。通道致命错误阻止继续收包和刷新。
+- **图形**。队尾栅栏重试使用内部等待模式，成功和失败都会复位。模拟回包覆盖首次等待失败、重试成功和后续重置失败。视频图像从 FOREIGN 队列族转入时仍使用 ALL_COMMANDS。当前路径没有启用所有权转移的 USE_ALL_STAGES 依赖标志，不能单靠两个阶段掩码相等来缩窄等待范围。见 [Vulkan 队列族所有权转移规范](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-queue-transfers)。
+- **主机**。54 项 JVM 测试、umnetx 队列测试和环回集成、Lavapipe 客体与渲染器的 Khronos 验证通过。NDK r29 重编两套内核和 umnetx，仍有上游未使用函数警告。12 个内核补丁可从固定基线应用，逐个逆序撤销恢复原树，旧 11 补丁缓存可增量升级。
+- **真机**。HONOR YLP-W00，Android 17 API 37，4 KiB。独立包 `dev.warpterminal.mobile.r9check.beta.perfqa` 通过 PerfStreamTest 6 项及 UmlRamTest 两种后备。应用与测试 APK 的 SHA-256 分别为 `2776b1f973be8021d8094163d6961d92feed636e707fda326d7c0da0e36d30ee`、`8eeb615a7755b5df093d552cabf0be2013f5b305fe2ded0fae401bad57a966f6`。另在独立 shell 子进程仅拒绝带 MFD_EXEC 的创建调用，返回 EINVAL 时重试成功，返回 EACCES 时回退到文件。两组都通过两轮空闲页回收、存活数据检查和关机。没有修改 Android 全局内存策略。测试包和临时目录已清理。
+- **完整调试 APK**。`dev.warpterminal.mobile.beta`，版本号 38，1,327,994,845 字节，SHA-256 为 `f5d22551967dd792aa7420a213b2fab799f19913f049c78c8ca5cc267104ce4d`。在独立的缓存镜像副本中更新客体组件并重编 Vulkan ICD。签名、文件系统、9 个可执行文件和磁盘镜像校验通过。未安装完整包，未测 16 KiB Android 真机、其他厂商策略或视频帧率。
+
 ## beta 物理内存后备
 
 2026-12-21，本地 beta，基于 `f1bdc200` 和下方的审查修复。[内存策略](uml-memory.md)默认按宿主预算选用 `memfd`，设置中可关闭。未改正式发布包和已有用户盘。

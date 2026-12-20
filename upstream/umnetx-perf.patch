@@ -319,7 +319,7 @@
                           (uint16_t)c.h_port, (uint16_t)c.g_port,
                           c.seq_ours, c.ack, (uint8_t)(TCP_FIN | TCP_ACK),
 -                         65535, nullptr, 0);
-+                         65535, nullptr, 0)) return;
++                         host_window(c), nullptr, 0)) return;
 +        c.fin_sent = true;
          c.seq_ours += 1;
      }
@@ -454,7 +454,13 @@
                  c.ack += size;
                  c.last = relay_now();
              }
-@@ -1574,6 +1641,32 @@
+@@ -1569,11 +1636,38 @@
+             }
+         }
+         if (size || (flags & (TCP_SYN | TCP_FIN))) forward_packet(c, c.seq_ours, TCP_ACK);
++        if (!channel_failed && blocked_frames.empty()) forward_flush(c);
+         return true;
+     }
      return false;
  }
  
@@ -487,7 +493,7 @@
  static void handle_tcp(const uint8_t *ip, size_t iplen, const Mac &src_mac)
  {
      const uint8_t *tcp = ip + IP_HLEN_MIN;
-@@ -1666,7 +1759,7 @@
+@@ -1666,7 +1760,7 @@
                                           (uint16_t)now.h_port, (uint16_t)now.g_port,
                                           now.seq_ours, now.ack,
                                           (uint8_t)(TCP_SYN | TCP_ACK),
@@ -496,7 +502,7 @@
                          now.seq_ours += 1;
                          now.send_una = now.seq_ours;
                          now.syn_sent = true;
-@@ -1676,7 +1769,7 @@
+@@ -1676,7 +1770,7 @@
                                           (uint16_t)now.h_port, (uint16_t)now.g_port,
                                           now.seq_ours - 1, now.ack,
                                           (uint8_t)(TCP_SYN | TCP_ACK),
@@ -505,7 +511,7 @@
                      }
                      return;
                  }
-@@ -1703,6 +1796,7 @@
+@@ -1703,6 +1797,7 @@
           * substituting 65535 makes the relay keep pushing data the guest
           * cannot accept, which is how a large transfer arrives corrupted.
           */
@@ -513,7 +519,7 @@
          c.send_wnd = win;
          c.last = time(nullptr);
  
-@@ -1780,13 +1874,14 @@
+@@ -1780,13 +1875,14 @@
                               (uint16_t)c.h_port, (uint16_t)c.g_port,
                               c.seq_ours, c.ack,
                               (uint8_t)(TCP_SYN | TCP_ACK),
@@ -529,7 +535,7 @@
          g_tcp[key] = c;
          return;
      }
-@@ -1808,7 +1903,7 @@
+@@ -1808,7 +1904,7 @@
  
      TcpConn &c = it->second;
      c.last = time(nullptr);
@@ -538,7 +544,7 @@
  
      /* ------------------------------------------------------------------
       * Guest RST
-@@ -1831,7 +1926,7 @@
+@@ -1831,7 +1927,7 @@
                               (uint16_t)c.h_port, (uint16_t)c.g_port,
                               c.seq_ours, c.ack,
                               (uint8_t)(TCP_SYN | TCP_ACK),
@@ -547,7 +553,7 @@
              c.seq_ours += 1;
              c.ack_host = c.seq_ours;
              c.syn_sent = true;
-@@ -1883,7 +1978,7 @@
+@@ -1883,7 +1979,7 @@
                      seq, c.ack);
                  tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
                                   c.seq_ours, c.ack, TCP_ACK,
@@ -556,7 +562,7 @@
                                   nullptr, 0);
                  if (c.fd >= 0)
                      tcp_relay_activity(c);
-@@ -1895,56 +1990,49 @@
+@@ -1895,56 +1991,49 @@
                  seq, c.ack);
              tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
                               c.seq_ours, c.ack, TCP_ACK,
@@ -632,7 +638,7 @@
  
          /*
           * ACK the FIN, but keep the connection entry: the host may still have
-@@ -1952,10 +2040,7 @@
+@@ -1952,10 +2041,7 @@
           */
          tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
                           c.seq_ours, c.ack, (uint8_t)(TCP_ACK),
@@ -644,7 +650,7 @@
      }
  
      /* ------------------------------------------------------------------
-@@ -2339,26 +2424,57 @@
+@@ -2339,26 +2425,59 @@
                  ++rit;
          }
  
@@ -668,19 +674,21 @@
 +                if (!write_frame(frame.data(), frame.size())) break;
 +                blocked_frames.pop_front();
 +            }
++            if (channel_failed) break;
 +            if (output.revents & POLLIN) {
 +                ssize_t size = recv(g_chan, buf, sizeof(buf), MSG_DONTWAIT);
 +                if (size == 0 || (size < 0 && errno != EINTR && errno != EAGAIN)) break;
 +                if (size > 0) handle_frame(buf, (size_t)size);
 +            }
++            if (channel_failed) break;
 +            if (blocked_frames.empty()) {
 +                for (auto &entry : g_tcp) {
 +                    if (entry.second.fd >= 0 && (!entry.second.pending.empty() || entry.second.host_eof)) tcp_flush_to_guest(entry.second);
-+                    if (!blocked_frames.empty()) break;
++                    if (channel_failed || !blocked_frames.empty()) break;
 +                }
 +            }
 +            for (auto &forward : g_fwdconn) {
-+                if (!blocked_frames.empty()) break;
++                if (channel_failed || !blocked_frames.empty()) break;
 +                forward_flush(forward);
 +            }
 +            continue;
@@ -710,7 +718,7 @@
          }
  
          /* Forwarding listeners and the accepted host sockets. */
-@@ -2414,15 +2530,10 @@
+@@ -2414,15 +2533,10 @@
                   * never serviced and the handshake we just started is never
                   * answered.
                   */
@@ -729,7 +737,7 @@
                  }
              }
              if (n == 0) {
-@@ -2449,14 +2560,14 @@
+@@ -2449,14 +2563,14 @@
              for (Forward &f : g_fwd) {
                  if (f.listen_fd < 0)
                      continue;
@@ -746,7 +754,7 @@
                  forward_service(g_fwdconn[i], pfds[fwd_conn_base + i].revents);
  
              /* Reap finished forwarded flows. */
-@@ -2468,32 +2579,14 @@
+@@ -2468,32 +2582,14 @@
              }
          }
  
@@ -786,7 +794,7 @@
                      int err = 0;
                      socklen_t elen = sizeof(err);
                      getsockopt(hc.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
-@@ -2518,7 +2611,7 @@
+@@ -2518,7 +2614,7 @@
                                           (uint16_t)hc.h_port, (uint16_t)hc.g_port,
                                           hc.seq_ours, hc.ack,
                                           (uint8_t)(TCP_SYN | TCP_ACK),
@@ -795,7 +803,7 @@
                          hc.seq_ours += 1;
                          hc.send_una = hc.seq_ours;
                          hc.syn_sent = true;
-@@ -2528,80 +2621,16 @@
+@@ -2528,80 +2624,16 @@
                  }
              }
  
@@ -884,7 +892,7 @@
  
          /* ---- idle reap ---- */
          time_t now = time(nullptr);
-@@ -2609,7 +2638,7 @@
+@@ -2609,7 +2641,7 @@
          for (auto it = g_tcp.begin(); it != g_tcp.end(); ) {
              TcpConn &c = it->second;
  

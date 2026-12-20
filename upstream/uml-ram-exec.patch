@@ -1,0 +1,24 @@
+--- a/arch/um/os-Linux/process.c
++++ b/arch/um/os-Linux/process.c
+@@ -136,6 +136,10 @@
+ 	return err;
+ }
+ 
++#ifndef MFD_EXEC
++#define MFD_EXEC 0x0010U
++#endif
++
+ static int ram_is_shmem;
+ 
+ static int __init ram_budget_ok(unsigned long len)
+@@ -171,7 +175,9 @@
+ 		os_info("UML memfd skipped: host memory budget\n");
+ 		return -ENOMEM;
+ 	}
+-	fd = memfd_create("uml-ram", MFD_CLOEXEC | MFD_ALLOW_SEALING);
++	fd = memfd_create("uml-ram", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_EXEC);
++	if (fd < 0 && errno == EINVAL)
++		fd = memfd_create("uml-ram", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+ 	if (fd < 0) {
+ 		err = -errno;
+ 		goto fail;

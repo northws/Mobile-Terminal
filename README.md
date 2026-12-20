@@ -4,6 +4,8 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 ## beta 复测入口
 
+[9c208e4d 后续修复](docs/verification.md#beta-9c208e4d-审查修复)的主机回归使用 `python3 scripts/test-umnetx.py "$WARP_UPSTREAM_DIR/umnetx/umnetx.cpp"` 和 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan`。Android 端运行 `PerfStreamTest`，内存后备回归另见 [UmlRamTest 的构建要求](docs/uml-memory.md)。
+
 对照 [f1bdc200 审查修复与验证范围](docs/verification.md#beta-f1bdc200-审查修复)，在 Linux 构建环境中运行 `bash scripts/test-host` 和 `WARP_TEST_VK_VALIDATION=1 bash scripts/test-uml-vulkan`。后者需要 Khronos 校验层。分别运行 `bash scripts/build-uml --core-only`、`bash scripts/build-uml-gpu` 和 `bash scripts/build-backend` 可重建对应组件。视频回收逻辑还需要重编 Chromium 和更新客体中的浏览器。Android 流式读取与桌面监听回归见 `PerfStreamTest`。
 
 新版 beta 默认开启 **优先使用共享内存**。启动时，UML 根据宿主内存余量和映射能力选择 `memfd` 或临时文件。设置 → 资源与磁盘会显示实际后备。需要恢复原行为时，正常关闭 UML，关闭该开关后再启动。无需重建 Debian 盘。详见[内存策略](docs/uml-memory.md)和[四核固定工作量对照](docs/thetest.md)。

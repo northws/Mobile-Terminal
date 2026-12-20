@@ -6,6 +6,18 @@ import org.junit.Test
 class UmlResourcesTest {
     private val limits = UmlLimits(8, 11438)
 
+    @Test fun detectsLateWorkersAcrossShortReadsWithoutReadingTheWholeLog() {
+        val boot = "Userspace mode: SECCOMP\nUML RAM backing: file\nUML CPUs online: 4\n"
+        val log = boot + "warning\n".repeat(3000) + "UML workers: active\n" +
+            "warning\n".repeat(6000) + "UML workers: serial fallback\n"
+        val stream = object : java.io.ByteArrayInputStream(log.toByteArray()) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int) =
+                super.read(buffer, offset, minOf(length, 37))
+        }
+        assertEquals(UmlBootStatus(UmlCpuStatus(4, "SECCOMP", true, false), "file"), UmlBootStatus.read(stream))
+        assertEquals(log.length - 65536, stream.available())
+    }
+
     @Test fun reportsBootedCpusAndOnlyObservedWorkerPools() {
         val boot = "Userspace mode: SECCOMP\nUML CPUs online: 4\n"
         assertNull(UmlCpuStatus.parse("Userspace mode: SECCOMP\nncpus=4\nparallel_stub=1"))

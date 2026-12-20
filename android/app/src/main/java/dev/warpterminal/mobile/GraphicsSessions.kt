@@ -40,9 +40,9 @@ internal data class LinuxApp(val id: String, val name: String, val desktopFile: 
     val electron: ElectronLaunch? = null, val launchIdentity: String? = null,
     val umlPng: String? = null, val umlBuiltin: Builtin? = null,
     val desktopRendering: DesktopRendering = DesktopRendering.DEFAULT) {
-    val umlIconKey = umlPng?.let { encoded ->
-        android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256")
-            .digest(encoded.toByteArray()), android.util.Base64.NO_WRAP)
+    val umlIconKey = umlPng?.takeIf { it.isNotEmpty() }?.let { encoded ->
+        java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(encoded.toByteArray()))
     }
     val isDebianChromium get() = desktopFile == CHROMIUM_DESKTOP
     val confirmLaunch get() = isDebianChromium || electron != null

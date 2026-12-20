@@ -501,11 +501,7 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
     suspend fun bootStatus(): UmlBootStatus? = withContext(Dispatchers.IO) {
         if (guest?.isAlive != true) return@withContext null
         try {
-            umlLog.inputStream().use { input ->
-                val buffer = ByteArray(8192)
-                val length = input.read(buffer)
-                if (length > 0) UmlBootStatus.parse(buffer.decodeToString(0, length)) else null
-            }
+            umlLog.inputStream().use { UmlBootStatus.read(it) }
         } catch (_: IOException) {
             null
         }

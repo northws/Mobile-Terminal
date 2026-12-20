@@ -247,7 +247,7 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
             }
             val sourceApp = builtinApps.firstOrNull { it.umlBuiltin == source }
             val iconKey = sourceApp?.umlIconKey
-            val bitmap by produceState<Bitmap?>(iconKey?.let(builtinCache::get), iconKey) {
+            val bitmap by produceState<Bitmap?>(iconKey?.let(builtinCache::get), iconKey, builtinCache) {
                 value = iconKey?.let { key -> builtinCache.get(key) ?: withContext(Dispatchers.Default) {
                     sourceApp.umlPng?.let(::decodeUmlIcon)?.also { builtinCache.put(key, it) }
                 } }
@@ -268,13 +268,19 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
             }
         }
         items(visibleApps, key = LinuxApp::id) { app ->
-            val png = app.umlPng
-            val cached = if (png != null) builtinCache.get(requireNotNull(app.umlIconKey)) else cache.get(app)
-            val bitmap by produceState(cached, cache, app) {
-                value = cached ?: withContext(Dispatchers.IO) {
-                    if (png != null) decodeUmlIcon(png)?.also { builtinCache.put(requireNotNull(app.umlIconKey), it) }
-                    else icons.load(app, null, pixels)?.also { cache.put(app, it) }
-                }
+            val iconKey = app.umlIconKey
+            val bitmap = when {
+                iconKey != null -> produceState(builtinCache.get(iconKey), iconKey, builtinCache) {
+                    value = builtinCache.get(iconKey) ?: withContext(Dispatchers.Default) {
+                        app.umlPng?.let(::decodeUmlIcon)?.also { builtinCache.put(iconKey, it) }
+                    }
+                }.value
+                app.umlPng != null -> null
+                else -> produceState(cache.get(app), cache, app) {
+                    value = cache.get(app) ?: withContext(Dispatchers.IO) {
+                        icons.load(app, null, pixels)?.also { cache.put(app, it) }
+                    }
+                }.value
             }
             AppTile(app.displayName, open = { open(app) }, menu = if (dockGraphics == null) null else { dismiss ->
                 if (uml != null) UmlDisplayMenu(app.displayName, UmlAction.DESKTOP, app.id, uml, dockGraphics.launchPreferences, dismiss, app.desktopRendering)

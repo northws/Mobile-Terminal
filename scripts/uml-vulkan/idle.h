@@ -10,7 +10,9 @@ static VkResult wait_tail(VkDevice device, VkQueue queue) {
     bool *pending = &tail_pending[(VK_LOADER_DATA *)queue - handles];
     VkResult result;
     if (*pending) {
+        internal_tail = true;
         result = wrap_vkWaitForFences(device, 1, tail, VK_TRUE, UINT64_MAX);
+        internal_tail = false;
         if (result != VK_SUCCESS) return result;
         *pending = false;
     }

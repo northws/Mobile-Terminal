@@ -19,6 +19,17 @@ internal data class UmlCpuStatus(val online: Int, val mode: String, val workerSt
 
 internal data class UmlBootStatus(val cpu: UmlCpuStatus, val ram: String?) {
     companion object {
+        fun read(input: java.io.InputStream): UmlBootStatus? {
+            val buffer = ByteArray(64 * 1024)
+            var length = 0
+            while (length < buffer.size) {
+                val count = input.read(buffer, length, buffer.size - length)
+                if (count <= 0) break
+                length += count
+            }
+            return if (length > 0) parse(buffer.decodeToString(0, length)) else null
+        }
+
         fun parse(log: String): UmlBootStatus? {
             val cpu = UmlCpuStatus.parse(log) ?: return null
             val ram = log.lineSequence().firstOrNull { it.startsWith("UML RAM backing: ") }

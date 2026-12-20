@@ -81,6 +81,28 @@ void test_mapping_filter(void) {
     maps=NULL;
     noncoherent[1]=0;
     access_map[3]=access_map[4]=(struct access_info){0};
+    assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair));
+    const uint32_t retries[]={
+        4,VK_ERROR_OUT_OF_HOST_MEMORY,
+        4,VK_SUCCESS,
+        4,VK_ERROR_OUT_OF_DEVICE_MEMORY
+    };
+    assert(write(pair[1],retries,sizeof(retries))==sizeof(retries));
+    assert(!shutdown(pair[1],SHUT_WR));
+    stream=pair[0];
+    maps=&m;
+    VkQueue queue=(VkQueue)&handles[2];
+    tail_fences[2]=(VkFence)3;
+    tail_pending[2]=true;
+    assert(wait_tail(device,queue)==VK_ERROR_OUT_OF_HOST_MEMORY);
+    assert(tail_pending[2] && !internal_tail);
+    assert(wait_tail(device,queue)==VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    assert(!tail_pending[2] && !internal_tail && buffered.pos==buffered.end);
+    tail_fences[2]=VK_NULL_HANDLE;
+    maps=NULL;
+    close(pair[0]);
+    close(pair[1]);
+    stream=-1;
 }
 int test_sync_client(int fd,enum fault mode,bool is_fence) {
     lost=false; /* A new renderer for each independent case. */

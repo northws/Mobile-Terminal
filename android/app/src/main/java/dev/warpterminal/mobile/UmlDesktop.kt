@@ -23,7 +23,8 @@ import org.json.JSONArray
 internal val umlDesktopKey = Regex("[0-9a-f]{64}")
 
 internal class UmlDesktop(private val file: File) {
-    private data class Stamp(val inode: Long, val seconds: Long, val nanos: Long, val size: Long, val revision: Long)
+    private data class Stamp(val inode: Long, val modified: android.system.StructTimespec,
+        val changed: android.system.StructTimespec, val size: Long, val revision: Long)
     private val revision = java.util.concurrent.atomic.AtomicLong()
     private var previous: Stamp? = null
     private var apps = emptyList<LinuxApp>()
@@ -43,7 +44,6 @@ internal class UmlDesktop(private val file: File) {
             }
         }
         watcher.startWatching()
-        revision.incrementAndGet()
         trySend(Unit)
         awaitClose { watcher.stopWatching() }
     }.conflate().flowOn(Dispatchers.IO)
@@ -65,7 +65,7 @@ internal class UmlDesktop(private val file: File) {
         try {
             val stat = Os.fstat(fd)
             require(OsConstants.S_ISREG(stat.st_mode) && stat.st_size in 2L..8L * 1024 * 1024)
-            val stamp = Stamp(stat.st_ino, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_size, version)
+            val stamp = Stamp(stat.st_ino, stat.st_mtim, stat.st_ctim, stat.st_size, version)
             if (stamp == previous) return apps
             val bytes = ByteArray(stat.st_size.toInt())
             java.io.DataInputStream(FileInputStream(fd)).use { it.readFully(bytes) }

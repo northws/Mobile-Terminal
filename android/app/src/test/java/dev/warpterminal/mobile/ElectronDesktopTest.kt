@@ -12,6 +12,16 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class ElectronDesktopTest {
+    @Test fun iconKeysIgnoreMissingDataAndTrackContentOnJvm() {
+        val app = LinuxApp("id", "name", null)
+        assertNull(app.umlIconKey)
+        assertNull(app.copy(umlPng = "").umlIconKey)
+        val icon = app.copy(umlPng = "YWJj")
+        assertNotNull(icon.umlIconKey)
+        assertEquals(icon.umlIconKey, icon.copy(name = "new").umlIconKey)
+        assertNotEquals(icon.umlIconKey, icon.copy(umlPng = "ZGVm").umlIconKey)
+    }
+
     @get:Rule val temp = TemporaryFolder()
     private val root get() = temp.root
     private val home get() = File(root, "private-home").apply { mkdirs() }

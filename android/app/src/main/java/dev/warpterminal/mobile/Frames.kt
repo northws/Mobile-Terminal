@@ -31,6 +31,13 @@ internal sealed interface BackendEvent {
     object Unknown : BackendEvent
 }
 
+private inline fun <T> JsonReader.readNumber(read: JsonReader.() -> T): T? = try {
+    read()
+} catch (_: NumberFormatException) {
+    skipValue()
+    null
+}
+
 private fun decodeEvent(data: ByteArray): BackendEvent {
     fun invalid(): Nothing = throw IOException("无效的终端事件")
     JsonReader(StringReader(String(data, UTF_8))).use { reader ->
@@ -63,10 +70,10 @@ private fun decodeEvent(data: ByteArray): BackendEvent {
                     else -> reader.skipValue()
                 }
                 JsonToken.NUMBER -> when (key) {
-                    "foreground" -> foreground = reader.nextString().toLongOrNull()?.toInt()
-                    "id" -> id = reader.nextString().toLongOrNull() ?: 0L
-                    "column" -> column = reader.nextString().toIntOrNull() ?: 0
-                    "code" -> code = reader.nextString().toIntOrNull()
+                    "foreground" -> foreground = reader.readNumber { nextLong().toInt() }
+                    "id" -> id = reader.readNumber { nextLong() } ?: 0L
+                    "column" -> column = reader.readNumber { nextInt() } ?: 0
+                    "code" -> code = reader.readNumber { nextInt() }
                     else -> reader.skipValue()
                 }
                 JsonToken.BOOLEAN -> when (key) {
