@@ -11,16 +11,16 @@ import tempfile
 import time
 
 
-def guest_packet(port, flags, acknowledgement=0, sequence=None, payload=b"", window=65535):
+def guest_packet(port, flags, acknowledgement=0, sequence=None, payload=b"", window=65535, options=b""):
     # The BESS socket carries Ethernet packets. Display services use private gateway routes.
     ethernet = bytes.fromhex('020000000002 020000000001 0800')
-    ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40 + len(payload), 1, 0, 64, 6, 0,
+    ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40 + len(options) + len(payload), 1, 0, 64, 6, 0,
                      socket.inet_aton('10.0.2.15'), socket.inet_aton('10.0.2.2'))
     if sequence is None:
         sequence = 1 if flags == 2 else 2
     tcp = struct.pack('!HHIIBBHHH', 32000, port, sequence,
-                      acknowledgement, 0x50, flags, window, 0, 0)
-    return ethernet + ip + tcp + payload
+                      acknowledgement, (5 + len(options) // 4) << 4, flags, window, 0, 0)
+    return ethernet + ip + tcp + options + payload
 
 
 def check_forward(guest, port):
@@ -150,15 +150,20 @@ def exercise(process, listener, path, port, resolver, forward, status):
         guest.sendall(guest_packet(disabled, 2))
         reset = guest.recv(2048)
         assert reset[47] & 4 and struct.unpack_from('!H', reset, 34)[0] == disabled, 'missing private route must reset'
-        guest.sendall(guest_packet(port, 2))
+        scale = port == 4052
+        options = bytes([1, 3, 3, 7]) if scale else b""
+        guest.sendall(guest_packet(port, 2, options=options))
         peer, _ = listener.accept()
         with peer:
             synack = guest.recv(2048)
             assert synack[47] & 0x12 == 0x12
             mss = 7560 if port in (4050, 4051, 4052, 4053) else 1460
-            assert synack[46] >> 4 == 6 and synack[54:58] == struct.pack('!BBH', 2, 4, mss)
+            assert synack[46] >> 4 == (7 if scale else 6)
+            if scale:
+                assert synack[58:62] == bytes([1, 3, 3, 0])
+            assert synack[54:58] == struct.pack('!BBH', 2, 4, mss)
             ack = (struct.unpack_from('!I', synack, 38)[0] + 1) & 0xffffffff
-            guest.sendall(guest_packet(port, 16, ack))
+            guest.sendall(guest_packet(port, 16, ack, window=160 if scale else 65535))
             payload = bytes(range(256)) * 72
             peer.sendall(payload)
             peer.shutdown(socket.SHUT_WR)

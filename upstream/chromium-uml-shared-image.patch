@@ -12,7 +12,7 @@
  #include "gpu/command_buffer/service/scheduler.h"
  #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
  #include "gpu/command_buffer/service/shared_image_interface_in_process_base.h"
-@@ -54,6 +59,59 @@
+@@ -54,6 +59,58 @@
    scheduler_->DestroySequence(sequence_);
  }
 
@@ -62,7 +62,6 @@
 +    if (!texture || texture->target() != GL_TEXTURE_2D ||
 +        import_video(texture->service_id(), size.width(), size.height(), ticket))
 +      return false;
-+    glFlush();
 +  }
 +  gl_texture->SetCleared();
 +  *output = std::move(image);

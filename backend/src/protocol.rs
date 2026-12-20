@@ -8,20 +8,17 @@ pub const TERMINAL: u8 = 1;
 const MAX_FRAME: usize = 256 * 1024;
 
 pub fn read(reader: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
-    let mut header = [0; 4];
-    if reader.read(&mut header[..1])? == 0 {
-        return Ok(None);
-    }
-    reader.read_exact(&mut header[1..])?;
-    let size = u32::from_be_bytes(header) as usize;
+    let mut header = [0; 5];
+    let count = reader.read(&mut header)?;
+    if count == 0 { return Ok(None); }
+    reader.read_exact(&mut header[count..])?;
+    let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
     if !(1..=MAX_FRAME).contains(&size) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame size"));
     }
-    let mut kind = [0];
-    reader.read_exact(&mut kind)?;
     let mut body = vec![0; size - 1];
     reader.read_exact(&mut body)?;
-    Ok(Some((kind[0], body)))
+    Ok(Some((header[4], body)))
 }
 
 pub fn write(writer: &mut impl Write, kind: u8, body: &[u8]) -> io::Result<()> {

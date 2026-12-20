@@ -2,6 +2,12 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta：按宿主资源选择编译并发
+
+在新版 UML Debian 盘里运行 `make -j"$(uml-jobs)"`。边编译边使用桌面时可用 `make -j"$(uml-jobs --interactive)"`。它综合客体可用核数、Android 启动时可读的核心上限及客体可用内存，不调整 Android 策略。手动指定 `-j8` 仍然可行，但 8 个 vCPU 不代表 8 个物理核都能调度。
+
+荣耀平板上，8 线程反复切换内存权限的耗时中位数下降约 21%；固定并发 GCC 编译时间基本不变，Chromium 720p30 硬解仍明显丢帧。[实现与旧盘安装](docs/performance-review.md) · [实测和限制](docs/verification.md)。不包含在 v1.0.1 正式包内。
+
 ## beta：UML 空闲内存回收和写页预取
 
 关闭桌面应用后，UML 会把成块的空闲物理页批量归还给 Android，不需要关掉整个 Debian 环境。4 KiB 并行模式还会缩小反复出现的短写入序列的预取窗口。两项随新版内核默认启用，不需要换盘或修改内存配额。回收不会删掉 Debian 文件，也不会回收仍在用的页。它主要改善释放后的占用，不保证降低应用启动峰值。

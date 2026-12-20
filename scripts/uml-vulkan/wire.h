@@ -55,11 +55,9 @@ static size_t checked_size(size_t n, size_t unit) {
     if (n > MAX_PACKET / unit) fail();
     return n * unit;
 }
-/* Keep the wire format unchanged for older peers. sendmsg can complete
- * inside either vector, including after an interrupted short write. */
-static void send_pair(void *header, size_t size, void *data, size_t bytes) {
-    struct iovec v[] = {{header,size},{data,bytes}};
-    struct msghdr msg = {.msg_iov=v, .msg_iovlen=bytes ? 2 : 1};
+static void send_packet(void *prefix, size_t count, void *header, size_t size, void *data, size_t bytes) {
+    struct iovec vectors[] = {{prefix,count},{header,size},{data,bytes}};
+    struct msghdr msg = {.msg_iov=vectors + !count, .msg_iovlen=1 + !!count + !!bytes};
     while (msg.msg_iovlen) {
         ssize_t n = sendmsg(stream, &msg, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
@@ -156,13 +154,16 @@ static inline bool put_profiled(const uint8_t *src, uint8_t *last, uint32_t size
     uint32_t before = outgoing.len;
     for (uint32_t pos = 0; pos < size; pos += UML_MAP_PAGE) {
         uint32_t n = size - pos < UML_MAP_PAGE ? size - pos : UML_MAP_PAGE;
-        if (!memcmp(src + pos, last + pos, n)) continue;
         uint32_t start = pos;
         if (compact) {
-            while (n > 64 && !memcmp(src + start, last + start, 64)) { start += 64; n -= 64; }
+            while (n >= 64 && !memcmp(src + start, last + start, 64)) { start += 64; n -= 64; }
+            if (!n || (n < 64 && !memcmp(src + start, last + start, n))) continue;
             while (n > 64 && !memcmp(src + start + n - 64, last + start + n - 64, 64)) n -= 64;
             push(&(struct map_span){start,n}, sizeof(struct map_span));
-        } else push(&pos, sizeof(pos));
+        } else {
+            if (!memcmp(src + pos, last + pos, n)) continue;
+            push(&pos, sizeof(pos));
+        }
         // Opt-in diagnostics only. A second page scan is never on the normal path.
         if (profile) {
             uint32_t changed = 0;

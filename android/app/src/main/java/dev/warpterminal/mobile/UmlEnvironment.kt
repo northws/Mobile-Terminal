@@ -9,6 +9,7 @@ import android.system.OsConstants
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -28,7 +29,7 @@ internal enum class UmlAction(val request: String) {
 internal fun umlSupported() = Build.VERSION.SDK_INT >= 30 && "arm64-v8a" in Build.SUPPORTED_ABIS &&
     Os.sysconf(OsConstants._SC_PAGESIZE) in setOf(4096L, 16384L)
 
-internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
+internal class UmlEnvironment(private val context: Context, internal val videoPlayer: UmlVideoPlayer = UmlVideoPlayer()) : LinuxRuntime {
     private val templateBytes = diskRange.first * GIB
 
     private val base = File(context.filesDir, "uml")
@@ -46,6 +47,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     private val preferences = context.getSharedPreferences("uml", Context.MODE_PRIVATE)
     private var active by mutableStateOf(false)
     @Volatile private var guest: Process? = null
+    @Volatile private var guestReady = CompletableDeferred<Process?>()
     private var networkProcess: Process? = null
     private val installationMutex = Mutex()
     private val waySocket = File(runtimeDir, "way.sock")
@@ -55,7 +57,6 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     private var wake: UmlWake? = null
     private var requestObserver: android.os.FileObserver? = null
     private val mediaSocket = File(runtimeDir, "media.sock")
-    internal val videoPlayer = UmlVideoPlayer()
     private var mediaBridge: UmlMediaBridge? = null
     private val gpuSocket = File(runtimeDir, "gpu.sock")
     private val gpuMutex = Mutex()
@@ -196,6 +197,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     // Called on the service main thread before accepting requests for this boot.
     fun beginSession() {
         check(!active)
+        guestReady = CompletableDeferred()
         active = true
     }
 
@@ -262,7 +264,9 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                 .getOrDefault(emptySet())
             portStatus.delete()
         }
-        val kernelArguments = listOf(kernel.path) + resources.kernelArgs + listOf(
+        val hostLimit = UmlHostCpu.read()?.ceiling
+        val kernelArguments = listOf(kernel.path) + resources.kernelArgs + listOfNotNull(
+            hostLimit?.let { "uml_host_cpus=$it" },
             "seccomp=auto",
             "stub_exe=${stub.path}",
             "ubd0=${disk.path}",
@@ -296,7 +300,10 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
                     redirectError(umlLog)
                 }
                 .start()
-                .also { guest = it }
+                .also {
+                    guest = it
+                    guestReady.complete(it)
+                }
         } catch (failure: Exception) {
             helper.destroyForcibly()
             networkProcess = null
@@ -306,13 +313,15 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     // Empty, fixed-name markers coalesce duplicate requests. No shell input crosses this boundary.
-    fun desktop() = UmlDesktop(File(control, "apps.json"))
+    val desktop = UmlDesktop(File(control, "apps.json"))
+
+    suspend fun awaitGuest() = guestReady.await()
 
     suspend fun renderingHint(key: String?): DesktopRendering = withContext(Dispatchers.IO) {
         val current = File(control, "apps-render-v1")
         if (key == null || !hasDesktopGpu() || !current.isFile) return@withContext DesktopRendering.DEFAULT
         try {
-            desktop().changes()?.firstOrNull { it.id == key }?.desktopRendering
+            desktop.snapshot().firstOrNull { it.id == key }?.desktopRendering
                 ?.takeIf { current.isFile } ?: DesktopRendering.DEFAULT
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -501,6 +510,7 @@ internal class UmlEnvironment(private val context: Context) : LinuxRuntime {
     @Synchronized fun guestExited(process: Process?) {
         if (guest !== process) return
         guest = null
+        guestReady.complete(null)
         waypipe?.destroyForcibly()
         waypipe = null
         File(control, "wayland-ready").delete()

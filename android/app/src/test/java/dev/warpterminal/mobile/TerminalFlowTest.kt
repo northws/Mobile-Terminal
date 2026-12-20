@@ -39,7 +39,7 @@ class TerminalFlowTest {
             DataInputStream(ByteArrayInputStream(stream.toByteArray())).readBatches { batch ->
                 assertTrue(batch.size in 1..128)
                 batches++
-                batch.forEach { received += it.data.single() }
+                batch.forEach { received.addAll((it as BackendEvent.Terminal).data.asList()) }
             }
             fail()
         } catch (_: EOFException) {}

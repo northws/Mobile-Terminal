@@ -86,6 +86,7 @@ static bool uml_bind_image(struct vrend_resource *gr, bool video)
       ++uml_hits;
       break;
    }
+   const bool from_pool = ahb != NULL;
    if (!ahb) {
       if (AHardwareBuffer_allocate(&desc, &ahb)) return false;
       ++uml_allocs;
@@ -99,7 +100,7 @@ static bool uml_bind_image(struct vrend_resource *gr, bool video)
       fprintf(stderr, "UML-DISPLAY pool alloc=%u reuse=%u\n", uml_allocs, uml_hits);
    if (image != EGL_NO_IMAGE_KHR) {
       glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
-      if (glGetError() == GL_NO_ERROR) {
+      if (from_pool || glGetError() == GL_NO_ERROR) {
          gr->storage_bits &= ~VREND_STORAGE_GL_IMMUTABLE;
          gr->uml_ahb = ahb;
          gr->uml_display = display;

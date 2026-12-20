@@ -8,7 +8,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
@@ -54,6 +56,14 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
                     field("虚拟磁盘 (GiB)", disk, range, gib != null, Modifier.fillMaxWidth()) { disk = it }
                 }
             }
+        }
+        val host by produceState<UmlHostCpu?>(null, uml, running) {
+            value = withContext(Dispatchers.IO) { UmlHostCpu.read() }
+        }
+        host?.let { sample ->
+            val snapshot = sample.active?.let { "，当前未暂停 $it 核，策略上限 ${sample.ceiling} 核" }.orEmpty()
+            Text("Android 在线 ${sample.online} 核$snapshot。编译可用 make -j$(uml-jobs)（需新版工具）。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         SwitchSetting("进程内多线程并行（实验）", parallel && canParallel, editable && canParallel,
             when {

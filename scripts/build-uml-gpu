@@ -8,7 +8,7 @@ libs="$artifacts/android-libs/arm64-v8a"
 output="$artifacts/uml"
 mkdir -p "$output" "$libs" "$assets" "$cache/virgl"
 "$bin/aarch64-linux-android$UML_NDK_API-clang" -O2 -Wall -Wextra -Werror -shared -fPIC \
-    -Wl,-z,max-page-size=16384 "$root/scripts/uml-video-jni.c" -lmediandk -landroid -o "$libs/libumlvideo.so"
+    -Wl,-z,max-page-size=16384 "$root/scripts/uml-video-jni.c" -lmediandk -landroid -ldl -o "$libs/libumlvideo.so"
 # Link the same bionic XCB as the private Xwayland server. build-uml can
 # also run independently, before build-graphics has populated the cache.
 checkout tawc https://github.com/wmww/tawc.git "$TAWC_REV"
@@ -47,7 +47,7 @@ patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video-target.patch"
 patch --batch --fuzz=0 -d "$virgl" -p1 <"$root/upstream/virgl-uml-video-sync.patch"
 cp "$root/scripts/uml-video-sync.h" "$virgl/src/uml-video-sync.inc"
-cp "$root/scripts/"{uml-video-render.c,uml-video-vulkan.h} "$virgl/vtest/"
+cp "$root/scripts/"{uml-video-render.c,uml-video-vulkan.h,uml-video-cache.h} "$virgl/vtest/"
 for stage in vert frag; do
     "$ndk/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \
         "$root/scripts/uml-video.$stage" -o "$virgl/vtest/uml-video.$stage.inc"
@@ -172,7 +172,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -include "$work/bookworm.h" -I. 
 "${vkcc[@]}" "$root/scripts/uml-media.c" -o guest/uml-media
 bash "$root/scripts/build-uml-vk14"
 install -m644 "$icd/"{uml.json,uml14.json} guest/
-install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench,uml-desktop} guest/
+install -m755 "$root/scripts/"{uml-gpu,uml-gpu-bench,uml-desktop,uml-jobs} guest/
 install -m755 "$root/scripts/uml-webgpu" guest/
 install -m644 "$root/scripts/"{uml-webgpu.cjs,uml-chromium-video.cjs} "$root/graphics/"{webgpu.html,webgpu-verify.js,video.html} guest/
 install -m644 "$root/scripts/"{uml-gpu-electron.js,uml-electron-drain.cjs} "$root/graphics/webgl.html" guest/
@@ -191,6 +191,6 @@ install -m644 libvulkan.so.1 Loader-LICENSE /usr/local/lib/uml-vk14/
 install -m644 libwayland-client.so.0 Wayland-COPYING libGL.so.1 libEGL.so.1 libGLESv2.so.2 swrast_dri.so Mesa-license.rst mesa-demos-COPYING \
     uml.json uml14.json libvulkan_uml.so webgl.html webgpu.html webgpu-verify.js uml-gpu-electron.js uml-electron-drain.cjs /usr/local/lib/uml-gpu/
 install -m755 glxgears es2gears_x11 /usr/local/lib/uml-gpu/bin/
-install -m755 uml-desktop uml-webgpu uml-media uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
+install -m755 uml-desktop uml-jobs uml-webgpu uml-media uml-egl-window uml-vk-window uml-vk-dispatch uml-gpu uml-gpu-probe uml-vk-check uml-gpu-bench /usr/local/bin/
 INSTALL
 tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$assets/virgl-guest.tar" -C guest .

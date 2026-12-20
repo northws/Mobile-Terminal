@@ -1,6 +1,7 @@
 /* Android-local only. Keep the acquired Image alive until the renderer has
  * finished sampling. No gralloc descriptor is exposed to the guest kernel. */
 #include <android/hardware_buffer_jni.h>
+#include "uml-video-cache.h"
 #include <errno.h>
 #include <stdbool.h>
 #include <string.h>
@@ -121,7 +122,20 @@ static bool valid_fence(int fd) {
 static int transfer(struct frame *frame, int socket_fd) {
     int acquire = frame->acquire;
     if (acquire >= 0 && !valid_fence(acquire)) return -2;
-    struct iovec bytes = {frame->crop, sizeof(frame->crop)};
+    static _Thread_local uint64_t ids[VIDEO_IDS], recent[VIDEO_IDS], sequence;
+    AHardwareBuffer *buffer = NULL;
+    if (AImage_getHardwareBuffer(frame->image, &buffer) != AMEDIA_OK || !buffer) return -2;
+    struct video_packet packet = {.id=video_buffer_id(buffer), .present=1};
+    memcpy(packet.crop, frame->crop, sizeof(packet.crop));
+    for (unsigned index = 0; index < VIDEO_IDS; ++index) {
+        if (packet.id && packet.id == ids[index]) {
+            packet.slot = index;
+            packet.present = 0;
+            break;
+        }
+        if (recent[index] < recent[packet.slot]) packet.slot = index;
+    }
+    struct iovec bytes = {&packet, sizeof(packet)};
     struct msghdr out = {.msg_iov=&bytes, .msg_iovlen=1};
     union { struct cmsghdr header; char data[CMSG_SPACE(sizeof(int))]; } rights = {0};
     if (acquire >= 0) {
@@ -135,10 +149,10 @@ static int transfer(struct frame *frame, int socket_fd) {
     }
     ssize_t sent;
     do sent = sendmsg(socket_fd, &out, MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
-    if (sent != sizeof(frame->crop)) return -2;
-    AHardwareBuffer *buffer = NULL;
-    if (AImage_getHardwareBuffer(frame->image, &buffer) != AMEDIA_OK) return -2;
-    if (!buffer || AHardwareBuffer_sendHandleToUnixSocket(buffer,socket_fd)) return -2;
+    if (sent != sizeof(packet)) return -2;
+    if (packet.present && AHardwareBuffer_sendHandleToUnixSocket(buffer,socket_fd)) return -2;
+    ids[packet.slot] = packet.id;
+    recent[packet.slot] = ++sequence;
     unsigned char status = 0;
     struct iovec iov = {&status,1};
     union { struct cmsghdr header; char data[CMSG_SPACE(sizeof(int))]; } control = {0};

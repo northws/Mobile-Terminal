@@ -135,6 +135,8 @@ class UmlSessionTest {
                                 } else ""
                                 val command = ("printf '\\nUML-RESOURCES %s %s\\n' \"\$(getconf _NPROCESSORS_ONLN)\" " +
                                     "\"\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)\"; " +
+                                    "test \$(uml-jobs) -ge 1 && test \$(uml-jobs) -le \$(nproc) && " +
+                                    "test \$(uml-jobs --interactive) -ge 1 && test \$(UML_JOB_MIB=999999 uml-jobs) = 1 && " +
                                     "test \$(cat /proc/1/comm) = systemd && systemctl is-active --quiet dbus && " +
                                     "systemctl --user is-active --quiet dbus.socket && bash ~/Downloads/flatpak-smoke.sh && " +
                                     "test \$(id -u) = 1000 && test \$(sudo -n id -u) = 0 && " +

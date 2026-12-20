@@ -6,9 +6,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-internal data class Output(val text: String, val foreground: Int?, val bold: Boolean)
+internal data class Output(val text: String, val foreground: Int?, val bold: Boolean) : BackendEvent
 
-internal class CommandBlock(val id: Int, val command: String) {
+internal class CommandBlock(val id: Int, val command: String, private val batched: Boolean = false,
+                            private val onTruncated: () -> Unit = {}) {
     private data class Style(val foreground: Int?, val bold: Boolean)
     private class Glyph(val start: Int, val width: Int, val cp: Int, val style: Style) {
         var marks: MutableList<Pair<Int, Style>>? = null
@@ -31,19 +32,29 @@ internal class CommandBlock(val id: Int, val command: String) {
     private var rendered = 0
     private var column = -1
     private var sealed = false
+    private var dirtyFrom = Int.MAX_VALUE
+    private fun materialize() {
+        if (dirtyFrom == Int.MAX_VALUE) return
+        render(checkNotNull(row), dirtyFrom)
+        dirtyFrom = Int.MAX_VALUE
+    }
     val lines: List<Output> get() {
+        materialize()
         return buildList {
             runs.forEach { add(it.output) }
             tail?.let { add(Output(it.toString(), tailStyle.foreground, tailStyle.bold)) }
         }
     }
-    class Section(val runs: List<Output>)
+    class Section(val runs: List<Output>) {
+        var annotated: androidx.compose.ui.text.AnnotatedString? = null
+    }
     private val history = ArrayList<Section>()
     private var frozen = 0
 
     // Freeze at real line boundaries only. The last run may be reopened by
     // prepareTail, so locate the first live code point on every snapshot.
     fun sections(): List<Section> {
+        materialize()
         val live = ArrayList<Output>()
         var length = 0
         fun add(start: Int, value: Output) {
@@ -76,6 +87,18 @@ internal class CommandBlock(val id: Int, val command: String) {
 
     var outputRevision by mutableIntStateOf(0)
         private set
+    private var pendingRevision = false
+    private fun changed() {
+        pendingRevision = true
+        if (!batched) publish()
+    }
+
+    fun publish() {
+        if (!pendingRevision) return
+        pendingRevision = false
+        outputRevision++
+    }
+
     var truncated by mutableStateOf(false)
         private set
     private var exitCode by mutableStateOf<Int?>(null)
@@ -88,11 +111,14 @@ internal class CommandBlock(val id: Int, val command: String) {
 
     fun seal() {
         if (sealed) return
+        materialize()
         commitTail()
         completedLength = rendered
         row = null
         column = 0
         sealed = true
+        publish()
+        if (truncated) onTruncated()
     }
 
     fun append(output: Output) {
@@ -101,6 +127,7 @@ internal class CommandBlock(val id: Int, val command: String) {
         val value = output.text
         if (value[0] == '\n' || column < 0 || (column == row?.size && !truncated &&
                 WcWidth.width(value.codePointAt(0)) > 0)) {
+            materialize()
             row = null
             marks = 0
             appendRuns(value, style)
@@ -117,14 +144,15 @@ internal class CommandBlock(val id: Int, val command: String) {
                     column = minOf(MAX_COLUMNS, column + 8 - column % 8)
                 } else put(cells, cp, style)
             }
-            render(cells, from)
+            dirtyFrom = minOf(dirtyFrom, from)
             if (end < value.length) {
+                materialize()
                 row = null
                 marks = 0
                 appendRuns(value.substring(end), style)
             }
         }
-        outputRevision++
+        changed()
     }
 
     fun editLine(operation: String, targetColumn: Int) {
@@ -145,8 +173,8 @@ internal class CommandBlock(val id: Int, val command: String) {
                     "clear_left" -> for (i in 0 until minOf(cells.size, column + 1)) erase(cells, i)
                     else -> { cells.clear(); marks = 0 }
                 }
-                render(cells, if (operation == "clear_right") minOf(column, cells.size) else 0)
-                outputRevision++
+                dirtyFrom = minOf(dirtyFrom, if (operation == "clear_right") minOf(column, cells.size) else 0)
+                changed()
             }
         }
     }
@@ -179,7 +207,7 @@ internal class CommandBlock(val id: Int, val command: String) {
             if (last != null && rendered - last.start < RUN_LENGTH &&
                 last.output.foreground == style.foreground && last.output.bold == style.bold) {
                 tailStart = last.start
-                tail = StringBuilder(last.output.text)
+                tail = StringBuilder(RUN_LENGTH).append(last.output.text)
                 runs.removeAt(runs.lastIndex)
             } else {
                 if (runs.size >= MAX_RUNS) {
@@ -187,7 +215,7 @@ internal class CommandBlock(val id: Int, val command: String) {
                     return false
                 }
                 tailStart = rendered
-                tail = StringBuilder()
+                tail = StringBuilder(RUN_LENGTH)
             }
         }
         return true
@@ -198,9 +226,10 @@ internal class CommandBlock(val id: Int, val command: String) {
     private fun appendRuns(value: String, style: Style) {
         var offset = 0
         var remaining = value.codePointCount(0, value.length)
+        val singleUnits = remaining == value.length
         while (remaining > 0 && rendered < MAX_CHARACTERS && prepareTail(style)) {
             val count = minOf(remaining, RUN_LENGTH - (rendered - tailStart), MAX_CHARACTERS - rendered)
-            val end = if (count == remaining) value.length else value.offsetByCodePoints(offset, count)
+            val end = if (singleUnits) offset + count else if (count == remaining) value.length else value.offsetByCodePoints(offset, count)
             checkNotNull(tail).append(value, offset, end)
             rendered += count
             remaining -= count

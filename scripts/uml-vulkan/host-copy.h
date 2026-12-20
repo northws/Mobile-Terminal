@@ -170,21 +170,27 @@ static VkResult split_rows(struct copy_request q, const struct row_plan *v, bool
     const size_t depth = v->packed.slices / v->region.layers.layerCount;
     const size_t step = COPY_PAYLOAD / v->packed.bytes;
     q.count = 1;
-    for (size_t z=0; z<v->packed.slices; ++z) for (size_t y=0; y<v->packed.rows; y+=step) {
-        struct row_plan tile = *v;
-        struct copy_region *r = &tile.region;
-        r->layers.baseArrayLayer += z/depth;
-        r->layers.layerCount = 1;
-        r->offset.z += (z%depth)*b.z;
-        r->offset.y += y*b.y;
-        r->extent.depth -= (z%depth)*b.z;
-        r->extent.height -= y*b.y;
-        if (r->extent.depth > b.z) r->extent.depth = b.z;
-        if (r->extent.height > step*b.y) r->extent.height = step*b.y;
-        tile.ptr += z*v->slice + y*v->pitch;
-        if (!copy_size(*r,b,COPY_PAYLOAD,&tile.packed)) fail();
-        VkResult status = send_rows(q,&tile,upload);
-        if (status) return status;
+    const size_t batch = step >= v->packed.rows ? step / v->packed.rows : 1;
+    for (size_t z=0; z<v->packed.slices;) {
+        size_t count = depth == 1 ? v->packed.slices - z : depth - z % depth;
+        if (count > batch) count = batch;
+        for (size_t y=0; y<v->packed.rows; y+=step) {
+            struct row_plan tile = *v;
+            struct copy_region *r = &tile.region;
+            r->layers.baseArrayLayer += z/depth;
+            r->layers.layerCount = depth == 1 ? count : 1;
+            r->offset.z += (z%depth)*b.z;
+            r->offset.y += y*b.y;
+            r->extent.depth -= (z%depth)*b.z;
+            r->extent.height -= y*b.y;
+            if (depth > 1 && r->extent.depth > count*b.z) r->extent.depth = count*b.z;
+            if (r->extent.height > step*b.y) r->extent.height = step*b.y;
+            tile.ptr += z*v->slice + y*v->pitch;
+            if (!copy_size(*r,b,COPY_PAYLOAD,&tile.packed)) fail();
+            VkResult status = send_rows(q,&tile,upload);
+            if (status) return status;
+        }
+        z += count;
     }
     return VK_SUCCESS;
 }

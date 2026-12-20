@@ -155,14 +155,13 @@ class TabWindowActivity : SessionActivity() {
             bringMainToFront()
             finishAndRemoveTask()
         }
-        val title = if (hosted && id != null) service.labels().firstOrNull { it.first == service.shownInWindow(id) }?.second
-            else null
+        val title = if (hosted) service.labelFor(service.shownInWindow(id)) else null
         val taskLabel = title ?: getString(R.string.app_name)
         LaunchedEffect(taskLabel) { setTaskDescription(ActivityManager.TaskDescription(taskLabel)) }
         BackHandler(enabled = confirm == null) { finishAndRemoveTask() }
         TabViewport(appearance.size, fullscreen = false, exit = {}) {
             when {
-                hosted && id != null -> Box(Modifier.fillMaxSize()) {
+                hosted -> Box(Modifier.fillMaxSize()) {
                     val shown = service.shownInWindow(id)
                     val gui = service.graphics.tabs.any { it.id == shown }
                     HostedTab(service, shown, Modifier.fillMaxSize(), showToolbar,

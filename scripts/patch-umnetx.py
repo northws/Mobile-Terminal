@@ -3,10 +3,13 @@
 
 from pathlib import Path
 import sys
+import subprocess
 
 
 source_path = Path(sys.argv[1])
 source = source_path.read_text(encoding="utf-8")
+if 'class RelayQueue {' in source:
+    sys.exit(0)
 replacements = (
     # Use larger segments only on the private VirGL, Wayland and video sockets.
     # Match the BESS receive MTU in UmlEnvironment. Leave UDP, Docker and
@@ -170,3 +173,5 @@ if 'static short forward_events(' not in source:
 """ + source[end:]
 
 source_path.write_text(source, encoding='utf-8', newline='')
+patch = Path(__file__).resolve().parents[1] / 'upstream' / 'umnetx-perf.patch'
+subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', str(source_path), str(patch)], check=True)

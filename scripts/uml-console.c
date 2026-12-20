@@ -124,13 +124,18 @@ int main(int argc, char **argv) {
     unsigned char buffer[8192], input[8192];
     // Android sends a big-endian byte count followed by raw input. Zero means
     // two unsigned shorts (columns, rows). Never parse terminal escape sequences.
-    uint32_t header = 0;
-    size_t header_bytes = 0, length = 0, used = 0, sent = 0;
+    unsigned char frames[16384];
+    size_t start = 0, end = 0, length = 0, sent = 0;
     int input_closed = 0, output_closed = 0, hung_up = 0;
     long long deadline = 0;
     int child_status = 0;
+    int check_child = 1;
     for (;;) {
-        pid_t waited = waitpid(pid, &child_status, WNOHANG);
+        pid_t waited = 0;
+        if (check_child || !notified) {
+            do waited = waitpid(pid, &child_status, WNOHANG); while (waited < 0 && errno == EINTR);
+            check_child = 0;
+        }
         if (waited == pid) {
             child_pid = 0;
             // Drain the child's last output even if waitpid won the race with poll.
@@ -148,7 +153,28 @@ int main(int argc, char **argv) {
             else forward_signal(SIGTERM);
             deadline = now + 5000;
         }
-        int pending = length && used == length;
+        while (!length && !input_closed && end - start >= sizeof(uint32_t)) {
+            uint32_t header;
+            memcpy(&header, frames + start, sizeof(header));
+            size_t bytes = header ? ntohl(header) : 4;
+            if (bytes > sizeof(input)) {
+                input_closed = 1;
+                forward_signal(SIGTERM);
+                break;
+            }
+            if (end - start < sizeof(header) + bytes) break;
+            start += sizeof(header);
+            if (header) {
+                memcpy(input, frames + start, bytes);
+                length = bytes;
+            } else {
+                size.ws_col = (frames[start] << 8) | frames[start + 1];
+                size.ws_row = (frames[start + 2] << 8) | frames[start + 3];
+                if (size.ws_col && size.ws_row) ioctl(master, TIOCSWINSZ, &size);
+            }
+            start += bytes;
+        }
+        int pending = length != 0;
         struct pollfd fds[] = {
             { .fd = hung_up ? -1 : master, .events = POLLIN | (pending ? POLLOUT : 0) },
             // Even with a partially sent frame, keep observing pipe HUP after PTY loss.
@@ -161,7 +187,10 @@ int main(int argc, char **argv) {
             if (errno != EINTR) forward_signal(SIGTERM);
             continue;
         }
-        if (fds[2].revents & POLLIN) (void)read(wake_pipe[0], buffer, sizeof(buffer));
+        if (fds[2].revents & POLLIN) {
+            (void)read(wake_pipe[0], buffer, sizeof(buffer));
+            check_child = 1;
+        }
         now = monotonic_milliseconds();
         if (hung_up && (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))) {
             input_closed = 1;
@@ -188,38 +217,23 @@ int main(int argc, char **argv) {
             ssize_t n = write(master, input + sent, length - sent);
             if (n > 0) sent += (size_t)n;
             else if (n < 0 && errno != EINTR && errno != EAGAIN) forward_signal(SIGTERM);
-            if (sent == length) header_bytes = length = used = sent = 0;
+            if (sent == length) length = sent = 0;
         }
         if (!(fds[1].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-        int reading_header = header_bytes < sizeof(header);
-        unsigned char *dst = reading_header ? (unsigned char *)&header + header_bytes : input + used;
-        size_t remaining = reading_header ? sizeof(header) - header_bytes : length - used;
-        ssize_t n = read(STDIN_FILENO, dst, remaining);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (n <= 0) {
+        if (start) {
+            if (end > start) memmove(frames, frames + start, end - start);
+            end -= start;
+            start = 0;
+        }
+        ssize_t count = read(STDIN_FILENO, frames + end, sizeof(frames) - end);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (count <= 0) {
             input_closed = 1;
             input[0] = 4;
-            length = used = 1;
+            length = 1;
             if (!deadline) deadline = now + UML_STDIN_GRACE_MS;
-            continue;
-        }
-        if (reading_header) {
-            header_bytes += (size_t)n;
-            if (header_bytes == sizeof(header)) {
-                length = header ? ntohl(header) : 4;
-                if (length > sizeof(input)) {
-                    input_closed = 1;
-                    forward_signal(SIGTERM);
-                }
-            }
         } else {
-            used += (size_t)n;
-            if (!header && used == length) {
-                size.ws_col = (input[0] << 8) | input[1];
-                size.ws_row = (input[2] << 8) | input[3];
-                if (size.ws_col && size.ws_row) ioctl(master, TIOCSWINSZ, &size);
-                header_bytes = length = used = 0;
-            }
+            end += (size_t)count;
         }
     }
     close(master);

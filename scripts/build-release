@@ -15,6 +15,7 @@ fi
     tar -xOf wayland-guest.tar ./umarm-init | cmp - "$root/scripts/uml-guest-init.sh"
     tar -xOf virgl-guest.tar ./uml-gpu | cmp - "$root/scripts/uml-gpu"
     tar -xOf virgl-guest.tar ./uml-desktop | cmp - "$root/scripts/uml-desktop"
+    tar -xOf virgl-guest.tar ./uml-jobs | cmp - "$root/scripts/uml-jobs"
     cmp ../upstream.txt "$root/upstream/revisions.env"
 )
 bash "$root/scripts/build-backend"

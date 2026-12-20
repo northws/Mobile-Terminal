@@ -9,6 +9,9 @@
 #include <linux/sync_file.h>
 #endif
 #include <sys/ioctl.h>
+#include "uml-video-cache.h"
+static void video_close_peer(void);
+#define VIDEO_IDLE_CLOSE video_close_peer
 #include "uml-video-vulkan.h"
 
 static GLuint video_shader(GLenum kind, const char *text)
@@ -48,14 +51,25 @@ static GLuint video_program(void)
 }
 
 static int video_peer = -1;
+static struct video_registry video_buffers;
+static void video_close_peer(void)
+{
+   if (video_peer < 0) return;
+   close(video_peer);
+   video_peer = -1;
+   video_forget(&video_buffers);
+}
 static int video_socket(const unsigned char *token)
 {
-   if (video_peer >= 0) {
-      int old = video_peer;
-      video_peer = -1;
+   pthread_mutex_lock(&video_vk_mutex);
+   int old = video_peer;
+   video_peer = -1;
+   pthread_mutex_unlock(&video_vk_mutex);
+   if (old >= 0) {
       ssize_t sent = send(old, token, 16, MSG_NOSIGNAL);
       if (sent == 16) return old;
       close(old);
+      video_forget(&video_buffers);
       /* Reconnect only if the previous broker received no token bytes. */
       if (sent > 0) return -1;
    }
@@ -257,13 +271,14 @@ static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
    int fd = video_socket((const unsigned char *)(q+3));
    if (fd < 0) return 3;
    unsigned result = 4;
-   uint32_t crop[4];
-   struct iovec iov = {crop, sizeof(crop)};
+   struct video_packet packet;
+   uint32_t *crop = packet.crop;
+   struct iovec iov = {&packet, sizeof(packet)};
    union {struct cmsghdr c; char data[CMSG_SPACE(sizeof(int))];} rights = {0};
    struct msghdr msg = {.msg_iov=&iov,.msg_iovlen=1,.msg_control=rights.data,.msg_controllen=sizeof(rights)};
    ssize_t n = recvmsg(fd,&msg,MSG_WAITALL|MSG_CMSG_CLOEXEC);
    int acquire = -1;
-   bool valid = n == sizeof(crop) && !(msg.msg_flags & MSG_CTRUNC);
+   bool valid = n == sizeof(packet) && !(msg.msg_flags & MSG_CTRUNC);
    if (n > 0) for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c=CMSG_NXTHDR(&msg,c)) {
       if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { valid=false; continue; }
       for (size_t i=0; CMSG_LEN((i+1)*sizeof(int))<=c->cmsg_len; ++i) {
@@ -273,14 +288,20 @@ static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
    }
    if (valid) {
       for (int i=0; i<4; ++i) crop[i]=ntohl(crop[i]);
-      AHardwareBuffer *buffer = NULL;
-      if (crop[2]==q[1] && crop[3]==q[2] && !AHardwareBuffer_recvHandleFromUnixSocket(fd,&buffer)) {
-         result = video_convert(fd,buffer,res->res_id,info.tex_id,crop,acquire);
-         AHardwareBuffer_release(buffer);
+      if (crop[2]==q[1] && crop[3]==q[2]) {
+         AHardwareBuffer *buffer = video_receive(fd, &packet, &video_buffers);
+         if (buffer) result = video_convert(fd,buffer,res->res_id,info.tex_id,crop,acquire);
       }
    }
    if (acquire >= 0) close(acquire);
-   if (result) close(fd); else video_peer = fd;
+   if (result) {
+      close(fd);
+      video_forget(&video_buffers);
+   } else {
+      pthread_mutex_lock(&video_vk_mutex);
+      video_peer = fd;
+      pthread_mutex_unlock(&video_vk_mutex);
+   }
    return result;
 }
 

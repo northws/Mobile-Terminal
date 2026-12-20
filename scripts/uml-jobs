@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -eu
+case ${1:-} in
+    ''|--throughput) mode=throughput ;;
+    --interactive) mode=interactive ;;
+    *) echo 'Usage: uml-jobs [--throughput|--interactive]' >&2; exit 2 ;;
+esac
+[[ $# -le 1 ]] || exit 2
+cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+budget=${UML_JOB_MIB:-256}
+[[ $budget =~ ^[1-9][0-9]{0,5}$ ]] || { echo 'Invalid UML_JOB_MIB' >&2; exit 2; }
+read -r command_line </proc/cmdline
+limit=$cpus
+if [[ $command_line =~ (^|[[:space:]])uml_host_cpus=([1-9][0-9]{0,2})($|[[:space:]]) ]]; then
+    limit=${BASH_REMATCH[2]}
+fi
+jobs=$cpus
+if [[ $mode == interactive ]]; then
+    (( limit >= jobs )) || jobs=$limit
+    jobs=$((jobs - 1))
+    if [[ -r /proc/pressure/cpu ]] && read -r _ pressure _ </proc/pressure/cpu; then
+        if [[ $pressure =~ ^avg10=([0-9]+)[.] ]] && (( 10#${BASH_REMATCH[1]} >= 20 )); then
+            jobs=$((jobs - 1))
+        fi
+    fi
+elif (( limit + 2 < jobs )); then
+    jobs=$((limit + 2))
+fi
+available=$(awk '$1 == "MemAvailable:" {print $2; exit}' /proc/meminfo)
+if [[ $available =~ ^[0-9]+$ ]]; then
+    by_memory=$(((available / 1024 - 256) / budget))
+    (( jobs <= by_memory )) || jobs=$by_memory
+fi
+(( jobs > 0 )) || jobs=1
+printf '%s\n' "$jobs"

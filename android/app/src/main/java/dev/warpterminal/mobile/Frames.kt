@@ -1,8 +1,12 @@
 package dev.warpterminal.mobile
 
+import android.util.JsonReader
+import android.util.JsonToken
+import java.io.StringReader
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.io.InputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -13,6 +17,71 @@ internal const val PROTOCOL_VERSION = 2
 internal const val JSON_FRAME = 0
 internal const val TERMINAL_FRAME = 1
 private const val FRAME_LIMIT = 256 * 1024
+
+internal sealed interface BackendEvent {
+    class Terminal(val data: ByteArray) : BackendEvent
+    data class Started(val command: String, val id: Long) : BackendEvent
+    data class LineEdit(val operation: String, val column: Int) : BackendEvent
+    data class Status(val text: String?) : BackendEvent
+    data class Prompt(val directory: String?) : BackendEvent
+    data class Finished(val code: Int) : BackendEvent
+    data class Screen(val alternate: Boolean) : BackendEvent
+    data class Exit(val code: Int) : BackendEvent
+    object Unknown : BackendEvent
+}
+
+private fun decodeEvent(data: ByteArray): BackendEvent {
+    fun invalid(): Nothing = throw IOException("无效的终端事件")
+    JsonReader(StringReader(String(data, UTF_8))).use { reader ->
+        var type: String? = null
+        var text: String? = null
+        var foreground: Int? = null
+        var bold: Boolean? = null
+        var command: String? = null
+        var id = 0L
+        var operation: String? = null
+        var column = 0
+        var directory: String? = null
+        var code: Int? = null
+        var alternate: Boolean? = null
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull()
+                continue
+            }
+            when (key) {
+                "type" -> type = reader.nextString()
+                "text" -> text = reader.nextString()
+                "foreground" -> foreground = reader.nextLong().toInt()
+                "bold" -> bold = reader.nextBoolean()
+                "command" -> command = reader.nextString()
+                "id" -> id = reader.nextLong()
+                "operation" -> operation = reader.nextString()
+                "column" -> column = reader.nextInt()
+                "directory" -> directory = reader.nextString()
+                "code" -> code = reader.nextInt()
+                "alternate" -> alternate = reader.nextBoolean()
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+        if (reader.peek() != JsonToken.END_DOCUMENT) invalid()
+        return when (type) {
+            "output" -> Output(text ?: invalid(), foreground, bold ?: invalid())
+            "started" -> BackendEvent.Started(command ?: invalid(), id)
+            "line_edit" -> BackendEvent.LineEdit(operation ?: invalid(), column)
+            "status_line" -> BackendEvent.Status(text)
+            "finished" -> BackendEvent.Finished(code ?: invalid())
+            "prompt" -> BackendEvent.Prompt(directory)
+            "screen" -> BackendEvent.Screen(alternate ?: invalid())
+            "exit" -> BackendEvent.Exit(code ?: invalid())
+            null -> invalid()
+            else -> BackendEvent.Unknown
+        }
+    }
+}
 
 internal data class Frame(val kind: Int, val data: ByteArray) {
     private var parsed: JSONObject? = null
@@ -42,33 +111,89 @@ internal fun DataOutputStream.writeEvent(type: String, modify: JSONObject.() -> 
     writeFrame(JSON_FRAME, JSONObject().put("type", type).apply(modify).toString().toByteArray(UTF_8))
 }
 
-// Only peek when the buffered stream already has a complete header.
-// A partial next frame must never delay a terminal query or prompt.
-private fun DataInputStream.nextFrameReady(): Boolean {
-    if (!markSupported() || available() < 4) return false
-    mark(4)
-    val length = readInt()
-    reset()
-    return length in 1..FRAME_LIMIT && available() >= length + 4
+private class FrameBuffer(private val source: InputStream) : InputStream() {
+    private val buf = ByteArray(65536)
+    private var count = 0
+    private var pos = 0
+
+    fun refill(): Boolean {
+        if (pos < count) return true
+        pos = 0
+        count = source.read(buf).coerceAtLeast(0)
+        return count != 0
+    }
+
+    override fun read(): Int = if (refill()) buf[pos++].toInt() and 255 else -1
+
+    override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (pos == count && length >= buf.size) return source.read(bytes, offset, length)
+        if (!refill()) return -1
+        val take = minOf(length, count - pos)
+        buf.copyInto(bytes, offset, pos, pos + take)
+        pos += take
+        return take
+    }
+
+    fun completeSize(at: Int = pos): Int {
+        if (count - at < 5) return 0
+        var length = 0
+        for (index in at until at + 4) length = (length shl 8) or (buf[index].toInt() and 255)
+        return if (length in 1..FRAME_LIMIT && count - at >= length + 4) length + 4 else 0
+    }
+
+    var merged = 0
+        private set
+
+    fun terminalBatch(maxFrames: Int, maxBytes: Int): ByteArray? {
+        var end = pos
+        merged = 0
+        while (merged < maxFrames) {
+            val size = completeSize(end)
+            if (size == 0 || end - pos + size > maxBytes || buf[end + 4].toInt() != TERMINAL_FRAME) break
+            end += size
+            merged++
+        }
+        if (merged == 0) return null
+        val result = ByteArray(end - pos - merged * 5)
+        var offset = 0
+        while (pos < end) {
+            val size = completeSize()
+            buf.copyInto(result, offset, pos + 5, pos + size)
+            pos += size
+            offset += size - 5
+        }
+        return result
+    }
 }
 
-internal suspend fun DataInputStream.readBatches(deliver: suspend (List<Frame>) -> Unit) {
-    val batch = ArrayList<Frame>(128)
-    while (true) {
+internal suspend fun DataInputStream.readBatches(deliver: suspend (List<BackendEvent>) -> Unit) {
+    val buffer = FrameBuffer(this)
+    val source = DataInputStream(buffer)
+    while (buffer.refill()) {
+        val batch = ArrayList<BackendEvent>(16)
         try {
             var bytes = 0
+            var frames = 0
             var start = 0L
             do {
-                val frame = readFrame() ?: return
-                if (batch.isEmpty()) start = System.nanoTime()
-                if (frame.kind == JSON_FRAME) frame.json() // parse once, on IO
-                batch.add(frame)
-                bytes += frame.data.size + 5
-            } while (batch.size < 128 && bytes < 32768 && System.nanoTime() - start < 2_000_000 &&
-                nextFrameReady())
+                val terminal = buffer.terminalBatch(128 - frames, 32768 - bytes)
+                if (terminal == null) {
+                    val frame = source.readFrame() ?: return
+                    if (batch.isEmpty()) start = System.nanoTime()
+                    batch.add(if (frame.kind == JSON_FRAME) decodeEvent(frame.data) else BackendEvent.Terminal(frame.data))
+                    frames++
+                    bytes += frame.data.size + 5
+                } else {
+                    if (batch.isEmpty()) start = System.nanoTime()
+                    batch.add(BackendEvent.Terminal(terminal))
+                    frames += buffer.merged
+                    bytes += terminal.size + buffer.merged * 5
+                }
+            } while (frames < 128 && bytes < 32768 && System.nanoTime() - start < 2_000_000 &&
+                buffer.completeSize() != 0)
         } finally {
             if (batch.isNotEmpty()) deliver(batch)
-            batch.clear()
         }
     }
 }

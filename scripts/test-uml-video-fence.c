@@ -16,12 +16,16 @@ static void *render(void *arg)
 {
     struct peer *peer=arg;
     int previous=-1;
+    struct video_registry registry={0};
+    unsigned registrations=0;
     for (int i=0; i<FRAMES; ++i) {
-        uint32_t crop[4];
-        struct iovec vec={crop,sizeof(crop)};
+        struct video_packet packet;
+        uint32_t *crop=packet.crop;
+        struct iovec vec={&packet,sizeof(packet)};
         union { struct cmsghdr header; char data[CMSG_SPACE(sizeof(int))]; } rights={0};
         struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=rights.data,.msg_controllen=sizeof(rights)};
-        CHECK(recvmsg(peer->fd,&msg,MSG_WAITALL|MSG_CMSG_CLOEXEC)==sizeof(crop));
+        CHECK(recvmsg(peer->fd,&msg,MSG_WAITALL|MSG_CMSG_CLOEXEC)==sizeof(packet));
+        registrations += packet.present;
         CHECK(!(msg.msg_flags & MSG_CTRUNC));
         for (int j=0; j<4; ++j) crop[j]=ntohl(crop[j]);
         CHECK(!crop[0] && !crop[1] && crop[2]==WIDTH && crop[3]==HEIGHT);
@@ -46,11 +50,10 @@ static void *render(void *arg)
         } else if (previous>=0) {
             acquire=previous;
         }
-        AHardwareBuffer *input=NULL;
-        CHECK(!AHardwareBuffer_recvHandleFromUnixSocket(peer->fd,&input));
+        AHardwareBuffer *input=video_receive(peer->fd,&packet,&registry);
+        CHECK(input);
         int release=-1;
         CHECK(video_vk_blit(input,peer->output,crop,acquire,&release));
-        AHardwareBuffer_release(input);
         CHECK(release>=0 && valid_fence(release));
         unsigned char status=2;
         vec=(struct iovec){&status,1};
@@ -63,6 +66,9 @@ static void *render(void *arg)
         CHECK(sendmsg(peer->fd,&msg,MSG_NOSIGNAL)==1);
         previous=release;
     }
+    video_forget(&registry);
+    fprintf(stderr,"registrations=%u hits=%u frames=%d%c",registrations,FRAMES-registrations,FRAMES,10);
+    CHECK(registrations && registrations < FRAMES);
     if (previous>=0) close(previous);
     return NULL;
 }

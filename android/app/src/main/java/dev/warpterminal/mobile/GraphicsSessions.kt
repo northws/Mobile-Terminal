@@ -628,7 +628,7 @@ internal class GraphicsSessions(
     }
 
     private fun directory(file: File) {
-        if (!file.isDirectory && !file.mkdirs()) throw IOException("无法创建图形运行目录 ${file.name}")
+        if (!file.isDirectory && !file.mkdirs() && !file.isDirectory) throw IOException("无法创建图形运行目录 ${file.name}")
     }
 
     private fun linkExecutable(directory: File, name: String, library: String) {

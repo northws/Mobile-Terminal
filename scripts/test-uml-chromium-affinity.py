@@ -13,7 +13,7 @@ import subprocess
 
 
 PREVIEW = 'dev.warpterminal.mobile.beta.preview'
-RUNNER = PREVIEW + '.test/androidx.test.runner.AndroidJUnitRunner'
+PERF = 'dev.warpterminal.mobile.beta.perfqa'
 TEST = 'dev.warpterminal.mobile.UmlChromiumAffinityTest#chromiumAffinityInForegroundWayland'
 
 
@@ -26,18 +26,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--script', type=Path, default=root / 'benchmark-uml-chromium.cjs')
     parser.add_argument('--video', type=Path, help='Also play a short local MP4 (up to 32 MiB) during each trial')
-    parser.add_argument('--cpus', type=int, choices=range(5, 9), default=6)
+    parser.add_argument('--cpus', type=int, choices=range(2, 9), default=6)
     parser.add_argument('--pairs', type=int, choices=range(1, 9), default=3)
     parser.add_argument('--workers', type=int, choices=range(1, 9), default=4)
     parser.add_argument('--memory-mib', type=int, default=3072)
     parser.add_argument('--min-height', type=int, default=240)
-    parser.add_argument('--mode', choices=('affinity', 'uml-affinity'), default='affinity')
+    parser.add_argument('--mode', choices=('affinity', 'uml-affinity', 'uml-default-video'), default='affinity')
     parser.add_argument('--first', choices=('auto', 'off'), default='auto')
     parser.add_argument('--parallel', choices=('on', 'off'), default='on')
     parser.add_argument('--adb-port', type=int)
+    parser.add_argument('--perf', action='store_true', help='Use the isolated warpPerfTest APK')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
+    package = PERF if args.perf else PREVIEW
+    runner = package + '.test/androidx.test.runner.AndroidJUnitRunner'
+    playback = args.mode == 'uml-default-video'
+    if not playback and args.cpus < 5:
+        parser.error('Browser affinity comparisons need at least 5 CPUs')
+    if playback and not args.video:
+        parser.error('uml-default-video requires a local --video fixture')
     if not 2048 <= args.memory_mib <= 8192 or not 150 <= args.min_height <= 2048:
         parser.error('Use 2048–8192 MiB and a minimum viewport height of 150–2048')
     if args.adb_port is not None and not 1 <= args.adb_port <= 65535:
@@ -58,10 +66,10 @@ def main():
     fixtures = {remote: args.script}
     if args.video:
         fixtures[remote + '.mp4'] = args.video
-    uploads = [shell(adb, ['run-as', PREVIEW, 'sh', '-c',
+    uploads = [shell(adb, ['run-as', package, 'sh', '-c',
                            f'umask 077; mkdir -p cache && base64 -d > {name} && sha256sum {name}'])
                for name in fixtures]
-    cleanup = shell(adb, ['run-as', PREVIEW, 'rm', '-f', *fixtures])
+    cleanup = shell(adb, ['run-as', package, 'rm', '-f', *fixtures])
     values = {
         'class': TEST, 'umlChromiumAffinity': 'true', 'umlCpus': args.cpus, 'waylandPairs': args.pairs,
         'waylandBackgroundWorkers': args.workers, 'umlMemoryMiB': args.memory_mib,
@@ -70,7 +78,7 @@ def main():
         'waylandFirstPolicy': args.first, 'waylandScript': basename, 'umlParallel': str(args.parallel == 'on').lower(),
     }
     flags = [item for name, value in values.items() for item in ('-e', name, str(value))]
-    instrument = shell(adb, ['am', 'instrument', '-w', '-r', *flags, RUNNER])
+    instrument = shell(adb, ['am', 'instrument', '-w', '-r', *flags, runner])
     if args.dry_run:
         print(json.dumps({'uploads': uploads, 'instrument': instrument, 'cleanup': cleanup}, indent=2))
         return
@@ -102,9 +110,9 @@ def main():
         if result or not success or not verified or len(reports) != len(expected) or {
                 (report['pair'], report['policy']) for report in reports} != expected:
             raise SystemExit('Foreground Wayland QA did not report all verified trials')
-        if any(report['mode'] != args.mode or report['inputs'] != 120 or report['hostFrameDelta'] <= 0 or
-               report['background']['workers'] != args.workers or report['runnerCpus'] != f'0-{args.cpus - 1}' or
-               report['browserCpus'] != ('1-3' if report['policy'] == 'auto' else report['runnerCpus']) or
+        if any(report['mode'] != args.mode or report['inputs'] != (0 if playback else 120) or report['hostFrameDelta'] <= 0 or
+               report['background']['workers'] != (0 if playback else args.workers) or report['runnerCpus'] != f'0-{args.cpus - 1}' or
+               report['browserCpus'] != ('1-3' if report['policy'] == 'auto' and args.cpus > 4 else report['runnerCpus']) or
                report['compositing'] != 'enabled' or not report['raster'].startswith('enabled') or
                not report['product'] or report['viewport']['height'] < args.min_height or
                report['product'] != reports[0]['product'] or report['viewport'] != reports[0]['viewport']
@@ -119,7 +127,9 @@ def main():
                         any(video[key] != reports[0]['video'][key]
                             for key in ('decoder', 'platform', 'width', 'height', 'duration'))):
                     raise SystemExit('Missing video frames or inconsistent decoder and stream')
-                if args.mode == 'uml-affinity' and (video['decoder'] != 'MediaCodecVideoDecoder' or
+                if playback and (video['sharedImages'] < video['playbackFrames'] or video['coloredPixels'] <= 0):
+                    raise SystemExit('Incomplete SharedImage playback or color check')
+                if args.mode in ('uml-affinity', 'uml-default-video') and (video['decoder'] != 'MediaCodecVideoDecoder' or
                                                     str(video['platform']).lower() != 'true'):
                     raise SystemExit('The UML Chromium video trial did not use Android MediaCodec')
         if args.output:

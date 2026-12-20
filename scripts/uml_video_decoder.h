@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
+#include <vector>
 
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
@@ -274,8 +275,11 @@ class UmlVideoDecoder final : public VideoDecoder {
           if (frame->stride(plane) == cols) {
             if (!Read(bytes.first(cols * rows))) return false;
           } else {
+            plane_.resize(rows * cols);
+            if (!Read(base::span(plane_))) return false;
+            auto packed = base::span(plane_);
             for (size_t row = 0; row < rows; ++row)
-              if (!Read(bytes.subspan(row * frame->stride(plane), cols))) return false;
+              bytes.subspan(row * frame->stride(plane), cols).copy_from(packed.subspan(row * cols, cols));
           }
         }
         batch->data.frames.push_back(std::move(frame));
@@ -332,7 +336,7 @@ class UmlVideoDecoder final : public VideoDecoder {
       stub->channel()->scheduler()->ScheduleTask(gpu::Scheduler::Task(
           shared->sequence(), base::BindOnce([](scoped_refptr<Pool> pool,
                                       scoped_refptr<gpu::ClientSharedImage> image) {
-            if (pool->data.idle.size() < 6) pool->data.idle.push_back(std::move(image));
+            if (pool->data.idle.size() < 12) pool->data.idle.push_back(std::move(image));
           }, std::move(pool), std::move(image)), std::vector<gpu::SyncToken>{token}));
     }
     static void ImportFrame(GetStub get_stub, scoped_refptr<Pool> pool, scoped_refptr<Batch> batch,
@@ -431,6 +435,7 @@ class UmlVideoDecoder final : public VideoDecoder {
     bool retiring_ = false;
     bool diagnostics_ = false;
     unsigned outputs_ = 0;
+    std::vector<uint8_t> plane_;
     uint64_t pixel_bytes_ = 0;
     base::ScopedFD fd_;
     VideoDecoderConfig config_;

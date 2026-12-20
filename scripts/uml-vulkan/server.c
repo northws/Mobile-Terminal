@@ -265,8 +265,8 @@ static void mapping(uint32_t op) {
         if (!obj->shadow || !r.size || r.size > UML_MAP_CHUNK) fail();
         if (op == UPLOAD_RANGE) get_range(obj->ptr+r.offset, obj->shadow+r.offset, r.size);
         else {
-            output(obj->ptr+r.offset, r.size);
-            memcpy(obj->shadow+r.offset, obj->ptr+r.offset, r.size);
+            const void *copy = push(obj->ptr+r.offset, r.size);
+            memcpy(obj->shadow+r.offset, copy, r.size);
         }
     } else if (op == UPLOAD_DELTA || op == DOWNLOAD_DELTA || op == UPLOAD_SPANS || op == DOWNLOAD_SPANS) {
         if (!obj->shadow || !r.size || r.size > UML_MAP_CHUNK) fail();
@@ -320,6 +320,7 @@ void uml_icd_serve(int fd, uint32_t driver) {
         if (!turnip) fail();
     } else if (driver != UML_ICD_MAGIC) fail();
     stream = fd;
+    buffered.pos = buffered.end = 0;
     uint32_t acks[64] = {0};
     size_t pending = 0;
     for (;;) {
@@ -354,8 +355,9 @@ void uml_icd_serve(int fd, uint32_t driver) {
             memcpy(&bytes, buffered.data + buffered.pos + 4, 4);
             if (bytes <= available - 8) continue;
         }
-        if (pending) { transfer(acks, pending * sizeof(*acks), true); pending = 0; }
-        if (outgoing.len) send_pair(&outgoing.len, 4, outgoing.data, outgoing.len);
+        if (outgoing.len) send_packet(acks, pending * sizeof(*acks), &outgoing.len, 4, outgoing.data, outgoing.len);
+        else transfer(acks, pending * sizeof(*acks), true);
+        pending = 0;
         /* One renderer owns every object on this stream. On an irreversible
          * transfer failure, never dispatch a wait against the reset payload. */
         if (sync_export_lost) fail();

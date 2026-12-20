@@ -7,20 +7,23 @@
 #include <poll.h>
 #include <sys/mman.h>
 #include <time.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #define WSI_SLOTS 4
 struct wsi_slot {
     VkImage image;
     VkDeviceMemory memory;
     struct wl_buffer *buffer;
     void *pixels;
-    bool acquired, busy, direct;
+    VkCommandBuffer cmd;
+    bool acquired, busy, direct, recorded;
 };
 struct wsi_chain {
     VkDevice device;
     VkQueue queue;
     VkExtent2D extent;
     VkCommandPool pool;
-    VkCommandBuffer cmd;
     struct uml_scanout_v1 *scanout;
     VkFence copied;
     uint32_t family;
@@ -288,9 +291,11 @@ static VkResult wrap_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
     r = wrap_vkCreateCommandPool(device, &pool, NULL, &c->pool);
     if (r) goto error;
     VkCommandBufferAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = c->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
-    r = wrap_vkAllocateCommandBuffers(device, &alloc, &c->cmd);
+        .commandPool = c->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = c->count};
+    VkCommandBuffer commands[WSI_SLOTS];
+    r = wrap_vkAllocateCommandBuffers(device, &alloc, commands);
     if (r) goto error;
+    for (uint32_t index = 0; index < c->count; ++index) c->slots[index].cmd = commands[index];
     *out = (VkSwapchainKHR)c;
     return VK_SUCCESS;
 error:
@@ -357,7 +362,11 @@ static VkResult wrap_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR chain
                 struct scan_request request = {.signal = (uintptr_t)semaphore, .fence = (uintptr_t)fence,
                     .timeout = elapsed < timeout ? timeout - elapsed : 0};
                 r = wsi_scan(c, s, SCAN_ACQUIRE, c->queue, request, NULL, NULL);
-            } else r = wrap_vkQueueSubmit(c->queue, 1, &signal, fence);
+            } else {
+                internal_tail = true;
+                r = wrap_vkQueueSubmit(c->queue, 1, &signal, fence);
+                internal_tail = false;
+            }
             if (r) return r;
             s->acquired = true;
             c->cursor = (i+1)%c->count;
@@ -368,31 +377,38 @@ static VkResult wrap_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR chain
         if (r) return r;
     }
 }
-static VkResult wsi_copy(struct wsi_chain *c, struct wsi_slot *s, VkQueue queue, uint32_t n, const VkSemaphore *wait) {
-    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    VkResult r = wrap_vkBeginCommandBuffer(c->cmd, &begin);
+static VkResult record_copy(struct wsi_chain *c, struct wsi_slot *s) {
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    VkResult r = wrap_vkBeginCommandBuffer(s->cmd, &begin);
     if (r) return r;
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
-    wrap_vkCmdPipelineBarrier(c->cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    wrap_vkCmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                               0, 1, &barrier, 0, NULL, 0, NULL);
     VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .imageExtent = {c->extent.width, c->extent.height, 1}};
-    wrap_vkCmdCopyImageToBuffer(c->cmd, s->image, VK_IMAGE_LAYOUT_GENERAL, c->transfer, 1, &copy);
+    wrap_vkCmdCopyImageToBuffer(s->cmd, s->image, VK_IMAGE_LAYOUT_GENERAL, c->transfer, 1, &copy);
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    wrap_vkCmdPipelineBarrier(c->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+    wrap_vkCmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                               0, 1, &barrier, 0, NULL, 0, NULL);
-    r = wrap_vkEndCommandBuffer(c->cmd);
-    if (r) return r;
-    VkPipelineStageFlags *stages = n ? calloc(n, sizeof(*stages)) : NULL;
+    return wrap_vkEndCommandBuffer(s->cmd);
+}
+static VkResult wsi_copy(struct wsi_chain *c, struct wsi_slot *s, VkQueue queue, uint32_t n, const VkSemaphore *wait) {
+    VkResult r;
+    if (!s->recorded) {
+        r = record_copy(c, s);
+        if (r) return r;
+        s->recorded = true;
+    }
+    VkPipelineStageFlags local[16];
+    VkPipelineStageFlags *stages = n <= 16 ? local : calloc(n, sizeof(*stages));
     if (n && !stages) return VK_ERROR_OUT_OF_HOST_MEMORY;
     for (uint32_t i = 0; i < n; ++i) stages[i] = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = n,
-        .pWaitSemaphores = wait, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &c->cmd};
+        .pWaitSemaphores = wait, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &s->cmd};
     r = wrap_vkQueueSubmit(queue, 1, &submit, c->copied);
-    free(stages);
+    if (stages != local) free(stages);
     if (r || (r = wrap_vkWaitForFences(c->device, 1, &c->copied, VK_TRUE, UINT64_MAX)) ||
         (r = wrap_vkResetFences(c->device, 1, &c->copied))) return r;
     /* wsi_memory requires HOST_COHERENT. Fence completion synchronizes
@@ -410,7 +426,15 @@ static VkResult wsi_copy(struct wsi_chain *c, struct wsi_slot *s, VkQueue queue,
         uint32_t *dst = (uint32_t *)s->pixels + off/4;
         if (c->rgba) {
             const uint32_t *src = data;
-            for (uint32_t i = 0; i < bytes/4; ++i)
+            uint32_t i = 0;
+#if defined(__aarch64__)
+            const uint8x16_t swap = {2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15};
+            for (; i + 4 <= bytes/4; i += 4) {
+                uint8x16_t pixels = vld1q_u8((const uint8_t *)(src + i));
+                vst1q_u8((uint8_t *)(dst + i), vqtbl1q_u8(pixels, swap));
+            }
+#endif
+            for (; i < bytes/4; ++i)
                 dst[i] = (src[i] & 0xff00ff00u) | ((src[i] & 255u) << 16) | ((src[i] >> 16) & 255u);
         } else memcpy(dst, data, bytes);
         if (windowed) wrap_vkUnmapMemory(c->device, c->staging);

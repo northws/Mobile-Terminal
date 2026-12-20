@@ -1,0 +1,727 @@
+--- a/umnetx.cpp
++++ b/umnetx.cpp
+@@ -49,6 +49,7 @@
+  */
+ 
+ #include <algorithm>
++#include <deque>
+ #include <arpa/inet.h>
+ #include <cerrno>
+ #include <csignal>
+@@ -232,7 +233,6 @@
+ }
+ 
+ /* Sequence arithmetic modulo 2^32 (RFC 1982). */
+-static inline bool seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
+ static inline bool seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
+ static inline bool seq_gt(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0; }
+ static inline bool seq_ge(uint32_t a, uint32_t b) { return (int32_t)(a - b) >= 0; }
+@@ -358,7 +358,30 @@
+  *   ack       : next byte we expect from the guest (its sequence space)
+  *   ack_host  : next byte the host expects from us (our sequence space)
+  */
++class RelayQueue {
++    std::vector<uint8_t> bytes;
++    size_t head = 0;
++public:
++    size_t size() const { return bytes.size() - head; }
++    bool empty() const { return head == bytes.size(); }
++    const uint8_t *data() const { return bytes.data() + head; }
++    void clear() { bytes.clear(); head = 0; }
++    void append(const uint8_t *first, const uint8_t *last) {
++        if (head && head >= size()) {
++            bytes.erase(bytes.begin(), bytes.begin() + head);
++            head = 0;
++        }
++        bytes.insert(bytes.end(), first, last);
++    }
++    void consume(size_t count) {
++        head += count;
++        if (empty()) clear();
++    }
++};
++
+ struct TcpConn {
++    RelayQueue to_host;
++    int window_shift = -1;
+     int fd = -1;
+     bool connecting = false;     /* host connect() still in progress */
+ 
+@@ -387,7 +410,7 @@
+      * large transfer stall: the guest drops everything past the window and
+      * never asks for it again.
+      */
+-    std::vector<uint8_t> pending;
++    RelayQueue pending;
+     uint32_t send_una = 0;       /* earliest SEQ not yet acknowledged */
+ 
+     uint32_t send_wnd = 65535;   /* last window the guest advertised, bytes */
+@@ -544,8 +567,8 @@
+     uint32_t ack = 0;           /* next guest sequence expected */
+     uint32_t send_una = 0;
+     uint32_t send_wnd = 65535;
+-    std::vector<uint8_t> pending;   /* guest -> host backlog */
+-    std::vector<uint8_t> to_guest;  /* host -> guest backlog */
++    RelayQueue pending;   /* guest -> host backlog */
++    RelayQueue to_guest;  /* host -> guest backlog */
+     bool host_eof = false, guest_fin = false, write_closed = false;
+     time_t retry = 0;
+     bool established = false;
+@@ -574,13 +597,29 @@
+ /* Outbound frame transmit                                             */
+ /* ------------------------------------------------------------------ */
+ 
+-static void send_frame(const uint8_t *frame, size_t len)
++static std::deque<std::vector<uint8_t>> blocked_frames;
++static bool channel_failed;
++
++static bool write_frame(const uint8_t *frame, size_t len)
+ {
+-    if (g_chan < 0)
+-        return;
+-    ssize_t n = write(g_chan, frame, len);
+-    if (n < 0)
+-        dbg("channel write failed: %s", strerror(errno));
++    ssize_t sent;
++    do sent = send(g_chan, frame, len, MSG_DONTWAIT | MSG_NOSIGNAL);
++    while (sent < 0 && errno == EINTR);
++    if (sent == (ssize_t)len) return true;
++    channel_failed = sent >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
++    return false;
++}
++
++static bool send_frame(const uint8_t *frame, size_t len)
++{
++    if (channel_failed || g_chan < 0) return false;
++    if (blocked_frames.empty() && write_frame(frame, len)) return true;
++    if (channel_failed || blocked_frames.size() >= 1024) {
++        channel_failed = true;
++        return false;
++    }
++    blocked_frames.emplace_back(frame, frame + len);
++    return true;
+ }
+ 
+ /* ------------------------------------------------------------------ */
+@@ -626,7 +665,7 @@
+             dbg("IP header checksum WRONG: fold=0x%04x", csum_fold(verify));
+     }
+ 
+-    if (paylen)
++    if (paylen && payload != ip + IP_HLEN_MIN)
+         memcpy(ip + IP_HLEN_MIN, payload, paylen);
+ 
+     return ETH_HLEN + total;
+@@ -958,12 +997,14 @@
+ {
+     /* Rebuild the datagram with the guest's view of the addresses. */
+     size_t newulen = UDP_HLEN + (size_t)rlen;
+-    std::vector<uint8_t> resp(newulen);
+-    wr16(resp.data() + 0, dport);          /* swap ports (wr16 writes big endian) */
+-    wr16(resp.data() + 2, sport);
+-    wr16(resp.data() + 4, (uint16_t)newulen);
+-    wr16(resp.data() + 6, 0);
+-    memcpy(resp.data() + UDP_HLEN, rbuf, (size_t)rlen);
++    uint8_t frame[MAX_FRAME];
++    if (newulen > MAX_FRAME - ETH_HLEN - IP_HLEN_MIN) return;
++    uint8_t *resp = frame + ETH_HLEN + IP_HLEN_MIN;
++    wr16(resp + 0, dport);          /* swap ports (wr16 writes big endian) */
++    wr16(resp + 2, sport);
++    wr16(resp + 4, (uint16_t)newulen);
++    wr16(resp + 6, 0);
++    memcpy(resp + UDP_HLEN, rbuf, (size_t)rlen);
+ 
+     /*
+      * Compute a real checksum rather than leaving the field zero. Zero is
+@@ -981,17 +1022,16 @@
+ 
+         uint32_t usum = 0;
+         usum = csum_partial(pseudo, sizeof(pseudo), usum);
+-        usum = csum_partial(resp.data(), newulen, usum);
++        usum = csum_partial(resp, newulen, usum);
+         uint16_t uc = csum_fold(usum);
+         if (uc == 0)
+             uc = 0xFFFF;                   /* 0 would mean "no checksum" */
+-        wr16(resp.data() + 6, uc);
++        wr16(resp + 6, uc);
+     }
+ 
+-    uint8_t frame[MAX_FRAME];
+     size_t flen = build_ip_frame(frame, sizeof(frame), src_mac,
+                                  dst_ip, src_ip, IPPROTO_UDP_,
+-                                 resp.data(), resp.size());
++                                 resp, newulen);
+     if (flen)
+         send_frame(frame, flen);
+ }
+@@ -1007,6 +1047,16 @@
+         bool retry = true;
+         if (pfds[base + i].revents) {
+             uint8_t buf[MTU - IP_HLEN_MIN - UDP_HLEN];
++            if (!dns) {
++                for (int batch = 0; batch < 32; batch++) {
++                    ssize_t bytes = recv(flow.fd, buf, sizeof(buf), MSG_TRUNC | MSG_DONTWAIT);
++                    if (bytes < 0) break;
++                    if ((size_t)bytes <= sizeof(buf))
++                        udp_reply(flow.mac, flow.src, flow.dst, flow.sport, flow.dport, buf, bytes);
++                    flow.deadline = now + 30000;
++                }
++                if (now < flow.deadline && !(pfds[base+i].revents & (POLLERR | POLLHUP))) continue;
++            }
+             ssize_t n = recv(flow.fd, buf, sizeof(buf), MSG_TRUNC | MSG_DONTWAIT);
+             if (n >= 0 && (size_t)n <= sizeof(buf) &&
+                 (!dns || (n >= 12 && rd16(buf) == rd16(flow.query.data()) && (buf[2] & 0x80)))) {
+@@ -1045,12 +1095,13 @@
+                              uint16_t sport, uint16_t dport,
+                              uint32_t seq, uint32_t ack,
+                              uint8_t flags, uint16_t window,
+-                             const uint8_t *data, size_t datalen)
++                             const uint8_t *data, size_t datalen, bool scale = false)
+ {
+-    size_t header = TCP_HLEN_MIN + ((flags & TCP_SYN) ? 4 : 0);
++    size_t header = TCP_HLEN_MIN + ((flags & TCP_SYN) ? (scale ? 8 : 4) : 0);
+     size_t tcplen = header + datalen;
+-    std::vector<uint8_t> seg(tcplen);
+-    uint8_t *t = seg.data();
++    uint8_t frame[MAX_FRAME];
++    if (tcplen > MAX_FRAME - ETH_HLEN - IP_HLEN_MIN) return false;
++    uint8_t *t = frame + ETH_HLEN + IP_HLEN_MIN;
+ 
+     memset(t, 0, TCP_HLEN_MIN);
+     wr16(t + 0, sport);
+@@ -1060,6 +1111,7 @@
+     t[12] = (uint8_t)((header / 4) << 4);
+     if (flags & TCP_SYN) {
+         t[20] = 2; t[21] = 4;
++        if (scale) { t[24] = 1; t[25] = 3; t[26] = 3; t[27] = 0; }
+         const bool bridge = src_ip == g_gw_ip && sport >= 4050 && sport <= 4053;
+         wr16(t + 22, (bridge ? BRIDGE_MTU : MTU) - IP_HLEN_MIN - TCP_HLEN_MIN);
+     }
+@@ -1109,7 +1161,6 @@
+         sport, dport, seq, ack, flags, window, datalen,
+         (unsigned)((t[16] << 8) | t[17]));
+ 
+-    uint8_t frame[MAX_FRAME];
+     size_t flen = build_ip_frame(frame, sizeof(frame), dst_mac,
+                                  src_ip, dst_ip, IPPROTO_TCP_, t, tcplen);
+ 
+@@ -1124,8 +1175,7 @@
+         return false;
+     }
+ 
+-    send_frame(frame, flen);
+-    return true;
++    return send_frame(frame, flen);
+ }
+ 
+ static void tcp_reset(const Mac &dst_mac, uint32_t src_ip, uint32_t dst_ip,
+@@ -1157,9 +1207,12 @@
+  * arrives, which is what keeps a multi-megabyte transfer (apt fetching an
+  * index) moving instead of stalling after the first window.
+  */
++static uint16_t host_window(const TcpConn &conn) {
++    return (uint16_t)std::min<size_t>(65535, 512 * 1024 - conn.to_host.size());
++}
++
+ static void tcp_flush_to_guest(TcpConn &c)
+ {
+-    const size_t MAX_PENDING = 512 * 1024;
+ 
+     /*
+      * Nothing may be sent before the handshake is answered.
+@@ -1190,7 +1243,7 @@
+      * revision did, counts bytes that are already acknowledged, so the value
+      * never shrinks and the window collapses after the first burst.
+      */
+-    while (!c.pending.empty()) {
++    while (!c.pending.empty() && blocked_frames.empty()) {
+         uint32_t in_flight = c.seq_ours - c.send_una;
+         uint32_t usable;
+ 
+@@ -1210,8 +1263,6 @@
+          * advanced. That desynchronises the stream and the guest discards
+          * everything after the first window.
+          */
+-        size_t max_payload = (size_t)MAX_FRAME - ETH_HLEN - IP_HLEN_MIN
+-                           - TCP_HLEN_MIN;
+         size_t chunk = c.pending.size() < usable ? c.pending.size() : usable;
+         if (chunk > chunk_limit)
+             chunk = chunk_limit;
+@@ -1223,11 +1274,7 @@
+          * Shifting it right by 8 divides the window by 256 and throttles every
+          * transfer to a few hundred bytes per segment.
+          */
+-        uint32_t room = MAX_PENDING > c.pending.size()
+-                      ? (uint32_t)(MAX_PENDING - c.pending.size()) : 8192;
+-        uint16_t wnd = (uint16_t)(room > 65535 ? 65535 : room);
+-        if (wnd < 512)
+-            wnd = 512;
++        uint16_t wnd = host_window(c);
+ 
+         dbg("TCP host->guest %zu bytes seq=%u ack=%u inflight=%u wnd=%u",
+             chunk, c.seq_ours, c.ack, in_flight, c.send_wnd);
+@@ -1255,7 +1302,7 @@
+             break;              /* do not advance past unsent data */
+ 
+         c.seq_ours += (uint32_t)chunk;
+-        c.pending.erase(c.pending.begin(), c.pending.begin() + chunk);
++        c.pending.consume(chunk);
+     }
+ 
+     /* Queue drained and the host finished: close our half toward the guest. */
+@@ -1273,7 +1320,7 @@
+ /* Queue data from the host and try to deliver it. */
+ static void tcp_to_guest(TcpConn &c, const uint8_t *data, size_t len)
+ {
+-    c.pending.insert(c.pending.end(), data, data + len);
++    c.pending.append(data, data + len);
+     tcp_flush_to_guest(c);
+ }
+ 
+@@ -1291,7 +1338,7 @@
+     const size_t MAX_PENDING = 512 * 1024;
+ 
+     for (;;) {
+-        if (c.pending.size() >= MAX_PENDING)
++        if (c.pending.size() >= MAX_PENDING || !blocked_frames.empty())
+             break;                     /* applied backpressure: stop reading */
+ 
+         ssize_t n = recv(c.fd, buf, sizeof(buf), MSG_DONTWAIT);
+@@ -1366,7 +1413,7 @@
+                                          (uint16_t)c.h_port, (uint16_t)c.g_port,
+                                          c.seq_ours, c.ack,
+                                          (uint8_t)(TCP_SYN | TCP_ACK),
+-                                         65535, nullptr, 0);
++                                         65535, nullptr, 0, c.window_shift >= 0);
+                         c.seq_ours += 1;
+                         c.send_una = c.seq_ours;
+                         c.syn_sent = true;
+@@ -1490,7 +1537,7 @@
+     if (!c.pending.empty() && (events & (POLLOUT | POLLHUP))) {
+         ssize_t n = send(c.host_fd, c.pending.data(), c.pending.size(), MSG_NOSIGNAL);
+         if (n > 0) {
+-            c.pending.erase(c.pending.begin(), c.pending.begin() + n);
++            c.pending.consume(n);
+             c.last = now;
+             if (!c.guest_fin) forward_packet(c, c.seq_ours, TCP_ACK); // reopen the window
+         } else if (errno != EAGAIN && errno != EINTR) {
+@@ -1508,7 +1555,7 @@
+         if (!unacked) c.retry = now;
+         if (n > 0) {
+             c.last = now;
+-            c.to_guest.insert(c.to_guest.end(), buf, buf + n);
++            c.to_guest.append(buf, buf + n);
+             for (size_t pos = 0; pos < (size_t)n; ) {
+                 size_t len = std::min(FWD_MSS, (size_t)n - pos);
+                 forward_packet(c, c.seq_ours, TCP_ACK | TCP_PSH, buf + pos, len);
+@@ -1550,7 +1597,7 @@
+         }
+         if (advance) {
+             c.send_una = ack;
+-            c.to_guest.erase(c.to_guest.begin(), c.to_guest.begin() + std::min<size_t>(advance, c.to_guest.size()));
++            c.to_guest.consume(std::min<size_t>(advance, c.to_guest.size()));
+             c.last = c.retry = relay_now();
+         }
+         c.send_wnd = rd16(tcp + 14);
+@@ -1558,7 +1605,12 @@
+         const size_t size = length - header;
+         if (!c.guest_fin && seq == c.ack && size <= FWD_WINDOW - c.pending.size()) {
+             if (size) {
+-                c.pending.insert(c.pending.end(), tcp + header, tcp + length);
++                size_t sent = 0;
++                if (c.pending.empty()) {
++                    ssize_t result = send(c.host_fd, tcp + header, size, MSG_DONTWAIT | MSG_NOSIGNAL);
++                    if (result > 0) sent = result;
++                }
++                if (sent < size) c.pending.append(tcp + header + sent, tcp + length);
+                 c.ack += size;
+                 c.last = relay_now();
+             }
+@@ -1574,6 +1626,32 @@
+     return false;
+ }
+ 
++static int window_shift(const uint8_t *tcp, size_t header) {
++    for (size_t offset = TCP_HLEN_MIN; offset < header;) {
++        uint8_t kind = tcp[offset++];
++        if (!kind) break;
++        if (kind == 1) continue;
++        if (offset >= header) break;
++        size_t length = tcp[offset++];
++        if (length < 2 || length - 2 > header - offset) break;
++        if (kind == 3 && length == 3) return std::min<int>(14, tcp[offset]);
++        offset += length - 2;
++    }
++    return -1;
++}
++
++static bool drain_host(TcpConn &conn) {
++    while (!conn.to_host.empty()) {
++        ssize_t sent = send(conn.fd, conn.to_host.data(), conn.to_host.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
++        if (sent > 0) conn.to_host.consume(sent);
++        else if (sent < 0 && errno == EINTR) continue;
++        else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
++        else { tcp_conn_close(conn); return false; }
++    }
++    if (conn.guest_fin) shutdown(conn.fd, SHUT_WR);
++    return true;
++}
++
+ static void handle_tcp(const uint8_t *ip, size_t iplen, const Mac &src_mac)
+ {
+     const uint8_t *tcp = ip + IP_HLEN_MIN;
+@@ -1666,7 +1744,7 @@
+                                          (uint16_t)now.h_port, (uint16_t)now.g_port,
+                                          now.seq_ours, now.ack,
+                                          (uint8_t)(TCP_SYN | TCP_ACK),
+-                                         65535, nullptr, 0);
++                                         65535, nullptr, 0, now.window_shift >= 0);
+                         now.seq_ours += 1;
+                         now.send_una = now.seq_ours;
+                         now.syn_sent = true;
+@@ -1676,7 +1754,7 @@
+                                          (uint16_t)now.h_port, (uint16_t)now.g_port,
+                                          now.seq_ours - 1, now.ack,
+                                          (uint8_t)(TCP_SYN | TCP_ACK),
+-                                         65535, nullptr, 0);
++                                         65535, nullptr, 0, now.window_shift >= 0);
+                     }
+                     return;
+                 }
+@@ -1703,6 +1781,7 @@
+          * substituting 65535 makes the relay keep pushing data the guest
+          * cannot accept, which is how a large transfer arrives corrupted.
+          */
++        c.window_shift = window_shift(tcp, doff);
+         c.send_wnd = win;
+         c.last = time(nullptr);
+ 
+@@ -1780,7 +1859,7 @@
+                              (uint16_t)c.h_port, (uint16_t)c.g_port,
+                              c.seq_ours, c.ack,
+                              (uint8_t)(TCP_SYN | TCP_ACK),
+-                             65535, nullptr, 0);
++                             65535, nullptr, 0, c.window_shift >= 0);
+             c.seq_ours += 1;
+             c.send_una = c.seq_ours;      /* SYN occupies a sequence number */
+             c.ack_host = c.seq_ours;
+@@ -1808,7 +1887,7 @@
+ 
+     TcpConn &c = it->second;
+     c.last = time(nullptr);
+-    c.send_wnd = win;   /* 0 is a valid zero-window notice */
++    c.send_wnd = (uint32_t)win << ((flags & TCP_SYN) ? 0 : std::max(c.window_shift, 0));
+ 
+     /* ------------------------------------------------------------------
+      * Guest RST
+@@ -1831,7 +1910,7 @@
+                              (uint16_t)c.h_port, (uint16_t)c.g_port,
+                              c.seq_ours, c.ack,
+                              (uint8_t)(TCP_SYN | TCP_ACK),
+-                             65535, nullptr, 0);
++                             65535, nullptr, 0, c.window_shift >= 0);
+             c.seq_ours += 1;
+             c.ack_host = c.seq_ours;
+             c.syn_sent = true;
+@@ -1883,7 +1962,7 @@
+                     seq, c.ack);
+                 tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
+                                  c.seq_ours, c.ack, TCP_ACK,
+-                                 (uint16_t)((256 * 1024 - c.pending.size()) > 65535 ? 65535 : (256 * 1024 - c.pending.size())),
++                                 host_window(c),
+                                  nullptr, 0);
+                 if (c.fd >= 0)
+                     tcp_relay_activity(c);
+@@ -1895,56 +1974,46 @@
+                 seq, c.ack);
+             tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
+                              c.seq_ours, c.ack, TCP_ACK,
+-                             (uint16_t)((256 * 1024 - c.pending.size()) > 65535 ? 65535 : (256 * 1024 - c.pending.size())),
++                             host_window(c),
+                              nullptr, 0);
+             if (c.fd >= 0)
+                 tcp_relay_activity(c);
+             return;
+         }
+ 
++        if (c.guest_fin || datalen > 512 * 1024 - c.to_host.size()) {
++            tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
++                             c.seq_ours, c.ack, TCP_ACK, 0, nullptr, 0);
++            return;
++        }
+         size_t off = 0;
+-
+-        while (off < datalen) {
+-            ssize_t w = send(c.fd, data + off, datalen - off, MSG_NOSIGNAL);
+-
+-            if (w > 0) {
+-                off += (size_t)w;
+-                continue;
+-            }
+-            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+-                struct pollfd pfd = { c.fd, POLLOUT, 0 };
+-                if (poll(&pfd, 1, 2000) <= 0) {
+-                    dbg("TCP host send blocked, dropping connection");
+-                    tcp_conn_close(c);
+-                    g_tcp.erase(it);
+-                    return;
+-                }
+-                continue;
++        if (c.to_host.empty()) {
++            ssize_t sent = send(c.fd, data, datalen, MSG_DONTWAIT | MSG_NOSIGNAL);
++            if (sent > 0) off = sent;
++            else if (sent < 0 && errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) {
++                tcp_conn_close(c);
++                return;
+             }
+-            dbg("TCP send to host: %s", strerror(errno));
+-            tcp_conn_close(c);
+-            g_tcp.erase(it);
+-            return;
+         }
+-
++        if (off < datalen) c.to_host.append(data + off, data + datalen);
+         c.ack += (uint32_t)datalen;
+         c.ack_host += (uint32_t)datalen;
+ 
+         /* Cumulative ACK for the guest's data, and let it send more. */
+         tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
+                          c.seq_ours, c.ack, TCP_ACK,
+-                         (uint16_t)((256 * 1024 - c.pending.size()) > 65535 ? 65535 : (256 * 1024 - c.pending.size())),
++                         host_window(c),
+                          nullptr, 0);
+     }
+ 
+     /* ------------------------------------------------------------------
+      * Guest FIN
+      * ------------------------------------------------------------------ */
+-    if ((flags & TCP_FIN) && !c.guest_fin) {
++    if ((flags & TCP_FIN) && !c.guest_fin && seq + datalen == c.ack) {
+         dbg("TCP guest FIN");
+         c.guest_fin = true;
+         c.ack += 1;
+-        shutdown(c.fd, SHUT_WR);
++        if (c.to_host.empty()) shutdown(c.fd, SHUT_WR);
+ 
+         /*
+          * ACK the FIN, but keep the connection entry: the host may still have
+@@ -1952,10 +2021,7 @@
+          */
+         tcp_send_segment(src_mac, dst_ip, src_ip, dport, sport,
+                          c.seq_ours, c.ack, (uint8_t)(TCP_ACK),
+-                         65535, nullptr, 0);
+-
+-        if (c.fd >= 0)
+-            tcp_relay_activity(c);
++                         host_window(c), nullptr, 0);
+     }
+ 
+     /* ------------------------------------------------------------------
+@@ -2339,6 +2405,24 @@
+                 ++rit;
+         }
+ 
++        if (channel_failed) break;
++        if (!blocked_frames.empty()) {
++            struct pollfd output = {g_chan, POLLOUT, 0};
++            if (poll(&output, 1, 100) < 0 && errno != EINTR) break;
++            if (output.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
++            while (!blocked_frames.empty() && (output.revents & POLLOUT)) {
++                const auto &frame = blocked_frames.front();
++                if (!write_frame(frame.data(), frame.size())) break;
++                blocked_frames.pop_front();
++            }
++            if (blocked_frames.empty()) {
++                for (auto &entry : g_tcp) {
++                    if (entry.second.fd >= 0 && !entry.second.pending.empty()) tcp_flush_to_guest(entry.second);
++                    if (!blocked_frames.empty()) break;
++                }
++            }
++            continue;
++        }
+         pfds.clear();
+ 
+         struct pollfd guest = { g_chan, POLLIN, 0 };
+@@ -2349,12 +2433,13 @@
+         keys.reserve(g_tcp.size());
+ 
+         for (auto &kv : g_tcp) {
+-            if (kv.second.fd < 0 || kv.second.host_eof ||
+-                kv.second.pending.size() >= 512 * 1024)
++            if (kv.second.fd < 0 || (kv.second.to_host.empty() &&
++                (kv.second.host_eof || kv.second.pending.size() >= 512 * 1024)))
+                 continue;
+             struct pollfd pfd = {
+                 kv.second.fd,
+-                (short)(POLLIN | (kv.second.connecting ? POLLOUT : 0)),
++                (short)((!kv.second.host_eof && kv.second.pending.size() < 512 * 1024 ? POLLIN : 0) |
++                        (kv.second.connecting || !kv.second.to_host.empty() ? POLLOUT : 0)),
+                 0
+             };
+             pfds.push_back(pfd);
+@@ -2414,15 +2499,10 @@
+                  * never serviced and the handshake we just started is never
+                  * answered.
+                  */
+-                for (;;) {
+-                    ssize_t more = read(g_chan, buf, sizeof(buf));
+-                    if (more <= 0)
+-                        break;
++                for (int batch = 1; batch < 64 && blocked_frames.empty(); batch++) {
++                    ssize_t more = recv(g_chan, buf, sizeof(buf), MSG_DONTWAIT);
++                    if (more <= 0) break;
+                     handle_frame(buf, (size_t)more);
+-
+-                    struct pollfd again = { g_chan, POLLIN, 0 };
+-                    if (poll(&again, 1, 0) <= 0 || !(again.revents & POLLIN))
+-                        break;
+                 }
+             }
+             if (n == 0) {
+@@ -2468,32 +2548,14 @@
+             }
+         }
+ 
+-        /*
+-         * ---- host sockets ----
+-         *
+-         * Every live, established connection is serviced each iteration, not
+-         * only the ones poll() flagged. A socket created while handling this
+-         * batch of guest frames is not in pfds at all, so waiting for an event
+-         * would delay its first reply by a full timeout; and the key array is
+-         * indexed against a table that handle_frame() may have grown, which an
+-         * index-based lookup would mis-resolve.
+-         */
+-        for (auto it2 = g_tcp.begin(); it2 != g_tcp.end(); ) {
+-            TcpConn &hc = it2->second;
+-            uint64_t hkey = it2->first;
+-
+-            if (hc.fd < 0) {
+-                it2 = g_tcp.erase(it2);
+-                continue;
+-            }
+-            ++it2;
+-
+-            (void)hkey;
+-
++        for (size_t slot = 0; slot < keys.size(); slot++) {
++            const auto &event = pfds[slot + 1];
++            if (!event.revents) continue;
++            auto found = g_tcp.find(keys[slot]);
++            if (found == g_tcp.end() || found->second.fd != event.fd) continue;
++            TcpConn &hc = found->second;
+             if (hc.connecting) {
+-                struct pollfd wp = { hc.fd, POLLOUT, 0 };
+-
+-                if (poll(&wp, 1, 0) > 0 && (wp.revents & (POLLOUT | POLLERR | POLLHUP))) {
++                if (event.revents & (POLLOUT | POLLERR | POLLHUP)) {
+                     int err = 0;
+                     socklen_t elen = sizeof(err);
+                     getsockopt(hc.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
+@@ -2518,7 +2580,7 @@
+                                          (uint16_t)hc.h_port, (uint16_t)hc.g_port,
+                                          hc.seq_ours, hc.ack,
+                                          (uint8_t)(TCP_SYN | TCP_ACK),
+-                                         65535, nullptr, 0);
++                                         65535, nullptr, 0, hc.window_shift >= 0);
+                         hc.seq_ours += 1;
+                         hc.send_una = hc.seq_ours;
+                         hc.syn_sent = true;
+@@ -2528,80 +2590,16 @@
+                 }
+             }
+ 
+-            /*
+-             * Order matters: drain the queue first, then refill it.
+-             *
+-             * Doing it the other way round strands the connection once
+-             * backpressure has stopped the reads: tcp_relay_activity() declines
+-             * to read while the queue is full, the queue then empties, and
+-             * nothing ever triggers another recv() -- the transfer simply stops
+-             * a few hundred kilobytes short of the end.
+-             *
+-             * The flush is also conditional. Running it on every pass with an
+-             * empty queue is a spin loop: flush returns immediately and the
+-             * iteration count climbs into the millions.
+-             */
+-            if (!hc.pending.empty())
+-                tcp_flush_to_guest(hc);
+-
+-            if (hc.fd >= 0 && hc.syn_sent && !hc.host_eof && hc.pending.size() < 512 * 1024)
+-                tcp_relay_activity(hc);
+-
+-            // Age out half-closed flows while retaining idle X11 sessions.
+-            if (!hc.host_eof) hc.last = time(nullptr);
+-        }
+-
+-#if 0
+-        for (size_t i = 1; i < pfds.size(); i++) {
+-            if (pfds[i].revents == 0)
+-                continue;
+-
+-            auto it = g_tcp.find(keys[i - 1]);
+-            if (it == g_tcp.end())
+-                continue;
+-
+-            TcpConn &c = it->second;
+-            if (c.fd < 0)
+-                continue;
+-
+-            if (c.connecting) {
+-                int err = 0;
+-                socklen_t elen = sizeof(err);
+-                getsockopt(c.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
+-
+-                if (err != 0) {
+-                    dbg("TCP connect failed: %s", strerror(err));
+-                    tcp_reset(g_guest_mac, c.h_ip, c.g_ip,
+-                              (uint16_t)c.h_port, (uint16_t)c.g_port,
+-                              c.ack, 0, false);
+-                    tcp_conn_close(c);
+-                    continue;
+-                }
+-
+-                c.connecting = false;
+-                dbg("TCP established to %u.%u.%u.%u:%u",
+-                    (c.h_ip >> 24) & 0xff, (c.h_ip >> 16) & 0xff,
+-                    (c.h_ip >> 8) & 0xff, c.h_ip & 0xff, (uint16_t)c.h_port);
+-
+-                if (!c.syn_sent) {
+-                    tcp_send_segment(g_guest_mac, c.h_ip, c.g_ip,
+-                                     (uint16_t)c.h_port, (uint16_t)c.g_port,
+-                                     c.seq_ours, c.ack,
+-                                     (uint8_t)(TCP_SYN | TCP_ACK),
+-                                     65535, nullptr, 0);
+-                    c.seq_ours += 1;
+-                    c.send_una = c.seq_ours;
+-                    c.syn_sent = true;
+-                }
++            if (!hc.to_host.empty() && (event.revents & (POLLOUT | POLLERR | POLLHUP))) {
++                uint16_t before = host_window(hc);
++                if (!drain_host(hc)) continue;
++                if (before != host_window(hc))
++                    tcp_send_segment(g_guest_mac, hc.h_ip, hc.g_ip, hc.h_port, hc.g_port,
++                                     hc.seq_ours, hc.ack, TCP_ACK, host_window(hc), nullptr, 0);
+             }
+-
+-            if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR))
+-                tcp_relay_activity(c);
+-
+-            c.last = time(nullptr);
++            if ((event.revents & (POLLIN | POLLERR | POLLHUP)) && hc.syn_sent && !hc.host_eof)
++                tcp_relay_activity(hc);
+         }
+-#endif
+-
+ 
+         /* ---- idle reap ---- */
+         time_t now = time(nullptr);
+@@ -2609,7 +2607,7 @@
+         for (auto it = g_tcp.begin(); it != g_tcp.end(); ) {
+             TcpConn &c = it->second;
+ 
+-            if (c.fd < 0 || now - c.last > 300) {
++            if (c.fd < 0 || ((c.host_eof || c.connecting) && now - c.last > 300)) {
+                 dbg("TCP reaping %u.%u.%u.%u:%u",
+                     (c.h_ip >> 24) & 0xff, (c.h_ip >> 16) & 0xff,
+                     (c.h_ip >> 8) & 0xff, c.h_ip & 0xff, (uint16_t)c.h_port);

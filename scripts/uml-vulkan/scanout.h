@@ -234,7 +234,10 @@ static VkResult ownership(struct scan_slot *s, bool acquire) {
         .dstAccessMask = acquire ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : 0,
         .srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : s->family,
         .dstQueueFamilyIndex = acquire ? s->family : VK_QUEUE_FAMILY_FOREIGN_EXT};
-    DRIVER(vkCmdPipelineBarrier)(*cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+    DRIVER(vkCmdPipelineBarrier)(*cmd,
+                                acquire ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT :
+                                    (s->bgra ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT),
+                                acquire ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                 0, 0, NULL, 0, NULL, 1, &barrier);
     return DRIVER(vkEndCommandBuffer)(*cmd);
 }

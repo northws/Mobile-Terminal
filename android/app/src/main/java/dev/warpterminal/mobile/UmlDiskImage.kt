@@ -57,11 +57,12 @@ internal object UmlDiskImage {
         val digest = MessageDigest.getInstance("SHA-256")
         try {
             val compressed = DigestInputStream(source, digest)
-            GZIPInputStream(compressed.buffered(), 128 * 1024).use { input ->
+            GZIPInputStream(compressed.buffered(128 * 1024), 128 * 1024).use { input ->
                 RandomAccessFile(destination, "rw").use { target ->
                     target.setLength(0)
                     val buffer = ByteArray(256 * 1024)
-                    val words = ByteBuffer.wrap(buffer).order(ByteOrder.nativeOrder()).asLongBuffer()
+                    val sourceWords = ByteBuffer.wrap(buffer).order(ByteOrder.nativeOrder()).asLongBuffer()
+                    val words = LongArray(buffer.size / 8)
                     var offset = 0L
                     var filePos = 0L
                     while (true) {
@@ -74,11 +75,13 @@ internal object UmlDiskImage {
                         }
                         if (count == 0) break
                         if (offset + count > expectedBytes) throw IOException("UML 磁盘解压后超过预期大小")
+                        sourceWords.position(0)
+                        sourceWords.get(words, 0, count / 8)
                         var start = -1
                         for (block in 0 until count step 4096) {
                             val end = minOf(count, block + 4096)
                             var i = block
-                            while (i + 8 <= end && words.get(i / 8) == 0L) i += 8
+                            while (i + 8 <= end && words[i / 8] == 0L) i += 8
                             while (i < end && buffer[i] == 0.toByte()) i++
                             if (i < end && start < 0) start = block
                             if (start >= 0 && (i == end || end == count)) {

@@ -9,11 +9,15 @@ import kotlin.math.hypot
 /** Delays the first touch until a tap, drag or two-finger gesture owns it. */
 internal class GraphicsTouch(
     private val view: View,
-    private val touch: (action: Int, id: Int, x: Float, y: Float, time: Long) -> Unit,
-    private val point: (x: Float, y: Float, time: Long) -> Unit,
-    private val axis: (vertical: Float, horizontal: Float, stop: Boolean, time: Long) -> Unit,
-    private val contextClick: (x: Float, y: Float, time: Long) -> Unit,
+    private val touch: Touch,
+    private val point: Point,
+    private val axis: Axis,
+    private val contextClick: Point,
 ) {
+    fun interface Touch { operator fun invoke(action: Int, id: Int, x: Float, y: Float, time: Long) }
+    fun interface Point { operator fun invoke(x: Float, y: Float, time: Long) }
+    fun interface Axis { operator fun invoke(vertical: Float, horizontal: Float, stop: Boolean, time: Long) }
+
     private enum class Mode { IDLE, TAP, DRAG, PAIR, SCROLL, CONSUMED }
     private var mode = Mode.IDLE
     val active get() = mode != Mode.IDLE

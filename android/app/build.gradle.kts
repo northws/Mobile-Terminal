@@ -9,6 +9,7 @@ val tawc = file(System.getenv("WARP_TAWC_DIR") ?: "../../.upstream/tawc")
 val revisions = rootProject.file("../upstream/revisions.env").readLines().associate { line ->
     line.substringBefore('=') to line.substringAfter('=')
 }
+val perfTest = providers.gradleProperty("warpPerfTest").orNull == "true"
 val vkGpuTest = providers.gradleProperty("warpVkGpuTest").orNull == "true"
 val waylandGpuTest = providers.gradleProperty("warpWaylandGpuTest").orNull == "true"
 val waylandTest = providers.gradleProperty("warpWaylandTest").orNull == "true"
@@ -47,7 +48,10 @@ android {
     buildTypes.named("debug") {
         applicationIdSuffix = ".beta"
         manifestPlaceholders["appLabel"] = "@string/app_name_beta"
-        if (vkGpuTest) {
+        if (perfTest) {
+            applicationIdSuffix = ".beta.perfqa"
+            manifestPlaceholders["appLabel"] = "@string/app_name_preview"
+        } else if (vkGpuTest) {
             applicationIdSuffix = ".beta.vkqa"
             manifestPlaceholders["appLabel"] = "@string/app_name_vk_gpu_test"
         } else if (waylandGpuTest) {

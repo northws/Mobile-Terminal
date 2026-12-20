@@ -5,6 +5,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommandBlockTest {
+    @Test fun flushesRevisionsOncePerBatch() {
+        val block = CommandBlock(1, "batch", batched = true)
+        repeat(64) { block.append(Output("x", null, false)) }
+        assertEquals(0, block.outputRevision)
+        block.publish()
+        block.publish()
+        assertEquals(1, block.outputRevision)
+        block.editLine("clear_all", 0)
+        block.code = 0
+        assertEquals(2, block.outputRevision)
+        assertTrue(block.lines.isEmpty())
+    }
+
     @Test fun tabsMoveAcrossWrittenCellsAndKeepColorAndWideCharacters() {
         for (prefix in listOf("abcdefghi", "中cdefghi", "a\u0301bcdefghi")) {
             for (after in listOf("\t", "\tX", "ab\tX")) {

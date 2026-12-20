@@ -36,7 +36,7 @@ internal suspend fun extractLinuxTar(archive: InputStream, destination: File) {
     }
 
     val buffer = ByteArray(64 * 1024)
-    TarArchiveInputStream(archive).use { source ->
+    TarArchiveInputStream(archive.buffered(64 * 1024)).use { source ->
         while (true) {
             currentCoroutineContext().ensureActive()
             val entry = source.nextEntry ?: break

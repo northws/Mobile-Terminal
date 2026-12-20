@@ -48,7 +48,12 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
     internal val electronDesktop = ElectronDesktop(rootfs, home)
     internal val graphicsShare = File(context.applicationInfo.dataDir, "share")
     internal val hybris = File(context.filesDir, "graphics-hybris")
-    internal val acceleration = GraphicsAcceleration(context)
+    internal val acceleration by lazy { GraphicsAcceleration(context) }
+    private val runnerSignature by lazy {
+        val updatedAt = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        "${BuildConfig.VERSION_CODE}:$updatedAt"
+    }
+    private var runnerPrepared = false
     internal val chromiumBinary get() = File(rootfs, "usr/lib/chromium/chromium")
 
     fun graphicalWorkingDirectory(pid: Int): String? = if (pid <= 0) null else runCatching {
@@ -75,6 +80,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
 
     @Synchronized
     override fun prepareRunner() {
+        if (runnerPrepared && runner.canExecute()) return
         if (!Build.SUPPORTED_ABIS.contains("arm64-v8a") || !tawcroot.canExecute()) {
             throw IOException("需要包含 tawcroot 的 ARM64 Android 安装包")
         }
@@ -82,9 +88,11 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
         checkDirectory(home)
         checkDirectory(runnerDir)
         val version = File(runnerDir, "apk-version")
-        val updatedAt = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        val signature = "${BuildConfig.VERSION_CODE}:$updatedAt"
-        if (version.takeIf { it.isFile }?.readText() == signature && runner.canExecute()) return
+        val signature = runnerSignature
+        if (version.takeIf { it.isFile }?.readText() == signature && runner.canExecute()) {
+            runnerPrepared = true
+            return
+        }
         val temp = File(runnerDir, "backend.next")
         context.assets.open("generated/warp-android-backend").use { source ->
             temp.outputStream().use { target -> source.copyTo(target) }
@@ -92,6 +100,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
         Os.chmod(temp.path, 448) // 0700
         Os.rename(temp.path, runner.path)
         version.writeText(signature)
+        runnerPrepared = true
     }
 
     override suspend fun install(progress: (String, Float?) -> Unit) = withContext(Dispatchers.IO) {
@@ -106,9 +115,9 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
         if (staged.takeIf { it.isFile }?.readText() != BuildConfig.DEBIAN_SHA256 ||
             !File(candidate, "usr/bin/bash").isFile
         ) {
-            download(progress)
+            val digest = download(progress)
             progress("正在校验 Debian 镜像", null)
-            verifyArchive()
+            verifyArchive(digest)
             progress("正在解压 Linux 环境", null)
             removeTree(candidate)
             checkDirectory(candidate)
@@ -136,9 +145,9 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
         archive.delete()
     }
 
-    private suspend fun verifyArchive() {
-        val digest = MessageDigest.getInstance("SHA-256")
-        archive.inputStream().buffered().use { source ->
+    private suspend fun verifyArchive(downloaded: MessageDigest?) {
+        val digest = downloaded ?: MessageDigest.getInstance("SHA-256")
+        if (downloaded == null) archive.inputStream().use { source ->
             val bytes = ByteArray(64 * 1024)
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -147,17 +156,17 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
                 digest.update(bytes, 0, size)
             }
         }
-        if (digest.digest().joinToString("") { "%02x".format(it) } != BuildConfig.DEBIAN_SHA256) {
+        if (archive.length() != BuildConfig.DEBIAN_BYTES || digest.digest().joinToString("") { "%02x".format(it) } != BuildConfig.DEBIAN_SHA256) {
             archive.delete()
             throw IOException("Debian 镜像校验失败，请重试")
         }
     }
 
-    override fun spawn(directory: String): Process = guest(
-        rootfs, "/usr/bin/env", "WARP_START_DIRECTORY=$directory",
-        "WARP_PATH_APPEND=$DEBIAN_HOME/.local/bin:$DEBIAN_HOME/.opencode/bin",
-        "/opt/warp/warp-android-backend", asDebian = true, graphics = true, allowX11Override = true,
-    ).start()
+    override fun spawn(directory: String): Process {
+        checkDirectory(File(graphicsShare, "xtmp/.X11-unix"))
+        return guest(rootfs, "/opt/warp/warp-android-backend", asDebian = true, graphics = true,
+            allowX11Override = true, startDirectory = directory).redirectError(File("/dev/null")).start()
+    }
 
     suspend fun installSudo() = withContext(Dispatchers.IO) {
         packageInstallation.withLock {
@@ -304,6 +313,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
         activation: String? = null,
         backend: GpuPath? = acceleration.backend(GpuPath.WAYLAND),
         allowX11Override: Boolean = false,
+        startDirectory: String? = null,
         chromiumBackend: ChromiumBackend? = null,
     ): ProcessBuilder {
         prepareHomeMount(root)
@@ -350,6 +360,8 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
                 })
             }
         }
+        if (startDirectory != null) args.addAll(listOf("WARP_START_DIRECTORY=$startDirectory",
+            "WARP_PATH_APPEND=$DEBIAN_HOME/.local/bin:$DEBIAN_HOME/.opencode/bin"))
         if (activation != null) args.addAll(listOf("XDG_ACTIVATION_TOKEN=$activation", "DESKTOP_STARTUP_ID=$activation"))
         if (account != null) {
             // setpriv applies its UID change before its GID change. Set the
@@ -453,9 +465,10 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
         )
     }
 
-    private suspend fun download(progress: (String, Float?) -> Unit) {
+    private suspend fun download(progress: (String, Float?) -> Unit): MessageDigest? {
         var offset = archive.length()
-        if (offset == BuildConfig.DEBIAN_BYTES) return
+        if (offset == BuildConfig.DEBIAN_BYTES) return null
+        val digest: MessageDigest?
         if (offset > BuildConfig.DEBIAN_BYTES) {
             archive.delete()
             offset = 0
@@ -473,6 +486,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
                 }
                 else -> throw IOException("Debian 下载失败（HTTP $status）")
             }
+            digest = if (offset == 0L) MessageDigest.getInstance("SHA-256") else null
             java.io.FileOutputStream(archive, offset > 0).use { target ->
                 connection.inputStream.use { source ->
                     var nextUpdate = 0L
@@ -484,6 +498,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
                         offset += size
                         if (offset > BuildConfig.DEBIAN_BYTES) throw IOException("Debian 下载文件大小超出预期")
                         target.write(bytes, 0, size)
+                        digest?.update(bytes, 0, size)
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now >= nextUpdate || offset == BuildConfig.DEBIAN_BYTES) {
                             nextUpdate = now + 80
@@ -504,6 +519,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
             connection.disconnect()
         }
         if (offset != BuildConfig.DEBIAN_BYTES) throw IOException("Debian 下载中断，请重试")
+        return digest
     }
 
     private fun verifyBackend(root: File) {
@@ -538,7 +554,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     private fun checkDirectory(dir: File) {
-        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("无法创建 ${dir.name} 目录")
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw IOException("无法创建 ${dir.name} 目录")
     }
 
     private fun removeTree(file: File) {

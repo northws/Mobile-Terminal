@@ -49,6 +49,8 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private var inputType = EditorInfo.TYPE_CLASS_TEXT
     private var inputOptions = 0
     private var buttons = 0
+    private var mouseReported = false
+    private var currentIcon = -1
     private val gestures = GraphicsTouch(this,
         touch = { action, id, x, y, time -> NativeBridge.nativeOnTouchEvent(windowId, action, id, x, y, time) },
         point = ::point,
@@ -128,6 +130,8 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         input = null
         ready = false
         buttons = 0
+        mouseReported = false
+        currentIcon = -1
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -218,7 +222,10 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     private fun pointer(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) return true
-        NativeBridge.nativeOnMouseAttachedChanged(true)
+        if (!mouseReported) {
+            NativeBridge.nativeOnMouseAttachedChanged(true)
+            mouseReported = true
+        }
         NativeBridge.nativeOnPointerEvent(windowId, 0, event.x, event.y, 0, false, 0f, 0f, false, false, event.eventTime)
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
             NativeBridge.nativeOnPointerEvent(windowId, 2, event.x, event.y, 0, false,
@@ -251,6 +258,8 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
             "wait" -> PointerIcon.TYPE_WAIT
             else -> PointerIcon.TYPE_ARROW
         }
+        if (icon == currentIcon) return
         pointerIcon = PointerIcon.getSystemIcon(context, icon)
+        currentIcon = icon
     }
 }

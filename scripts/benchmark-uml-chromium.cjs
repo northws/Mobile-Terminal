@@ -296,12 +296,13 @@ if (mode.endsWith('video') || (affinityMode && process.argv[3])) {
 const media = new Map();
 const angleVulkan = process.env.UML_ANGLE_VK_WAYLAND === '1' && mode === 'uml-webgl';
 const requireAhb = mode === 'uml-ahb-video' || mode === 'uml-default-video';
+const playbackProbe = mode === 'uml-default-video' && !!process.env.UML_BENCH_WAYLAND_READY;
 const checkPattern = requireAhb || process.env.UML_BENCH_TEST_PATTERN === '1';
 const minViewportHeight = Number(process.env.UML_BENCH_MIN_VIEWPORT_HEIGHT || 0);
 const report = new SharedImageReport();
 const profile = fs.mkdtempSync('/tmp/uml-browser.');
 const child = spawn('uml-gpu', [commands.get(mode), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
-    ...(affinityMode ? ['--enable-automation'] : []),
+    ...(affinityMode || playbackProbe ? ['--enable-automation'] : []),
     ...(angleVulkan ? ['--use-angle=vulkan'] : []),
     '--disable-default-apps', '--no-default-browser-check', 'about:blank'],
     {env: benchmarkEnv(mode, process.env),
@@ -431,6 +432,16 @@ async function run() {
         }
         return reply.result.value;
     }
+    async function waitForSurface() {
+        const ready = process.env.UML_BENCH_WAYLAND_READY;
+        if (!ready) return;
+        console.log('affinity-waiting-surface');
+        const deadline = performance.now() + 30000;
+        while (!fs.existsSync(ready)) {
+            if (performance.now() >= deadline) throw Error('Android Wayland surface was not ready');
+            await sleep(100);
+        }
+    }
     async function waitForViewport() {
         let view;
         for (let i = 0; i < 16; ++i) {
@@ -481,13 +492,23 @@ async function run() {
         throw Error('WebGPU test timed out');
     }
     if (clip && !affinityMode) {
-        fixtureServer = await videoPage(clip);
+        let sample = clip;
+        let sha256;
+        if (playbackProbe) {
+            sample = profile + '/fixture.mp4';
+            fs.copyFileSync(clip, sample);
+            const hash = require('node:crypto').createHash('sha256');
+            for await (const chunk of fs.createReadStream(sample)) hash.update(chunk);
+            sha256 = hash.digest('hex');
+        }
+        fixtureServer = await videoPage(sample);
         await rpc('Media.enable', {}, session);
         await rpc('Page.navigate', {url:`http://127.0.0.1:${fixtureServer.address().port}/`}, session);
         for (let i = 0; i < 50; ++i) {
             await sleep(400);
             if (await evaluate(`document.querySelector('video')?.readyState >= 1`)) break;
         }
+        if (playbackProbe) await waitForSurface();
         await waitForViewport();
         const result = await evaluate(`(async () => {
             const video = document.querySelector('video');
@@ -582,6 +603,16 @@ async function run() {
                 throw Error('UMV1 mode 6 SharedImages not verified');
         }
         if (decoder !== 'MediaCodecVideoDecoder' || String(platform) !== 'true') throw Error('MediaCodec not verified');
+        if (playbackProbe) {
+            const {processInfo} = await rpc('SystemInfo.getProcessInfo');
+            const {arguments:args} = await rpc('Browser.getBrowserCommandLine');
+            const {product} = await rpc('Browser.getVersion');
+            console.log('affinity', JSON.stringify({mode, product, policy:process.env.UML_CHROMIUM_AFFINITY,
+                runnerCpus:processAffinity('self'), browserCpus:browserAffinity(processInfo, args, profile),
+                inputs:0, background:{workers:0}, viewport:result.viewport,
+                compositing:gpu.gpu_compositing, raster:gpu.rasterization,
+                video:{...result, decoder, platform, sha256, sharedImages:report.lastStream}}));
+        }
         return;
     }
     if (affinityMode) {
@@ -610,15 +641,7 @@ async function run() {
             'data:text/html,' + encodeURIComponent(affinityFixture());
         await rpc('Page.navigate', {url}, session);
         for (let attempt = 0; attempt < 16 && !await evaluate('!!document.querySelector("button")'); attempt++) await sleep(100);
-        const surfaceReady = process.env.UML_BENCH_WAYLAND_READY;
-        if (surfaceReady) {
-            console.log('affinity-waiting-surface');
-            const deadline = performance.now() + 30000;
-            while (!fs.existsSync(surfaceReady)) {
-                if (performance.now() >= deadline) throw Error('Android Wayland surface was not ready');
-                await sleep(100);
-            }
-        }
+        await waitForSurface();
         await waitForViewport();
         await evaluate('(' + installAffinityProbe.toString() + ')()');
         const count = 120;

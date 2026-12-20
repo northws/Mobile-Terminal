@@ -30,10 +30,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 internal sealed interface Installation {
@@ -67,7 +70,9 @@ class TerminalService : Service() {
     private val binder = LocalBinder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val linux by lazy { LinuxEnvironment(this) }
-    internal val uml by lazy { UmlEnvironment(this) }
+    internal val umlPlayer = UmlVideoPlayer()
+    internal val uml by lazy { UmlEnvironment(this, umlPlayer) }
+    internal val umlRunning get() = backendChoice == LinuxBackendChoice.UML && uml.running()
     internal var backendChoice by mutableStateOf<LinuxBackendChoice?>(null)
         private set
     internal val runtime: LinuxRuntime
@@ -405,12 +410,10 @@ class TerminalService : Service() {
     // The IO worker clears stale request files before publishing its process.
     // Never deliver an old tab's operation to a replacement guest.
     private suspend fun awaitGuest(id: Int): Process? {
-        repeat(900) {
-            if (tabs.none { it.id == id && !it.exited } || !uml.running()) return null
-            uml.liveGuest()?.let { return it }
-            delay(50)
-        }
-        throw IOException("等待 UML 启动超时")
+        if (tabs.none { it.id == id && !it.exited } || !uml.running()) return null
+        val session = withTimeoutOrNull(45_000) { uml.awaitGuest() }
+            ?: if (uml.running() && tabs.any { it.id == id && !it.exited }) throw IOException("等待 UML 启动超时") else return null
+        return session.takeIf { uml.liveGuest() === it && tabs.any { tab -> tab.id == id && !tab.exited } }
     }
 
     private fun shutdownUml() {
@@ -469,6 +472,8 @@ class TerminalService : Service() {
         selectTab(tab.id)
         interrupted = false
         recordActive()
+        val earlyShell = backendChoice == LinuxBackendChoice.TAWCROOT && app == null
+        if (earlyShell) tab.start()
         scope.launch {
             if (backendChoice == LinuxBackendChoice.TAWCROOT) {
                 try {
@@ -482,9 +487,9 @@ class TerminalService : Service() {
                 }
             }
             if (tab in tabs) {
-                tab.start()
+                if (!earlyShell) tab.start()
                 if (backendChoice == LinuxBackendChoice.TAWCROOT) graphics.detectGraphics(includeChromium = false)
-            } else {
+            } else if (!earlyShell) {
                 retiring.remove(tab)
                 tab.terminate()
                 sessionEnded()
@@ -550,7 +555,13 @@ class TerminalService : Service() {
         return app.id
     }
 
-    internal fun labels(): List<Pair<Int, String>> = (tabs.map { it.id to if (it.exited) "${it.title} · 已结束" else it.title } +
+    private val TerminalTab.label get() = if (exited) "$title · 已结束" else title
+
+    internal fun labelFor(id: Int): String? = tabs.firstOrNull { it.id == id }?.label
+        ?: terminalAppTabs.firstOrNull { it.id == id }?.title
+        ?: graphics.tabs.firstOrNull { it.id == id }?.title
+
+    internal fun labels(): List<Pair<Int, String>> = (tabs.map { it.id to it.label } +
         terminalAppTabs.map { it.id to it.title } + graphics.tabs.map { it.id to it.title }).sortedBy { it.first }
 
     internal fun keyForTab(id: Int): String = windowKeys.getOrPut(id) { UUID.randomUUID().toString() }
@@ -644,7 +655,7 @@ class TerminalService : Service() {
     private fun finishIfIdle() {
         if (installation !is Installation.Working && !installingSudo && graphics.installStatus == null &&
             graphics.activeCount == 0 &&
-            tabs.none { !it.exited } && retiring.none { !it.exited } && !uml.running()
+            tabs.none { !it.exited } && retiring.none { !it.exited } && !umlRunning
         ) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -665,12 +676,12 @@ class TerminalService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(when {
-                uml.running() -> "UML Linux 客体运行中 · $active 个会话"
+                umlRunning -> "UML Linux 客体运行中 · $active 个会话"
                 active == 0 -> "正在准备 Linux 环境"
                 else -> "$active 个本地 Linux 会话"
             })
             .setContentIntent(reopen)
-            .apply { if (uml.running()) addAction(android.R.drawable.ic_lock_power_off, "正常关机", shutdown) }
+            .apply { if (umlRunning) addAction(android.R.drawable.ic_lock_power_off, "正常关机", shutdown) }
             .setOngoing(true)
             .build()
     }
@@ -787,19 +798,9 @@ internal class TerminalTab(
                         }
                     }
                 }
-                launch(Dispatchers.IO) {
-                    try {
-                        running.errorStream.use { source ->
-                            val buffer = ByteArray(4096)
-                            while (source.read(buffer) >= 0) Unit
-                        }
-                    } catch (_: IOException) {
-                        // Android can close the pipe while a read is blocked during process teardown.
-                    }
-                }
                 writer = launch(Dispatchers.IO) {
                     try {
-                        DataOutputStream(running.outputStream.buffered()).use { sink ->
+                        DataOutputStream(running.outputStream.buffered(16384)).use { sink ->
                             requests.writeTo(sink, rawConsole)
                         }
                     } catch (_: IOException) {
@@ -807,48 +808,7 @@ internal class TerminalTab(
                     }
                 }
                 withContext(Dispatchers.IO) {
-                    if (rawConsole) {
-                        withContext(Dispatchers.Main.immediate) { ready = true }
-                        running.inputStream.use { source ->
-                            val bytes = ByteArray(32768)
-                            while (true) {
-                                var count = source.read(bytes)
-                                if (count < 0) break
-                                val deadline = System.nanoTime() + 2_000_000L
-                                while (count < bytes.size && System.nanoTime() < deadline) {
-                                    val next = minOf(source.available(), bytes.size - count)
-                                    if (next <= 0) break
-                                    val n = source.read(bytes, count, next)
-                                    if (n <= 0) break
-                                    count += n
-                                }
-                                withContext(Dispatchers.Main.immediate) {
-                                    emulator.append(bytes, count)
-                                    redraw()
-                                }
-                            }
-                        }
-                    } else {
-                        DataInputStream(running.inputStream.buffered(32768)).use { source ->
-                            val hello = source.readFrame()
-                            if (hello?.kind != JSON_FRAME || hello.json().optString("type") != "hello" ||
-                                hello.json().optInt("version") != PROTOCOL_VERSION
-                            ) throw IOException("无法与 Warp 后端建立会话")
-                            withContext(Dispatchers.Main.immediate) {
-                                directoryFallback = hello.json().optBoolean("directory_fallback")
-                            }
-                            source.readBatches { frames ->
-                                withContext(Dispatchers.Main.immediate) {
-                                    var dirty = false
-                                    for (frame in frames) {
-                                        receive(frame)
-                                        if (frame.kind == TERMINAL_FRAME) dirty = true
-                                    }
-                                    if (dirty) redraw()
-                                }
-                            }
-                        }
-                    }
+                    streamOutput(running)
                     val code = if (running.waitFor(1, TimeUnit.SECONDS)) running.exitValue() else 1
                     if (code != 0 && !closing) throw IOException("Linux 终端退出（$code）")
                 }
@@ -874,41 +834,97 @@ internal class TerminalTab(
         }
     }
 
-    private fun receive(frame: Frame) {
-        if (frame.kind == TERMINAL_FRAME) {
-            emulator.append(frame.data, frame.data.size)
-            return
+    private suspend fun streamOutput(running: Process) = coroutineScope {
+        val batches = Channel<List<BackendEvent>>(4)
+        val reader = launch(Dispatchers.IO) {
+            try {
+                if (rawConsole) {
+                    withContext(Dispatchers.Main.immediate) { ready = true }
+                    running.inputStream.use { source ->
+                        val buffer = ByteArray(32768)
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            if (count > 0) batches.send(listOf(BackendEvent.Terminal(buffer.copyOf(count))))
+                        }
+                    }
+                } else {
+                    DataInputStream(running.inputStream).use { source ->
+                        val hello = source.readFrame()
+                        if (hello?.kind != JSON_FRAME || hello.json().optString("type") != "hello" ||
+                            hello.json().optInt("version") != PROTOCOL_VERSION
+                        ) throw IOException("无法与 Warp 后端建立会话")
+                        withContext(Dispatchers.Main.immediate) {
+                            directoryFallback = hello.json().optBoolean("directory_fallback")
+                        }
+                        source.readBatches { batches.send(it) }
+                    }
+                }
+            } finally {
+                batches.close()
+            }
         }
-        val value = frame.json()
-        when (value.getString("type")) {
-            "started" -> {
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                var start = System.nanoTime()
+                for (frames in batches) {
+                    var dirty = false
+                    for (frame in frames) {
+                        receive(frame)
+                        if (frame is BackendEvent.Terminal) dirty = true
+                    }
+                    if (!rawConsole) blocks.lastOrNull()?.publish()
+                    if (dirty) redraw()
+                    if (System.nanoTime() - start >= 7_000_000) {
+                        delay(1)
+                        start = System.nanoTime()
+                    }
+                }
+            }
+        } catch (failure: Throwable) {
+            if (reader.isActive) {
+                running.destroy()
+                runCatching { running.inputStream.close() }
+            }
+            throw failure
+        } finally {
+            batches.cancel()
+            reader.cancel()
+        }
+    }
+
+    private fun receive(event: BackendEvent) {
+        when (event) {
+            is BackendEvent.Terminal -> emulator.append(event.data, event.data.size)
+            is BackendEvent.Started -> {
                 ready = false
                 replyDraft = ""
                 statusLine = null
                 if (blocks.size >= 100) blocks.removeAt(0)
-                blocks.add(CommandBlock(nextBlock++, pendingCommand ?: value.getString("command")))
+                val commandId = event.id
+                blocks.add(CommandBlock(nextBlock++, pendingCommand ?: event.command, batched = true) {
+                    if (commandId > 0) {
+                        val message = JSONObject().put("type", "mute_block").put("id", commandId)
+                        requests.offer(Frame(JSON_FRAME, message.toString().toByteArray()))
+                    }
+                })
                 pendingCommand = null
             }
-            "output" -> blocks.lastOrNull()?.takeIf { it.code == null }?.append(
-                Output(value.getString("text"), if (value.isNull("foreground")) null else value.getInt("foreground"),
-                    value.getBoolean("bold")),
-            )
-            "line_edit" -> blocks.lastOrNull()?.takeIf { it.code == null }?.editLine(
-                value.getString("operation"), value.optInt("column"),
-            )
-            "status_line" -> statusLine = if (value.isNull("text")) null else value.getString("text")
-            "finished" -> {
-                blocks.lastOrNull()?.takeIf { it.code == null }?.code = value.getInt("code")
+            is Output -> blocks.lastOrNull()?.takeIf { it.code == null }?.append(event)
+            is BackendEvent.LineEdit -> blocks.lastOrNull()?.takeIf { it.code == null }?.editLine(event.operation, event.column)
+            is BackendEvent.Status -> statusLine = event.text
+            is BackendEvent.Finished -> {
+                blocks.lastOrNull()?.takeIf { it.code == null }?.code = event.code
                 replyDraft = ""
                 statusLine = null
                 onTerminalAppChanged(this, false)
             }
-            "prompt" -> {
+            is BackendEvent.Prompt -> {
                 val firstPrompt = !handshake
                 handshake = true
                 pendingCommand = null
                 ready = true
-                if (!value.isNull("directory")) directory = value.getString("directory")
+                event.directory?.let { directory = it }
                 if (firstPrompt && app != null) {
                     draft = app.startupCommand
                     submit(app.command)
@@ -917,12 +933,13 @@ internal class TerminalTab(
                     onTerminalAppChanged(this, false)
                 }
             }
-            "screen" -> {
+            is BackendEvent.Screen -> {
                 val wasAlternate = alternate
-                alternate = value.getBoolean("alternate")
+                alternate = event.alternate
                 if (!wasAlternate && alternate && !showingStartupApp) onTerminalAppChanged(this, true)
             }
-            "exit" -> blocks.lastOrNull()?.takeIf { it.code == null }?.code = value.getInt("code")
+            BackendEvent.Unknown -> Unit
+            is BackendEvent.Exit -> blocks.lastOrNull()?.takeIf { it.code == null }?.code = event.code
         }
     }
 
