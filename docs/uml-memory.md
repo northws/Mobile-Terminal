@@ -1,8 +1,8 @@
 # UML 物理内存后备、空闲页归还与写页预取
 
-**beta 默认按宿主余量选择共享内存或临时文件，v1.0.1 正式包尚未包含。** [物理内存后备](../upstream/uml-ram-backing.patch)与[空闲页归还](../upstream/uml-memory.patch)适用于 ARM64 的 4 和 16 KiB 内核，无需替换 Debian 盘，也不改变客体配置的 RAM。自适应预取只改动 4 KiB 并行线程池的匿名写缺页。见[真机对照结果](verification.md)。
+**从 v1.1.0 起，正式包默认按宿主内存余量和启动探测结果选择共享内存或临时文件。** [物理内存后备](../upstream/uml-ram-backing.patch)与[空闲页归还](../upstream/uml-memory.patch)适用于 ARM64 的 4 和 16 KiB 内核，无需替换 Debian 盘，也不改变客体配置的 RAM。自适应预取只改动 4 KiB 并行线程池的匿名写缺页。见[真机对照结果](verification.md)。
 
-## beta 实现
+## v1.1.0 实现
 
 ### 启动时选择后备
 

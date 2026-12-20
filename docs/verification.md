@@ -1,5 +1,15 @@
 # Mobile Terminal 验证记录
 
+## v1.1.0 正式包
+
+2026-12-21，使用从 Git 导出的 [f0c53ba](https://github.com/northws/Mobile-Terminal/commit/f0c53baada28c52bc7b55aa0d05692d765285c60) 构建，发版记录仅补充文档。沿用下节验证的原生组件和配套调试模板，运行 `scripts/build-release` 重新加工正式模板、编译终端后端、测试并签名。未重新下载 Debian 依赖。
+
+- **安装包**：`dev.warpterminal.mobile`，versionCode 39、versionName 1.1.0，ARM64，minSdk 29、targetSdk 36。APK 1,161,617,409 字节，SHA-256 `402a781ac0a9c204d5a58ed2ae74a23a3c23b37dd86be32a03743de5713ee9bc`。v3 证书 SHA-256 `08612573c1273a83517e1764520bb20b367d517fe2a2268ec6b072886223b509`，与 v1.0.1 一致。
+- **构建主机**：54 项 Release JVM 测试通过，未跳过。启用 R8 和资源压缩，包含 Baseline Profile，不可调试。`e2fsck -fn`、`apksigner verify`、`zipalign -c -P 16 4`、`verify-uml-apk.py --release` 通过。核对 9 个可执行文件和 1,078,412,795 字节的正式模板，模板 SHA-256 为 `c8c6bf561ebdd998168d90c3e0f10772c640e35f2f4c08bccdf1257735f5a222`。
+- **模拟与真机**：下节记录同版内核在 ARM64 QEMU 的 4 KiB、16 KiB 各 15 组测试，以及荣耀 MagicPad3 Pro（YLP-W00，Android 17，4 KiB）独立测试包的 8 项回归。未在用户盘上安装或覆盖升级正式包，未测 16 KiB Android 真机。
+
+[下载 APK 和校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.1.0) · [内存后备与回收](uml-memory.md) · [旧盘安装 uml-jobs](performance-review.md#在-uml-内选择编译并发)
+
 ## beta 9c208e4d 审查修复
 
 2026-12-21，基于 [9c208e4d](https://github.com/northws/Mobile-Terminal/commit/9c208e4de3460a30dd4e201722364126234ad8de)。
