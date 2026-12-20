@@ -54,6 +54,9 @@ wayland-scanner private-code "$root/scripts/uml-scanout.xml" uml-scanout.inc
 cc=(cc -I. -I"$headers/include" -O2 -g -Wall -Wextra -Werror -Wno-clobbered)
 "${cc[@]}" -Wno-unused-function "$source_dir/test-delta.c" -o test-delta
 ./test-delta
+"${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -I"$source_dir" -c "$source_dir/test-sync-failure.c" -o sync-guest.o
+"${cc[@]}" "$source_dir/test-sync-failure.c" sync-guest.o -lvulkan -ldl -pthread -lwayland-client -o sync-failure
+timeout 15 ./sync-failure
 "${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -fPIC -shared "$source_dir/client.c" -I"$source_dir" -lwayland-client -pthread -o libvulkan_uml.so
 "${cc[@]}" "$source_dir/server.c" "$source_dir/test-server.c" -lvulkan -ldl -o server
 "${cc[@]}" "$source_dir/dispatch.c" -lvulkan -o dispatch
@@ -128,9 +131,6 @@ if VK_DRIVER_FILES=$lavapipe VK_ICD_FILENAMES=$lavapipe ./version; then
         "${cc[@]}" "$source_dir/fence-test.c" -lvulkan -o fence
         "${cc[@]}" -DUML_SYNC_LEASE_TEST "$source_dir/sync-test.c" -lvulkan -ldl -pthread -o sync-lease
         ./sync-lease
-        "${cc[@]}" -Wno-unused-parameter -DUML_ICD_TEST -I"$source_dir" -c "$source_dir/test-sync-failure.c" -o sync-guest.o
-        "${cc[@]}" "$source_dir/test-sync-failure.c" sync-guest.o -lvulkan -ldl -pthread -lwayland-client -o sync-failure
-        timeout 15 ./sync-failure
         for mode in image image-timeline nv12 i420 p010 nv12-copy2 sync opaque combined fence-sync fence-opaque; do
             (
                 export UML_TEST_EXTERNAL=1

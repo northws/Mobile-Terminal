@@ -24,7 +24,8 @@ static int backing_file(int pid, struct stat *info)
         if (count <= 0)
             continue;
         target[count] = 0;
-        if (!strstr(target, "/cache/um/") || !strstr(target, " (deleted)"))
+        if (strcmp(target, "/memfd:uml-ram (deleted)") &&
+            (!strstr(target, "/cache/um/") || !strstr(target, " (deleted)")))
             continue;
         file = openat(dirfd(files), entry->d_name, O_RDONLY | O_CLOEXEC);
         if (file < 0)

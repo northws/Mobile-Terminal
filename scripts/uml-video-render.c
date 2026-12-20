@@ -59,6 +59,26 @@ static void video_close_peer(void)
    video_peer = -1;
    video_forget(&video_buffers);
 }
+static size_t video_send_bytes(int fd, const void *data, size_t size)
+{
+   size_t offset = 0;
+   while (offset < size) {
+      ssize_t count = send(fd, (const unsigned char *)data + offset, size - offset, MSG_NOSIGNAL);
+      if (count < 0 && errno == EINTR) continue;
+      if (count <= 0) break;
+      offset += count;
+   }
+   return offset;
+}
+
+static int video_connect(int fd, struct sockaddr_un *addr)
+{
+   int result;
+   do result = connect(fd, (struct sockaddr *)addr, sizeof(*addr));
+   while (result < 0 && errno == EINTR);
+   return result < 0 && errno == EISCONN ? 0 : result;
+}
+
 static int video_socket(const unsigned char *token)
 {
    pthread_mutex_lock(&video_vk_mutex);
@@ -66,7 +86,7 @@ static int video_socket(const unsigned char *token)
    video_peer = -1;
    pthread_mutex_unlock(&video_vk_mutex);
    if (old >= 0) {
-      ssize_t sent = send(old, token, 16, MSG_NOSIGNAL);
+      size_t sent = video_send_bytes(old, token, 16);
       if (sent == 16) return old;
       close(old);
       video_forget(&video_buffers);
@@ -84,9 +104,9 @@ static int video_socket(const unsigned char *token)
    socklen_t len = sizeof(cred);
    if (setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout)) ||
        setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout)) ||
-       connect(fd,(struct sockaddr *)&addr,sizeof(addr)) ||
+       video_connect(fd, &addr) ||
        getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&cred,&len) || cred.uid != getuid() ||
-       send(fd,token,16,MSG_NOSIGNAL)!=16) { close(fd); return -1; }
+       video_send_bytes(fd,token,16)!=16) { close(fd); return -1; }
    return fd;
 }
 
@@ -112,7 +132,9 @@ static bool video_send_fence(int fd, int fence)
    c->cmsg_type = SCM_RIGHTS;
    c->cmsg_len = CMSG_LEN(sizeof(int));
    memcpy(CMSG_DATA(c),&fence,sizeof(fence));
-   return sendmsg(fd,&msg,MSG_NOSIGNAL)==1;
+   ssize_t sent;
+   do sent = sendmsg(fd, &msg, MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
+   return sent == 1;
 }
 
 /* The producer gets an independent reference before any EGL import failure
@@ -122,7 +144,7 @@ static unsigned video_complete(int fd, int release, bool *gpu_wait)
    *gpu_wait = false;
    if (release < 0) {
       unsigned char ok = 1;
-      return send(fd,&ok,1,MSG_NOSIGNAL)==1 ? 0 : 14;
+      return video_send_bytes(fd,&ok,1)==1 ? 0 : 14;
    }
    if (!video_send_fence(fd,release)) {
       bool done = virgl_uml_video_wait_fd(release);
@@ -217,7 +239,7 @@ finish:
    if (!result) result = video_complete(fd,release,&gpu_wait);
    else {
       unsigned char failed = 0;
-      if (send(fd,&failed,1,MSG_NOSIGNAL)!=1) result = 14;
+      if (video_send_bytes(fd,&failed,1)!=1) result = 14;
    }
    static unsigned frames;
    if (result || ++frames == 1 || frames%60 == 0)
@@ -235,7 +257,8 @@ static unsigned video_convert(int fd, AHardwareBuffer *input, uint32_t handle,
       int ready = output ? video_acquire(d) : -1;
       if (ready >= 0 && acquire >= 0) {
          struct sync_merge_data merge = {.name="uml-video", .fd2=acquire, .fence=-1};
-         int rc = ioctl(ready, SYNC_IOC_MERGE, &merge);
+         int rc;
+         do rc = ioctl(ready, SYNC_IOC_MERGE, &merge); while (rc < 0 && errno == EINTR);
          close(ready);
          ready = rc ? -1 : merge.fence;
       }
@@ -273,17 +296,30 @@ static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
    unsigned result = 4;
    struct video_packet packet;
    uint32_t *crop = packet.crop;
-   struct iovec iov = {&packet, sizeof(packet)};
-   union {struct cmsghdr c; char data[CMSG_SPACE(sizeof(int))];} rights = {0};
-   struct msghdr msg = {.msg_iov=&iov,.msg_iovlen=1,.msg_control=rights.data,.msg_controllen=sizeof(rights)};
-   ssize_t n = recvmsg(fd,&msg,MSG_WAITALL|MSG_CMSG_CLOEXEC);
    int acquire = -1;
-   bool valid = n == sizeof(packet) && !(msg.msg_flags & MSG_CTRUNC);
-   if (n > 0) for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c=CMSG_NXTHDR(&msg,c)) {
-      if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { valid=false; continue; }
-      for (size_t i=0; CMSG_LEN((i+1)*sizeof(int))<=c->cmsg_len; ++i) {
-         int v; memcpy(&v,CMSG_DATA(c)+i*sizeof(int),sizeof(v));
-         if (acquire<0) acquire=v; else { valid=false; close(v); }
+   bool valid = true;
+   size_t received = 0;
+   while (valid && received < sizeof(packet)) {
+      struct iovec part = {(unsigned char *)&packet + received, sizeof(packet) - received};
+      union { struct cmsghdr header; char data[CMSG_SPACE(sizeof(int))]; } rights = {0};
+      struct msghdr message = {.msg_iov=&part,.msg_iovlen=1,.msg_control=rights.data,.msg_controllen=sizeof(rights)};
+      ssize_t count = recvmsg(fd, &message, MSG_CMSG_CLOEXEC);
+      if (count < 0 && errno == EINTR) continue;
+      if (count <= 0) { valid = false; break; }
+      received += count;
+      if (message.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) valid = false;
+      for (struct cmsghdr *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header)) {
+         if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+            valid = false;
+            continue;
+         }
+         if (header->cmsg_len != CMSG_LEN(sizeof(int))) valid = false;
+         for (size_t offset = 0; CMSG_LEN(offset + sizeof(int)) <= header->cmsg_len; offset += sizeof(int)) {
+            int descriptor;
+            memcpy(&descriptor, CMSG_DATA(header) + offset, sizeof(descriptor));
+            if (acquire < 0) acquire = descriptor;
+            else { valid = false; close(descriptor); }
+         }
       }
    }
    if (valid) {
@@ -300,6 +336,7 @@ static unsigned video_import(struct vtest_context *ctx, const uint32_t *q)
    } else {
       pthread_mutex_lock(&video_vk_mutex);
       video_peer = fd;
+      video_note_submit();
       pthread_mutex_unlock(&video_vk_mutex);
    }
    return result;

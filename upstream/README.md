@@ -29,6 +29,8 @@ tawcroot 首次安装下载的 Debian 镜像必须与锁定的 SHA-256 一致。
 
 Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scripts/build-uml` 从固定提交构建 UML 与 umnetx，检查 AArch64 ELF、静态链接及 16 KiB load segment 对齐，并验证 Docker 所需 Kconfig。构建过程保留实际 `.config`、源提交、工具链版本和构建日志。
 
+- `uml-ram-backing.patch` 在 `uml-runtime-perf.patch` 后应用。Android 的普通文件后备在反复跨页写入时会引发回写和重复写缺页。补丁只替换 UML 主物理内存的后备，检查内存预算、共享可执行映射及 `MADV_REMOVE` 清零，保留文件回退。见[策略及复测](../docs/uml-memory.md)。
+
 - `tawc-text-input-v2.patch` 注册 v2 管理器，`scripts/text-input-v2.rs` 复用 TAWC 的 Android 输入法桥接。QtWayland 5.15.8 只绑定 v2。合成器按焦点和 surface 选择资源，v3 已启用时优先用 v3。`scripts/build-graphics` 校验协议原文并在锁定的 Cargo 依赖下编译。真机回归覆盖 Konsole、KDE 系统设置和 GTK Mousepad，见[验证记录](../docs/verification.md)。
 - `mesa-demos-close.patch` 为单窗口客户端 `glxgears` 和 `es2gears_x11` 注册 X11 `WM_DELETE_WINDOW`，收到请求后分别走原有 EXIT 和 Esc 清理路径。原版退出时可能出现 XPutImage 对已销毁窗口返回 BadDrawable，或 EGL 循环留在后台。补丁只用于启动器的私有示例。回归时通过 TAWC 窗口菜单关闭，检查进程退出码和渲染器子进程。
 - `mesa-virpipe-xlib.patch` 修复 Xlib 前端探测未知核心配置和提交交换缓冲时的两个崩溃。创建核心上下文前查询驱动支持的版本，Xlib 已经 flush 且未传入 pipe context 时跳过重复 flush。`scripts/build-uml-glx` 生成客体程序专用的 libGL 与独立 EGL 构建，交叉编译时使用 Debian 12 可用的 strtol 和 scanf 符号。使用未修改的 `glxinfo -B` 和 `glxgears` 验证。`XLIB_NO_SHM=true` 避免向 Android 传递客体的 SysV 共享内存 ID。

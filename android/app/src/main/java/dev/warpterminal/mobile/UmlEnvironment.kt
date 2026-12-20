@@ -140,6 +140,7 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
         preferences.getString("memory", null),
         maxOf(preferences.getInt("diskGiB", 16).takeIf { it in diskRange } ?: 16, minimumDiskGiB),
         preferences.getBoolean("parallelStub", false),
+        preferences.getBoolean("preferSharedRam", true),
     ))
         private set
 
@@ -148,7 +149,8 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
             (value.diskGiB != minimumDiskGiB && !supportsGrowth)) return
         resources = value
         preferences.edit().putInt("cpus", value.cpus).putInt("memoryMiB", value.memoryMiB)
-            .putInt("diskGiB", value.diskGiB).putBoolean("parallelStub", value.parallelStub).remove("memory").apply()
+            .putInt("diskGiB", value.diskGiB).putBoolean("parallelStub", value.parallelStub)
+            .putBoolean("preferSharedRam", value.preferSharedRam).remove("memory").apply()
     }
 
     override fun installed(): Boolean = disk.isFile && UmlDiskImage.capacity(disk.length()) != null
@@ -494,13 +496,15 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
 
     fun running(): Boolean = active
 
-    suspend fun cpuStatus(): UmlCpuStatus? = withContext(Dispatchers.IO) {
+    suspend fun cpuStatus(): UmlCpuStatus? = bootStatus()?.cpu
+
+    suspend fun bootStatus(): UmlBootStatus? = withContext(Dispatchers.IO) {
         if (guest?.isAlive != true) return@withContext null
         try {
             umlLog.inputStream().use { input ->
                 val buffer = ByteArray(8192)
                 val length = input.read(buffer)
-                if (length > 0) UmlCpuStatus.parse(buffer.decodeToString(0, length)) else null
+                if (length > 0) UmlBootStatus.parse(buffer.decodeToString(0, length)) else null
             }
         } catch (_: IOException) {
             null

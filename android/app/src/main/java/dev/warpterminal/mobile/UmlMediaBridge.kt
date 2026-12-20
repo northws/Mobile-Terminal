@@ -163,7 +163,7 @@ internal class UmlMediaBridge(private val path: File, private val player: UmlVid
             } catch (failure: RuntimeException) {
                 if (!texture && !lowDelay) throw failure
                 codec.reset()
-                fmt.setFloat(MediaFormat.KEY_OPERATING_RATE, fps.toFloat())
+                fmt.removeKey(MediaFormat.KEY_OPERATING_RATE)
                 codec.configure(fmt, surface, null, 0)
             }
             val rendered = java.util.concurrent.atomic.AtomicInteger()

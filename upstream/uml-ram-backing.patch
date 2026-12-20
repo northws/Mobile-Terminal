@@ -1,0 +1,188 @@
+diff --git a/arch/um/include/shared/mem_user.h b/arch/um/include/shared/mem_user.h
+index 8a5b728..b605899 100644
+--- a/arch/um/include/shared/mem_user.h
++++ b/arch/um/include/shared/mem_user.h
+@@ -35,8 +35,10 @@
+ #define ROUND_4M(n) ((((unsigned long) (n)) + (1 << 22)) & ~((1 << 22) - 1))
+ 
+ extern void setup_physmem(unsigned long start, unsigned long usable,
+ 			  unsigned long len);
++extern int os_map_memfd(void *addr, unsigned long reserve, unsigned long len,
++			int automatic);
+ extern void map_memory(unsigned long virt, unsigned long phys,
+ 		       unsigned long len, int r, int w, int x);
+ 
+ #endif
+diff --git a/arch/um/kernel/physmem.c b/arch/um/kernel/physmem.c
+index 1527339..97b3202 100644
+--- a/arch/um/kernel/physmem.c
++++ b/arch/um/kernel/physmem.c
+@@ -21,8 +21,31 @@
+ #include <mem_user.h>
+ #include <os.h>
+ 
+ static int physmem_fd = -1;
++static enum { RAM_AUTO, RAM_FILE, RAM_MEMFD } ram_mode __initdata = RAM_AUTO;
++
++static int __init uml_ram_setup(char *line, int *add)
++{
++	*add = 0;
++	if (!strcmp(line, "auto"))
++		ram_mode = RAM_AUTO;
++	else if (!strcmp(line, "file"))
++		ram_mode = RAM_FILE;
++	else if (!strcmp(line, "memfd"))
++		ram_mode = RAM_MEMFD;
++	else {
++		os_warn("uml_ram must be auto, file or memfd\n");
++		exit(1);
++	}
++	return 0;
++}
++__uml_setup("uml_ram=", uml_ram_setup,
++"uml_ram=auto|file|memfd\n"
++"    Select physical RAM backing. Auto checks host memory headroom.\n"
++"    Memfd bypasses the budget check. Both fall back to a temporary file\n"
++"    when shared executable memory or page removal is unavailable.\n\n"
++);
+ 
+ /* Changed during early boot */
+ unsigned long high_physmem;
+ EXPORT_SYMBOL(high_physmem);
+@@ -76,17 +99,23 @@ void __init setup_physmem(unsigned long start, unsigned long reserve_end,
+ 			reserve, len);
+ 		exit(1);
+ 	}
+ 
+-	physmem_fd = create_mem_file(len);
+-
+-	err = os_map_memory((void *) reserve_end, physmem_fd, reserve,
+-			    map_size, 1, 1, 1);
+-	if (err < 0) {
+-		os_warn("setup_physmem - mapping %lu bytes of memory at 0x%p "
+-			"failed - errno = %d\n", map_size,
+-			(void *) reserve_end, err);
+-		exit(1);
++	if (ram_mode != RAM_FILE)
++		physmem_fd = os_map_memfd((void *)reserve_end, reserve, len,
++					  ram_mode == RAM_AUTO);
++	if (physmem_fd < 0) {
++		physmem_fd = create_mem_file(len);
++		err = os_map_memory((void *)reserve_end, physmem_fd, reserve,
++				    map_size, 1, 1, 1);
++		if (err < 0) {
++			os_warn("setup_physmem - mapping %lu bytes at 0x%p failed: %d\n",
++				map_size, (void *)reserve_end, err);
++			exit(1);
++		}
++		os_info("UML RAM backing: file\n");
++	} else {
++		os_info("UML RAM backing: memfd\n");
+ 	}
+ 
+ 	/*
+ 	 * Special kludge - This page will be mapped in to userspace processes
+diff --git a/arch/um/os-Linux/process.c b/arch/um/os-Linux/process.c
+index 7ee0881..9eee99a 100644
+--- a/arch/um/os-Linux/process.c
++++ b/arch/um/os-Linux/process.c
+@@ -18,8 +18,9 @@
+ #include <sys/wait.h>
+ #include <asm/unistd.h>
+ #include <init.h>
+ #include <longjmp.h>
++#include <mem_user.h>
+ #include <os.h>
+ #include <skas/skas.h>
+ 
+ void os_alarm_process(int pid)
+@@ -134,8 +135,76 @@ int os_drop_memory(void *addr, int length)
+ 		err = -errno;
+ 	return err;
+ }
+ 
++static int ram_is_shmem;
++
++static int __init ram_budget_ok(unsigned long len)
++{
++	const unsigned long headroom = 512 * 1024;
++	unsigned long total = 0, available = 0, swap_free = 0;
++	unsigned long needed = len / 1024;
++	char line[128];
++	FILE *info = fopen("/proc/meminfo", "re");
++
++	if (!info)
++		return 0;
++	while (fgets(line, sizeof(line), info)) {
++		if (sscanf(line, "MemTotal: %lu kB", &total) == 1 ||
++		    sscanf(line, "MemAvailable: %lu kB", &available) == 1)
++			continue;
++		if (sscanf(line, "SwapFree: %lu kB", &swap_free) == 1)
++			break;
++	}
++	fclose(info);
++	return needed <= total / 2 && available >= needed / 2 + headroom &&
++	       available + swap_free / 4 >= needed + headroom;
++}
++
++int __init os_map_memfd(void *addr, unsigned long reserve, unsigned long len,
++			int automatic)
++{
++	unsigned long size = len - reserve;
++	unsigned char marker = 1;
++	int fd, err;
++
++	if (automatic && !ram_budget_ok(len)) {
++		os_info("UML memfd skipped: host memory budget\n");
++		return -ENOMEM;
++	}
++	fd = memfd_create("uml-ram", MFD_CLOEXEC | MFD_ALLOW_SEALING);
++	if (fd < 0) {
++		err = -errno;
++		goto fail;
++	}
++	if (ftruncate64(fd, len) ||
++	    fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)) {
++		err = -errno;
++		goto discard;
++	}
++	err = pwrite64(fd, &marker, 1, reserve);
++	if (err != 1) {
++		err = err < 0 ? -errno : -EIO;
++		goto discard;
++	}
++	err = os_map_memory(addr, fd, reserve, size, 1, 1, 1);
++	if (err)
++		goto discard;
++	err = os_drop_memory(addr, UM_KERN_PAGE_SIZE);
++	if (!err && (pread64(fd, &marker, 1, reserve) != 1 || marker))
++		err = -EIO;
++	if (!err) {
++		ram_is_shmem = 1;
++		return fd;
++	}
++	munmap(addr, size);
++discard:
++	close(fd);
++fail:
++	os_warn("UML memfd unavailable: errno=%d\n", -err);
++	return err;
++}
++
+ int os_drop_resident(void *addr, int length)
+ {
+ 	unsigned char state[1024];
+ 	int first = 0, last;
+@@ -147,8 +216,12 @@ int os_drop_resident(void *addr, int length)
+ 	if (mincore(addr, length, state))
+ 		return -errno;
+ 	for (int index = 0; index < pages; index++)
+ 		resident += state[index] & 1;
++	if (ram_is_shmem) {
++		err = os_drop_memory(addr, length);
++		return err ? err : resident * getpagesize();
++	}
+ 	if (!resident)
+ 		return 0;
+ 	while (!(state[first] & 1))
+ 		first++;

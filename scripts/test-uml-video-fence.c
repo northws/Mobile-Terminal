@@ -94,7 +94,8 @@ int main(void)
     int sockets[2];
     CHECK(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,sockets));
     struct frame invalid={.acquire=sockets[1]};
-    CHECK(transfer(&invalid,sockets[0])==-2);
+    struct video_sender sender={0};
+    CHECK(transfer(&invalid,sockets[0],&sender)==-2);
     AHardwareBuffer_Desc desc={.width=WIDTH,.height=HEIGHT,.layers=1,
         .format=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
         .usage=AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT|AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE|
@@ -113,7 +114,7 @@ int main(void)
         jlong frame=METHOD(acquireFrame)(NULL,NULL,reader,WIDTH,HEIGHT);
         CHECK(frame);
         produced[i]=((struct frame *)(uintptr_t)frame)->acquire>=0;
-        jlong result=METHOD(exchange)(NULL,NULL,frame,sockets[0]);
+        jlong result=exchange_frame(frame,sockets[0],&sender);
         int release=(int32_t)result;
         CHECK(release>=0 && valid_fence(release) && (fcntl(release,F_GETFD)&FD_CLOEXEC));
         CHECK((result>>32)==produced[i]);

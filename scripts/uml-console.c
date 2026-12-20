@@ -146,8 +146,11 @@ int main(int argc, char **argv) {
             break;
         }
         if (waited < 0 && errno != EINTR) return 1;
-        long long now = monotonic_milliseconds();
-        if (received_signal && !deadline) deadline = now + 5000;
+        long long now = 0;
+        if (deadline || received_signal) {
+            now = monotonic_milliseconds();
+            if (!deadline) deadline = now + 5000;
+        }
         if (deadline && now >= deadline) {
             if (received_signal) kill(-pid, SIGKILL);
             else forward_signal(SIGTERM);
@@ -191,10 +194,9 @@ int main(int argc, char **argv) {
             (void)read(wake_pipe[0], buffer, sizeof(buffer));
             check_child = 1;
         }
-        now = monotonic_milliseconds();
         if (hung_up && (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))) {
             input_closed = 1;
-            if (!deadline) deadline = now + UML_STDIN_GRACE_MS;
+            if (!deadline) deadline = monotonic_milliseconds() + UML_STDIN_GRACE_MS;
             continue;
         }
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -231,7 +233,7 @@ int main(int argc, char **argv) {
             input_closed = 1;
             input[0] = 4;
             length = 1;
-            if (!deadline) deadline = now + UML_STDIN_GRACE_MS;
+            if (!deadline) deadline = monotonic_milliseconds() + UML_STDIN_GRACE_MS;
         } else {
             end += (size_t)count;
         }

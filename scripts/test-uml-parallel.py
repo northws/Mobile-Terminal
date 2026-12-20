@@ -218,6 +218,8 @@ def main():
     parser.add_argument('--spin-us', type=int, choices=[0, 3, 10, 20, 50])
     parser.add_argument('--tune', type=int, choices=range(4), help='UML optimization mask for review comparisons')
     parser.add_argument('--mode', choices=['on', 'off', 'stock'], default='on')
+    parser.add_argument('--ram-backing', choices=['auto', 'file', 'memfd'],
+                        help='Select RAM backing and require the requested backend unless auto')
     parser.add_argument('--pin', action='store_true')
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument('--stress', action='store_true')
@@ -238,7 +240,7 @@ def main():
     args = parser.parse_args()
     if args.free_pages and (args.no_reclaim or args.mode == 'stock'):
         parser.error('--free-pages requires page reporting')
-    if args.mode == 'stock' and (args.no_adaptive_write or args.no_reclaim):
+    if args.mode == 'stock' and (args.no_adaptive_write or args.no_reclaim or args.ram_backing):
         parser.error('Memory policy overrides require a patched kernel')
     args.workload = args.workload or 'compute'
     active_workload = args.steady or args.workload
@@ -310,6 +312,8 @@ def main():
                 path = subprocess.check_output(['wslpath', '-w', path], text=True).strip()
             subprocess.run(adb + ['push', path, f'{remote}/{destination}'], check=True, stdout=subprocess.DEVNULL)
         option = '' if args.mode == 'stock' else f'parallel_stub={int(args.mode == "on")}'
+        if args.ram_backing:
+            option += f' uml_ram={args.ram_backing}'
         if args.tune is not None:
             option += f' uml_parallel_tune={args.tune}'
         if args.spin_us is not None:
@@ -358,6 +362,11 @@ exit "$status"'''
         if args.free_pages:
             result = 'reclaim PASS'
         required = ['Userspace mode: SECCOMP', f'test online={expected}', 'test status=0', 'reboot: Power down', result]
+        if args.ram_backing:
+            actual = [line for line in lines if line.startswith('UML RAM backing: ')]
+            allowed = ('file', 'memfd') if args.ram_backing == 'auto' else (args.ram_backing,)
+            if len(actual) != 1 or actual[0] not in {f'UML RAM backing: {mode}' for mode in allowed}:
+                raise SystemExit(f'Unexpected RAM backing for {args.ram_backing}: {actual}')
         pool = 'UML parallel stub: worker pool active'
         if args.mode != 'stock':
             required.append(f'UML CPUs online: {args.cpus}')

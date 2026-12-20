@@ -46,8 +46,25 @@ index 2f4434f..2690bf2 100644
  	napi_complete_done(napi, work_done);
  	return work_done;
  }
+diff --git a/arch/um/include/asm/mmu.h b/arch/um/include/asm/mmu.h
+index 4ffae8f..b4ee40d 100644
+--- a/arch/um/include/asm/mmu.h
++++ b/arch/um/include/asm/mmu.h
+@@ -20,10 +20,10 @@ typedef struct mm_context {
+ 	bool clear_holes;
+ 	bool syncing;
+ 	bool workers_quiet;
+ 	unsigned int revocations;
+-	unsigned long stop_seq;
+-	unsigned long stop_done;
++	unsigned int stop_seq;
++	unsigned int stop_done;
+ 
+ 	struct list_head list;
+ 
+ 	/* Address range in need of a TLB sync */
 diff --git a/arch/um/include/shared/skas/mm_id.h b/arch/um/include/shared/skas/mm_id.h
-index c1755ee..8bc7b2d 100644
+index c1755ee..7f35890 100644
 --- a/arch/um/include/shared/skas/mm_id.h
 +++ b/arch/um/include/shared/skas/mm_id.h
 @@ -21,10 +21,16 @@ struct stub_ranges {
@@ -77,15 +94,18 @@ index c1755ee..8bc7b2d 100644
  	unsigned int count;
  	struct stub_ranges dirty;
  	struct mm_id workers[];
-@@ -67,9 +74,11 @@ void interrupt_stub(struct mm_id *leader);
+@@ -65,11 +72,13 @@ int resume_worker(struct mm_id *leader, struct mm_id *worker);
+ int sync_worker_maps(struct mm_id *leader);
+ void interrupt_stub(struct mm_id *leader);
  int os_alarm_thread(int pid, int tid);
  int os_stop_workers(struct mm_id *leader, unsigned int *active);
- void os_wait_stub_stop(const unsigned long *done, unsigned long stop);
+-void os_wait_stub_stop(const unsigned long *done, unsigned long stop);
++void os_wait_stub_stop(const unsigned int *done, unsigned int stop);
  void os_terminate_stub(int pid, int reap);
 -void os_resume_worker(struct mm_id *worker);
 +int os_grant_worker(struct mm_id *worker);
 +void os_wake_worker(struct mm_id *worker);
-+void os_complete_stub_stop(unsigned long *done);
++void os_complete_stub_stop(unsigned int *done);
  int stub_queue_map(struct mm_id *id, unsigned long addr, unsigned long len,
  		   int prot, int fd, unsigned long long offset);
  int stub_queue_unmap(struct mm_id *id, unsigned long addr, unsigned long len);
@@ -162,7 +182,7 @@ index 3f7b488..8c64ede 100644
  struct worker_idle_state {
  	bool armed;
 diff --git a/arch/um/kernel/skas/mmu.c b/arch/um/kernel/skas/mmu.c
-index 9ba8fd0..60416ff 100644
+index 9ba8fd0..9efd8c9 100644
 --- a/arch/um/kernel/skas/mmu.c
 +++ b/arch/um/kernel/skas/mmu.c
 @@ -73,14 +73,21 @@ void exit_turnstile(struct mm_id *mm_id)
@@ -173,7 +193,7 @@ index 9ba8fd0..60416ff 100644
 +struct um_grant {
 +	spinlock_t lock;
 +	unsigned int holdoff;
-+	unsigned long stop;
++	unsigned int stop;
 +} ____cacheline_aligned_in_smp;
 +
  static void free_stub_pool(struct stub_pool *pool)
@@ -203,6 +223,17 @@ index 9ba8fd0..60416ff 100644
  						       ilog2(STUB_DATA_PAGES));
  			if (!worker->stack)
  				goto out_free;
+@@ -307,9 +318,9 @@ static void record_dirty_range(struct stub_ranges *ranges, unsigned long start,
+ void um_tlb_mark_range(struct mm_struct *mm, unsigned long start,
+ 		       unsigned long end, bool invalidate)
+ {
+ 	struct mm_context *ctx = &mm->context;
+-	unsigned long seq = 0;
++	unsigned int seq = 0;
+ 	bool send = false, wait = false, reuse = false, wake;
+ 	unsigned long long locked = 0, stopping;
+ 	unsigned int active = 0;
+ 	int err;
 @@ -339,9 +350,9 @@ void um_tlb_mark_range(struct mm_struct *mm, unsigned long start,
  		} else {
  			wait = true;
@@ -294,8 +325,8 @@ index 9ba8fd0..60416ff 100644
 +		if (READ_ONCE(leader->pid) < 2)
 +			return -ESRCH;
 +		if (smp_load_acquire(&ctx->revocations) || smp_load_acquire(&ctx->workers_quiet) ||
-+		    smp_load_acquire(&ctx->syncing) ||
-+		    READ_ONCE(ctx->sync_tlb_range_to))
++		    smp_load_acquire(&ctx->sync_tlb_range_to) ||
++		    smp_load_acquire(&ctx->syncing))
 +			return -EAGAIN;
 +		if (data->burst_ticks && grant->stop != READ_ONCE(ctx->stop_seq)) {
 +			grant->stop = READ_ONCE(ctx->stop_seq);
@@ -376,9 +407,20 @@ index 2fd8603..42e1e97 100644
  		res = syscall_handler(d, fd_map, num_fds);
  
 diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
-index 76ad024..cfa7537 100644
+index 76ad024..f89941e 100644
 --- a/arch/um/kernel/tlb.c
 +++ b/arch/um/kernel/tlb.c
+@@ -275,9 +275,9 @@ static bool take_worker_ranges(struct mm_context *ctx, struct vm_ops *ops,
+ 	}
+ 	dirty->count = 0;
+ 	ctx->rebuild = false;
+ 	ctx->clear_holes = false;
+-	WRITE_ONCE(ctx->sync_tlb_range_to, 0);
++	smp_store_release(&ctx->sync_tlb_range_to, 0);
+ 	return true;
+ }
+ 
+ static void wait_for_revocation(struct mm_context *ctx)
 @@ -341,9 +341,9 @@ int um_tlb_sync_workers(struct mm_struct *mm)
  	struct vm_ops ops = { .mm_idp = &ctx->id, .mmap = stub_queue_map,
  			      .unmap = stub_queue_unmap, .bounded = true };
@@ -521,7 +563,7 @@ index 1598b9d..e387df4 100644
  	/* Batch is in an error state; report no room. */
  	if (used < 0 || used >= capacity)
 diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
-index 23073d2..dc716c6 100644
+index 23073d2..7a7e20a 100644
 --- a/arch/um/os-Linux/skas/process.c
 +++ b/arch/um/os-Linux/skas/process.c
 @@ -183,8 +183,10 @@ int os_alarm_thread(int pid, int tid)
@@ -560,19 +602,20 @@ index 23073d2..dc716c6 100644
  	return 0;
  }
  
- void os_wait_stub_stop(const unsigned long *done, unsigned long stop)
+-void os_wait_stub_stop(const unsigned long *done, unsigned long stop)
++void os_wait_stub_stop(const unsigned int *done, unsigned int stop)
++{
++	struct timespec timeout = { .tv_nsec = 50000000 };
++	unsigned int value;
++
++	while ((value = __atomic_load_n(done, __ATOMIC_ACQUIRE)) != stop)
++		syscall(__NR_futex, done, FUTEX_WAIT, value, &timeout, NULL, 0);
++}
++
++void os_complete_stub_stop(unsigned int *done)
  {
 -	while (__atomic_load_n(done, __ATOMIC_ACQUIRE) != stop)
 -		syscall(__NR_sched_yield);
-+	struct timespec timeout = { .tv_nsec = 50000000 };
-+	unsigned long value;
-+
-+	while ((value = __atomic_load_n(done, __ATOMIC_ACQUIRE)) != stop)
-+		syscall(__NR_futex, done, FUTEX_WAIT, (unsigned int)value, &timeout, NULL, 0);
-+}
-+
-+void os_complete_stub_stop(unsigned long *done)
-+{
 +	syscall(__NR_futex, done, FUTEX_WAKE, __INT_MAX__, NULL, NULL, 0);
  }
  
@@ -592,7 +635,7 @@ index 23073d2..dc716c6 100644
 +{
 +	struct stub_data *data = (void *)worker->stack;
 +
-+	CATCH_EINTR(syscall(__NR_futex, &data->futex, FUTEX_WAKE, 1, NULL, NULL, 0));
++	CATCH_EINTR(syscall(__NR_futex, &data->futex, FUTEX_WAKE, __INT_MAX__, NULL, NULL, 0));
  }
  
  static void record_seccomp_wait(struct stub_data *data, unsigned int spin,
@@ -848,10 +891,20 @@ index 35f8e4b..801332f 100644
  }
  
 diff --git a/fs/hostfs/hostfs_kern.c b/fs/hostfs/hostfs_kern.c
-index 2f02044..27adb94 100644
+index 2f02044..ce2d891 100644
 --- a/fs/hostfs/hostfs_kern.c
 +++ b/fs/hostfs/hostfs_kern.c
-@@ -268,27 +268,73 @@ static const struct super_operations hostfs_sbops = {
+@@ -5,8 +5,9 @@
+  * Ported the filesystem routines to 2.5.
+  * 2003-02-10 Petr Baudis <pasky@ucw.cz>
+  */
+ 
++#include <linux/sizes.h>
+ #include <linux/fs.h>
+ #include <linux/dirent.h>
+ #include <linux/magic.h>
+ #include <linux/module.h>
+@@ -268,27 +269,74 @@ static const struct super_operations hostfs_sbops = {
  	.statfs		= hostfs_statfs,
  	.show_options	= hostfs_show_options,
  };
@@ -860,8 +913,9 @@ index 2f02044..27adb94 100644
 +	struct mutex lock;
 +	loff_t pos;
 +	int fd, offset, length;
-+	char buffer[16384];
++	char buffer[16320];
 +};
++static_assert(sizeof(struct hostfs_cursor) <= SZ_16K);
 +
 +static int hostfs_dir_release(struct inode *inode, struct file *file)
 +{
@@ -938,7 +992,7 @@ index 2f02044..27adb94 100644
  			struct linux_dirent64 *d = (void *)(buf + off);
  			size_t len, room;
  
-@@ -305,15 +351,14 @@ static int hostfs_readdir(struct file *file, struct dir_context *ctx)
+@@ -305,15 +353,14 @@ static int hostfs_readdir(struct file *file, struct dir_context *ctx)
  			}
  			if (!dir_emit(ctx, d->d_name, len, d->d_ino, d->d_type))
  				goto out;
@@ -956,7 +1010,7 @@ index 2f02044..27adb94 100644
  }
  
  static int hostfs_open(struct inode *ino, struct file *file)
-@@ -413,8 +458,9 @@ static const struct file_operations hostfs_file_fops = {
+@@ -413,8 +460,9 @@ static const struct file_operations hostfs_file_fops = {
  
  static const struct file_operations hostfs_dir_fops = {
  	.llseek		= generic_file_llseek,

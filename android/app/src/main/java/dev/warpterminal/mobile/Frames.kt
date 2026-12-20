@@ -16,6 +16,7 @@ import org.json.JSONObject
 internal const val PROTOCOL_VERSION = 2
 internal const val JSON_FRAME = 0
 internal const val TERMINAL_FRAME = 1
+private const val BATCH_BYTES = 72 * 1024
 private const val FRAME_LIMIT = 256 * 1024
 
 internal sealed interface BackendEvent {
@@ -47,22 +48,32 @@ private fun decodeEvent(data: ByteArray): BackendEvent {
         reader.beginObject()
         while (reader.hasNext()) {
             val key = reader.nextName()
-            if (reader.peek() == JsonToken.NULL) {
+            val token = reader.peek()
+            if (token == JsonToken.NULL) {
                 reader.nextNull()
                 continue
             }
-            when (key) {
-                "type" -> type = reader.nextString()
-                "text" -> text = reader.nextString()
-                "foreground" -> foreground = reader.nextLong().toInt()
-                "bold" -> bold = reader.nextBoolean()
-                "command" -> command = reader.nextString()
-                "id" -> id = reader.nextLong()
-                "operation" -> operation = reader.nextString()
-                "column" -> column = reader.nextInt()
-                "directory" -> directory = reader.nextString()
-                "code" -> code = reader.nextInt()
-                "alternate" -> alternate = reader.nextBoolean()
+            when (token) {
+                JsonToken.STRING -> when (key) {
+                    "type" -> type = reader.nextString()
+                    "text" -> text = reader.nextString()
+                    "command" -> command = reader.nextString()
+                    "operation" -> operation = reader.nextString()
+                    "directory" -> directory = reader.nextString()
+                    else -> reader.skipValue()
+                }
+                JsonToken.NUMBER -> when (key) {
+                    "foreground" -> foreground = reader.nextString().toLongOrNull()?.toInt()
+                    "id" -> id = reader.nextString().toLongOrNull() ?: 0L
+                    "column" -> column = reader.nextString().toIntOrNull() ?: 0
+                    "code" -> code = reader.nextString().toIntOrNull()
+                    else -> reader.skipValue()
+                }
+                JsonToken.BOOLEAN -> when (key) {
+                    "bold" -> bold = reader.nextBoolean()
+                    "alternate" -> alternate = reader.nextBoolean()
+                    else -> reader.skipValue()
+                }
                 else -> reader.skipValue()
             }
         }
@@ -112,7 +123,7 @@ internal fun DataOutputStream.writeEvent(type: String, modify: JSONObject.() -> 
 }
 
 private class FrameBuffer(private val source: InputStream) : InputStream() {
-    private val buf = ByteArray(65536)
+    private val buf = ByteArray(128 * 1024)
     private var count = 0
     private var pos = 0
 
@@ -177,7 +188,7 @@ internal suspend fun DataInputStream.readBatches(deliver: suspend (List<BackendE
             var frames = 0
             var start = 0L
             do {
-                val terminal = buffer.terminalBatch(128 - frames, 32768 - bytes)
+                val terminal = buffer.terminalBatch(128 - frames, BATCH_BYTES - bytes)
                 if (terminal == null) {
                     val frame = source.readFrame() ?: return
                     if (batch.isEmpty()) start = System.nanoTime()
@@ -190,7 +201,7 @@ internal suspend fun DataInputStream.readBatches(deliver: suspend (List<BackendE
                     frames += buffer.merged
                     bytes += terminal.size + buffer.merged * 5
                 }
-            } while (frames < 128 && bytes < 32768 && System.nanoTime() - start < 2_000_000 &&
+            } while (frames < 128 && bytes < BATCH_BYTES && System.nanoTime() - start < 2_000_000 &&
                 buffer.completeSize() != 0)
         } finally {
             if (batch.isNotEmpty()) deliver(batch)

@@ -29,17 +29,17 @@
 +      struct pipe_screen *pipe_screen = screen->base.screen;
 +      bool direct = loader && loader->wayland && drawable->stvis.samples <= 1 &&
 +                    pipe_screen->get_param(pipe_screen, PIPE_CAP_VENDOR_ID) == 0x1af4;
-+      if (drawable->throttle_fence) {
-+         pipe_screen->fence_finish(pipe_screen, ctx->st->pipe,
-+                                   drawable->throttle_fence, PIPE_TIMEOUT_INFINITE);
-+         pipe_screen->fence_reference(pipe_screen, &drawable->throttle_fence, NULL);
-+      }
 +      if (!direct && fence)
 +         pipe_screen->fence_finish(pipe_screen, ctx->st->pipe, fence, PIPE_TIMEOUT_INFINITE);
 +      drawable->uml_swapping = true;
 +      drawable->uml_committed = false;
        drisw_copy_to_front(ctx->st->pipe, dPriv, ptex);
 +      drawable->uml_swapping = false;
++      if (drawable->throttle_fence) {
++         pipe_screen->fence_finish(pipe_screen, ctx->st->pipe,
++                                   drawable->throttle_fence, PIPE_TIMEOUT_INFINITE);
++         pipe_screen->fence_reference(pipe_screen, &drawable->throttle_fence, NULL);
++      }
 +      if (direct && drawable->uml_committed)
 +         drawable->throttle_fence = fence;
 +      else {

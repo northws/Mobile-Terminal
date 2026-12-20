@@ -37,17 +37,13 @@ done
 
 checkout uml-kernel "$UML_KERNEL_REPO" "$kernel_revision"
 checkout umnetx "$UMNETX_REPO" "$net_revision"
-kernel_patches=("$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents,uml-sync-file,uml-vgem-syncobj,uml-parallel-stub,uml-host-maps,uml-memory}.patch)
-perf_patch="$root/upstream/uml-runtime-perf.patch"
-if ! cat "${kernel_patches[@]}" "$perf_patch" | git -C "$kernel_repo" apply --reverse --check 2>/dev/null; then
-    if ! cat "${kernel_patches[@]}" | git -C "$kernel_repo" apply --reverse --check 2>/dev/null; then
-        for kernel_patch in "${kernel_patches[@]}"; do
-            if ! git -C "$kernel_repo" apply --reverse --check "$kernel_patch" 2>/dev/null; then
-                git -C "$kernel_repo" apply "$kernel_patch"
-            fi
-        done
-    fi
-    git -C "$kernel_repo" apply "$perf_patch"
+kernel_patches=("$root/upstream/"{uml-arm64-user-pc,uml-vector-napi,uml-exchange-owner,uml-hostfs-getdents,uml-sync-file,uml-vgem-syncobj,uml-parallel-stub,uml-host-maps,uml-memory,uml-runtime-perf,uml-ram-backing}.patch)
+applied=${#kernel_patches[@]}
+while (( applied )) && ! cat "${kernel_patches[@]:0:applied}" | git -C "$kernel_repo" apply --reverse --check 2>/dev/null; do
+    applied=$((applied - 1))
+done
+if (( applied < ${#kernel_patches[@]} )); then
+    cat "${kernel_patches[@]:applied}" | git -C "$kernel_repo" apply
 fi
 mkdir -p "$uml_build/kernel" "$uml_output" "$artifacts/android-assets/generated/uml" \
     "$artifacts/android-libs/arm64-v8a"

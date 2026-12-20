@@ -123,7 +123,6 @@ impl Terminal {
             self.events.push(Event::StatusLine { text: text.map(str::to_owned) });
         }
         for event in self.events.drain(..) {
-            self.encoded.clear();
             if let Event::Output { text, foreground, bold } = event {
                 #[derive(Serialize)]
                 struct Output<'text> {
@@ -132,15 +131,26 @@ impl Terminal {
                     foreground: Option<u32>,
                     bold: bool,
                 }
-                serde_json::to_writer(&mut self.encoded, &Output {
-                    r#type: "output", text: &self.text[text], foreground, bold,
-                })?;
+                let mut remaining = &self.text[text];
+                while !remaining.is_empty() {
+                    let mut end = remaining.len().min(32 * 1024);
+                    while !remaining.is_char_boundary(end) { end -= 1; }
+                    self.encoded.clear();
+                    serde_json::to_writer(&mut self.encoded, &Output {
+                        r#type: "output", text: &remaining[..end], foreground, bold,
+                    })?;
+                    protocol::write(writer, protocol::JSON, &self.encoded)?;
+                    remaining = &remaining[end..];
+                }
             } else {
+                self.encoded.clear();
                 serde_json::to_writer(&mut self.encoded, &event)?;
+                protocol::write(writer, protocol::JSON, &self.encoded)?;
             }
-            protocol::write(writer, protocol::JSON, &self.encoded)?;
         }
         self.text.clear();
+        if self.text.capacity() > 64 * 1024 { self.text = String::new(); }
+        if self.encoded.capacity() > 64 * 1024 { self.encoded = Vec::new(); }
         self.text_start = 0;
         Ok(())
     }
@@ -196,7 +206,7 @@ impl Handler for Terminal {
     }
 
     fn put_tab(&mut self, count: u16) {
-        for _ in 0..count { self.input('\t'); }
+        for _ in 0..count.min(500) { self.input('\t'); }
     }
 
     fn backspace(&mut self) {
@@ -388,6 +398,27 @@ mod tests {
             assert_eq!(result, "a\nb\ncXY\n");
             assert_eq!(edits, 1 + usize::from(i > 0 && raw[i-1] == b'\r' && raw.get(i) == Some(&b'\n')));
         }
+    }
+
+    #[test]
+    fn large_escaped_output_keeps_utf8_and_style() {
+        let mut terminal = Terminal::new(SessionId::from(1u64), 24);
+        terminal.active = true;
+        terminal.bold = true;
+        terminal.put_tab(u16::MAX);
+        let expected = "\t".repeat(500) + &"\u{1}".repeat(32267) + &"中文🙂".repeat(24000);
+        terminal.text.push_str(&expected[500..]);
+        let mut frames = Vec::new();
+        terminal.send_events(&mut frames).unwrap();
+        assert!(terminal.text.capacity() <= 65536 && terminal.encoded.capacity() <= 65536);
+        let mut bytes = frames.as_slice();
+        let mut actual = String::new();
+        while let Some((_, body)) = protocol::read(&mut bytes).unwrap() {
+            let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(event["bold"], true);
+            actual.push_str(event["text"].as_str().unwrap());
+        }
+        assert_eq!(actual, expected);
     }
 
     #[test]

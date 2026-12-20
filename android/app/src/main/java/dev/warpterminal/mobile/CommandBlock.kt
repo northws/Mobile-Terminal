@@ -236,6 +236,7 @@ internal class CommandBlock(val id: Int, val command: String, private val batche
             offset = end
         }
         if (remaining > 0) {
+            if (!truncated) pendingRevision = true
             truncated = true
             // A discarded LF still ends the visible line. Later CR/erase
             // events belong to a different line and must not edit history.

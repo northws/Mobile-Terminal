@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
-case ${1:-} in
-    ''|--throughput) mode=throughput ;;
+case ${1---throughput} in
+    --throughput) mode=throughput ;;
     --interactive) mode=interactive ;;
     *) echo 'Usage: uml-jobs [--throughput|--interactive]' >&2; exit 2 ;;
 esac
@@ -9,7 +9,8 @@ esac
 cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
 budget=${UML_JOB_MIB:-256}
 [[ $budget =~ ^[1-9][0-9]{0,5}$ ]] || { echo 'Invalid UML_JOB_MIB' >&2; exit 2; }
-read -r command_line </proc/cmdline
+command_line=
+read -r command_line </proc/cmdline || true
 limit=$cpus
 if [[ $command_line =~ (^|[[:space:]])uml_host_cpus=([1-9][0-9]{0,2})($|[[:space:]]) ]]; then
     limit=${BASH_REMATCH[2]}

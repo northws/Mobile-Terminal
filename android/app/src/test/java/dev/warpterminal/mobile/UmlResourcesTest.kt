@@ -42,6 +42,20 @@ class UmlResourcesTest {
         assertTrue(limits.accepts(UmlResources(4, 3073, 256)))
     }
 
+    @Test fun selectsBackingAtBootAndAllowsCompatibilityMode() {
+        val restored = limits.restore(4, 4096, null, 16, true)
+        assertTrue(restored.preferSharedRam)
+        assertEquals(listOf("ncpus=4", "mem=4096M", "parallel_stub=1"), restored.kernelArgs)
+        val file = limits.restore(4, 4096, null, 16, true, preferSharedRam = false)
+        assertEquals(listOf("ncpus=4", "mem=4096M", "uml_ram=file", "parallel_stub=1"), file.kernelArgs)
+        val boot = "Userspace mode: SECCOMP\nUML CPUs online: 4\n"
+        assertNull(UmlBootStatus.parse(boot)?.ram)
+        assertNull(UmlBootStatus.parse("UML RAM backing: memfd\n"))
+        assertNull(UmlBootStatus.parse(boot + "UML RAM backing: mem")?.ram)
+        assertEquals("memfd", UmlBootStatus.parse(boot + "UML RAM backing: memfd\r\n")?.ram)
+        assertEquals("file", UmlBootStatus.parse(boot + "UML memfd unavailable: errno=13\nUML RAM backing: file\n")?.ram)
+    }
+
     @Test fun migratesLegacySizesAndBoundsRestoredValues() {
         assertEquals(UmlResources(), limits.restore(null, null, null))
         assertEquals(1024, limits.restore(null, null, "ONE").memoryMiB)

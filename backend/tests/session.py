@@ -42,6 +42,7 @@ class Terminal:
             return data
 
         size = struct.unpack(">I", take(4))[0]
+        assert 1 <= size <= 256 * 1024, size
         body = take(size)
         return json.loads(body[1:]) if body[0] == 0 else None
 
@@ -83,6 +84,10 @@ def main(executable):
                 assert terminal.until("prompt")[-1]["directory"] == directory
             assert second.command("printf '%s\\n' \"$HOME\"; cd ~; pwd").splitlines() == [home, home]
             assert first.command("printf '你好\\n' | cat") == "你好\n"
+            tabs = first.command(r"printf '\033[65535I\033[65535I\033[65535Istill\tready'")
+            assert tabs == "still\tready", len(tabs)
+            output = first.command(r"printf '\033[?2026h'; printf '%0300000d' 0; printf '\033[?2026l'")
+            assert output == "0" * 300000, len(output)
             assert first.command("seq 1 10000") == "".join(f"{i}\n" for i in range(1, 10001))
             first.command("false", 1)
             first.command("mkdir -p nested && cd nested && export WARP_TEST=one")

@@ -26,6 +26,7 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
     var memory by rememberSaveable(saved, running) { mutableStateOf(saved.memoryMiB.toString()) }
     var disk by rememberSaveable(saved, running) { mutableStateOf(saved.diskGiB.toString()) }
     var parallel by rememberSaveable(saved, running) { mutableStateOf(saved.parallelStub) }
+    var sharedRam by rememberSaveable(saved, running) { mutableStateOf(saved.preferSharedRam) }
     val count = limits.number(cpus, limits.cpuRange)
     val canParallel = count != null && count in parallelCpuRange
     val mib = limits.number(memory, limits.memoryRange)
@@ -71,17 +72,27 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
                 limits.cpuRange.last >= 4 -> "建议先试 4 核。并行会增加内存占用，仅用于可信程序。"
                 else -> "并行会增加内存占用，仅用于可信程序。"
             }) { parallel = it }
+        SwitchSetting("优先使用共享内存", sharedRam, editable,
+            if (sharedRam) "减少反复写入时的磁盘回写。启动时内存不足或设备不支持会改用临时文件。"
+            else "使用临时文件作为内存后备。") { sharedRam = it }
         if (running) {
-            val status by produceState<UmlCpuStatus?>(null, uml, saved) {
+            val status by produceState<UmlBootStatus?>(null, uml, saved) {
                 while (uml.running()) {
-                    val snapshot = uml.cpuStatus()
-                    value = snapshot
+                    val boot = uml.bootStatus()
+                    value = boot
+                    val snapshot = boot?.cpu
                     if (snapshot != null && (!saved.parallelStub || snapshot.online == 1 || snapshot.workerStarted ||
                             snapshot.fallback)) break
                     delay(2000)
                 }
             }
-            status?.let { actual ->
+            status?.let { boot ->
+                val actual = boot.cpu
+                val ram = when (boot.ram) {
+                    "memfd" -> "，共享内存 (memfd)"
+                    "file" -> "，临时文件后备"
+                    else -> ""
+                }
                 val detail = when {
                     actual.mode == "ptrace" -> "，仅支持单核"
                     !saved.parallelStub -> ""
@@ -90,7 +101,7 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
                     actual.workerStarted -> "，已启动并行线程池"
                     else -> "，尚未检测到并行线程池"
                 }
-                Text("本次启动：${actual.online} 核在线，${actual.mode}$detail", style = MaterialTheme.typography.bodyMedium)
+                Text("本次启动：${actual.online} 核在线，${actual.mode}$detail$ram", style = MaterialTheme.typography.bodyMedium)
             }
         }
         val hint = when {
@@ -102,6 +113,6 @@ internal fun UmlResourceFields(uml: UmlEnvironment, enabled: Boolean = true,
         Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (uml.growthFailed) Text("上次扩容未完成，请检查可用空间后重启 UML。", color = MaterialTheme.colorScheme.error)
         actions(if (count != null && mib != null && gib != null)
-            UmlResources(count, mib, gib, parallel && canParallel) else null)
+            UmlResources(count, mib, gib, parallel && canParallel, sharedRam) else null)
     }
 }

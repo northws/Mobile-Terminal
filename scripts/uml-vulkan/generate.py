@@ -755,17 +755,18 @@ class Generator:
                              f'    uint64_t part = {limit};',
                              f'    VkResult result = slice_{cmd}({args[:-7]}part);',
                              '    if (result != VK_TIMEOUT || left <= part) return result;',
-                             *(['    if (atomic_load_explicit(&lock_waiters, memory_order_relaxed)) sched_yield();',
-                                '    if (timeout == UINT64_MAX) continue;'] if cmd == 'vkWaitForFences' else []),
                              '    uint64_t elapsed = timeout == UINT64_MAX ? 0 : now_ns() - start;',
                              '    if (elapsed >= timeout) return VK_TIMEOUT;',
                              '    left = timeout - elapsed;',
-                             *(['    nanosleep(&(struct timespec){.tv_nsec=left < delay ? left : delay}, NULL);',
-                             '    if (delay < 2000000) delay = delay == 200000 ? 500000 : delay * 2;',
+                             *(['    atomic_thread_fence(memory_order_seq_cst);',
+                                '    if (!atomic_load_explicit(&lock_waiters, memory_order_seq_cst)) continue;',
+                                '    uint64_t delay = 200000;'] if cmd == 'vkWaitForFences' else []),
+                             '    nanosleep(&(struct timespec){.tv_nsec=left < delay ? left : delay}, NULL);',
+                             *(['    if (delay < 2000000) delay = delay == 200000 ? 500000 : delay * 2;'] if cmd == 'vkWaitSemaphores' else []),
                              '    if (timeout == UINT64_MAX) continue;',
                              '    elapsed = now_ns() - start;',
                              '    if (elapsed >= timeout) return VK_TIMEOUT;',
-                             '    left = timeout - elapsed;'] if cmd == 'vkWaitSemaphores' else []), '}', '}'])
+                             '    left = timeout - elapsed;', '}', '}'])
         self.calls.append('\n    '.join(body))
 
     def generate(self):

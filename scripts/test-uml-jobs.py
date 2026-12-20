@@ -18,8 +18,8 @@ class UmlJobsTest(unittest.TestCase):
         probe.chmod(0o700)
 
     def jobs(self, *args, cpus=8, cmdline="root=/dev/ubda uml_host_cpus=6 quiet", memory=4096,
-             budget="", pressure=None, status=0):
-        (self.root / "cmdline").write_text(cmdline + "\n")
+             budget="", pressure=None, status=0, newline=True):
+        (self.root / "cmdline").write_text(cmdline + ("\n" if newline else ""))
         (self.root / "meminfo").write_text(f"MemAvailable: {memory * 1024} kB\n")
         psi = self.root / "pressure/cpu"
         if pressure is None:
@@ -43,6 +43,10 @@ class UmlJobsTest(unittest.TestCase):
         self.assertEqual(8, self.jobs(cmdline=""))
         self.assertEqual(8, self.jobs(cmdline="nouml_host_cpus=1 uml_host_cpus=2bad"))
 
+    def test_unterminated_cmdline(self):
+        self.assertEqual(8, self.jobs(cmdline="", newline=False))
+        self.assertEqual(5, self.jobs(cmdline="uml_host_cpus=3", newline=False))
+
     def test_interactive(self):
         self.assertEqual(5, self.jobs("--interactive"))
         self.assertEqual(5, self.jobs("--interactive", pressure="19.99"))
@@ -58,6 +62,7 @@ class UmlJobsTest(unittest.TestCase):
     def test_invalid_inputs(self):
         for budget in ("0", "-1", "1+1", "1M", "99999999999"):
             self.jobs(budget=budget, status=2)
+        self.jobs("", status=2)
         self.jobs("--bad", status=2)
         self.jobs("--interactive", "--throughput", status=2)
 

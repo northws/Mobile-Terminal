@@ -11,6 +11,7 @@ import android.util.LruCache
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -22,27 +23,37 @@ import org.json.JSONArray
 internal val umlDesktopKey = Regex("[0-9a-f]{64}")
 
 internal class UmlDesktop(private val file: File) {
-    private var previous: Triple<Long, Long, Long>? = null
+    private data class Stamp(val inode: Long, val seconds: Long, val nanos: Long, val size: Long, val revision: Long)
+    private val revision = java.util.concurrent.atomic.AtomicLong()
+    private var previous: Stamp? = null
     private var apps = emptyList<LinuxApp>()
     private val lock = Mutex()
     val icons = LruCache<String, Bitmap>(64)
 
     fun updates() = callbackFlow {
-        val watcher = object : FileObserver(requireNotNull(file.parentFile), FileObserver.MOVED_TO or FileObserver.DELETE or FileObserver.CLOSE_WRITE) {
+        val parent = requireNotNull(file.parentFile)
+        check(parent.isDirectory || parent.mkdirs() || parent.isDirectory)
+        val mask = FileObserver.MOVED_TO or FileObserver.MOVED_FROM or FileObserver.DELETE or FileObserver.CLOSE_WRITE
+        val watcher = object : FileObserver(parent, mask) {
             override fun onEvent(event: Int, path: String?) {
-                if (path == file.name) trySend(Unit)
+                if (path == file.name || event and 0x4000 != 0) {
+                    revision.incrementAndGet()
+                    trySend(Unit)
+                }
             }
         }
         watcher.startWatching()
+        revision.incrementAndGet()
         trySend(Unit)
         awaitClose { watcher.stopWatching() }
-    }.conflate()
+    }.conflate().flowOn(Dispatchers.IO)
 
     suspend fun snapshot(): List<LinuxApp> = withContext(Dispatchers.IO) {
         lock.withLock { read() }
     }
 
     private fun read(): List<LinuxApp> {
+        val version = revision.get()
         val fd = try {
             Os.open(file.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0)
         } catch (error: ErrnoException) {
@@ -54,7 +65,7 @@ internal class UmlDesktop(private val file: File) {
         try {
             val stat = Os.fstat(fd)
             require(OsConstants.S_ISREG(stat.st_mode) && stat.st_size in 2L..8L * 1024 * 1024)
-            val stamp = Triple(stat.st_ino, stat.st_mtime, stat.st_size)
+            val stamp = Stamp(stat.st_ino, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_size, version)
             if (stamp == previous) return apps
             val bytes = ByteArray(stat.st_size.toInt())
             java.io.DataInputStream(FileInputStream(fd)).use { it.readFully(bytes) }

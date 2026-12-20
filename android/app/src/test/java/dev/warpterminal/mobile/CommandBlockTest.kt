@@ -185,8 +185,10 @@ class CommandBlockTest {
         val line = CommandBlock(2, "long")
         repeat(1024) { line.append(Output("x".repeat(64), null, false)) }
         assertTrue(!line.truncated)
+        val beforeSeal = line.outputRevision
         line.append(Output("\n", null, false))
         assertTrue(line.truncated)
+        assertTrue(line.outputRevision > beforeSeal)
         line.editLine("column", 0)
         line.editLine("clear_right", 0)
         line.append(Output("next", null, false))

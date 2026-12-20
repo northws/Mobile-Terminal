@@ -472,7 +472,7 @@ class TerminalService : Service() {
         selectTab(tab.id)
         interrupted = false
         recordActive()
-        val earlyShell = backendChoice == LinuxBackendChoice.TAWCROOT && app == null
+        val earlyShell = backendChoice == LinuxBackendChoice.TAWCROOT && app == null && graphics.displayReady
         if (earlyShell) tab.start()
         scope.launch {
             if (backendChoice == LinuxBackendChoice.TAWCROOT) {
@@ -866,8 +866,11 @@ internal class TerminalTab(
         }
         try {
             withContext(Dispatchers.Main.immediate) {
-                var start = System.nanoTime()
+                var busyNs = 0L
+                var finished = 0L
                 for (frames in batches) {
+                    val started = System.nanoTime()
+                    if (started - finished >= 1_000_000) busyNs = 0L
                     var dirty = false
                     for (frame in frames) {
                         receive(frame)
@@ -875,9 +878,11 @@ internal class TerminalTab(
                     }
                     if (!rawConsole) blocks.lastOrNull()?.publish()
                     if (dirty) redraw()
-                    if (System.nanoTime() - start >= 7_000_000) {
+                    finished = System.nanoTime()
+                    busyNs += finished - started
+                    if (busyNs >= 7_000_000) {
                         delay(1)
-                        start = System.nanoTime()
+                        busyNs = 0L
                     }
                 }
             }
@@ -897,6 +902,7 @@ internal class TerminalTab(
         when (event) {
             is BackendEvent.Terminal -> emulator.append(event.data, event.data.size)
             is BackendEvent.Started -> {
+                blocks.lastOrNull()?.publish()
                 ready = false
                 replyDraft = ""
                 statusLine = null

@@ -17,12 +17,25 @@ internal data class UmlCpuStatus(val online: Int, val mode: String, val workerSt
     }
 }
 
+internal data class UmlBootStatus(val cpu: UmlCpuStatus, val ram: String?) {
+    companion object {
+        fun parse(log: String): UmlBootStatus? {
+            val cpu = UmlCpuStatus.parse(log) ?: return null
+            val ram = log.lineSequence().firstOrNull { it.startsWith("UML RAM backing: ") }
+                ?.substringAfter(": ")?.takeIf { it == "file" || it == "memfd" }
+            return UmlBootStatus(cpu, ram)
+        }
+    }
+}
+
 internal data class UmlResources(
     val cpus: Int = 1, val memoryMiB: Int = 2048, val diskGiB: Int = 16, val parallelStub: Boolean = false,
+    val preferSharedRam: Boolean = true,
 ) {
     val kernelArgs get() = buildList {
         add("ncpus=$cpus")
         add("mem=${memoryMiB}M")
+        if (!preferSharedRam) add("uml_ram=file")
         if (parallelStub && cpus in parallelCpuRange) add("parallel_stub=1")
     }
 }
@@ -37,7 +50,7 @@ internal class UmlLimits(processors: Int, physicalMiB: Int) {
             (!resources.parallelStub || resources.cpus in parallelCpuRange)
 
     fun restore(cpus: Int?, memoryMiB: Int?, legacy: String?, diskGiB: Int = 16,
-        parallelStub: Boolean = false): UmlResources {
+        parallelStub: Boolean = false, preferSharedRam: Boolean = true): UmlResources {
         val previous = when (legacy) {
             "ONE" -> 1024
             "FOUR" -> 4096
@@ -45,7 +58,8 @@ internal class UmlLimits(processors: Int, physicalMiB: Int) {
         }
         val count = (cpus ?: 1).coerceIn(cpuRange)
         return UmlResources(count, (memoryMiB ?: previous).coerceIn(memoryRange),
-            diskGiB.takeIf { it in diskRange } ?: diskRange.first, parallelStub && count in parallelCpuRange)
+            diskGiB.takeIf { it in diskRange } ?: diskRange.first, parallelStub && count in parallelCpuRange,
+            preferSharedRam)
     }
 
     fun number(text: String, range: IntRange): Int? =

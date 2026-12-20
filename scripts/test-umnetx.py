@@ -122,6 +122,16 @@ def check_udp_fairness(guest, port):
         print('umnetx handled private TCP during a silent UDP request and reused the UDP mapping')
 
 
+def check_backpressure(guest):
+    packet = guest_packet(4051, 2)
+    guest.settimeout(3)
+    for _ in range(1200):
+        guest.sendall(packet)
+    for _ in range(1200):
+        assert guest.recv(2048)[47] & 4
+    print('umnetx recovered after a burst of queued guest replies')
+
+
 def cpu_seconds(process):
     fields = Path(f'/proc/{process.pid}/stat').read_text().split()
     return (int(fields[13]) + int(fields[14])) / os.sysconf('SC_CLK_TCK')
@@ -146,6 +156,8 @@ def exercise(process, listener, path, port, resolver, forward, status):
         if port == 4050:
             check_dns(guest, resolver)
             check_udp_fairness(guest, port)
+        if port == 4052:
+            check_backpressure(guest)
         disabled = 6000 if port == 4051 else 4051
         guest.sendall(guest_packet(disabled, 2))
         reset = guest.recv(2048)

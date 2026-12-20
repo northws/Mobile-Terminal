@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.StatFs
 import android.system.Os
+import android.system.OsConstants
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
@@ -46,6 +47,7 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
     private val tawcroot = File(context.applicationInfo.nativeLibraryDir, "libtawcroot.so")
     internal val desktopRoot get() = rootfs
     internal val electronDesktop = ElectronDesktop(rootfs, home)
+    @Volatile internal var displayActivated = false
     internal val graphicsShare = File(context.applicationInfo.dataDir, "share")
     internal val hybris = File(context.filesDir, "graphics-hybris")
     internal val acceleration by lazy { GraphicsAcceleration(context) }
@@ -163,7 +165,8 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
     }
 
     override fun spawn(directory: String): Process {
-        checkDirectory(File(graphicsShare, "xtmp/.X11-unix"))
+        checkDirectory(graphicsShare)
+        Os.chmod(graphicsShare.path, OsConstants.S_IRWXU)
         return guest(rootfs, "/opt/warp/warp-android-backend", asDebian = true, graphics = true,
             allowX11Override = true, startDirectory = directory).redirectError(File("/dev/null")).start()
     }
@@ -323,7 +326,8 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
             args.addAll(listOf("-b", bind))
         }
         val x11 = File(graphicsShare, "xtmp/.X11-unix")
-        val display = graphics && x11.isDirectory
+        val display = graphics && displayActivated && x11.isDirectory &&
+            runCatching { OsConstants.S_ISSOCK(Os.lstat(File(graphicsShare, "wayland-0").path).st_mode) }.getOrDefault(false)
         if (display) {
             checkDirectory(File(root, "usr/share/warp-display"))
             checkDirectory(File(root, "tmp/.X11-unix"))
@@ -342,7 +346,9 @@ internal class LinuxEnvironment(private val context: Context) : LinuxRuntime {
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games",
             "LANG=C.UTF-8", "TMPDIR=/tmp", "DEBIAN_FRONTEND=noninteractive"))
         if (display) {
-            args.addAll(listOf("WAYLAND_DISPLAY=wayland-0", "DISPLAY=:0",
+            if (runCatching { OsConstants.S_ISSOCK(Os.lstat(File(x11, "X0").path).st_mode) }.getOrDefault(false))
+                args.add("DISPLAY=:0")
+            args.addAll(listOf("WAYLAND_DISPLAY=wayland-0",
                 "XDG_RUNTIME_DIR=/usr/share/warp-display",
                 "XDG_SESSION_TYPE=${chromiumBackend?.display?.platform ?: "wayland"}"))
             if (backend == null) args.add("LIBGL_ALWAYS_SOFTWARE=1")

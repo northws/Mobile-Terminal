@@ -85,7 +85,7 @@ static void expand_template(VkDevice d, VkDescriptorSet set, VkCommandBuffer cmd
                     uint8_t *packed = malloc(bytes);
                     if (!packed) {
                         for (uint32_t slot = 0; slot < count; slot++) free(scratch[slot]);
-                        pthread_mutex_lock(&lock);
+                        enter_call();
                         lost = true;
                         pthread_mutex_unlock(&lock);
                         return;

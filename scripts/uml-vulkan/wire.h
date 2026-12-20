@@ -143,6 +143,20 @@ static inline void get_range(uint8_t *dst, uint8_t *last, uint32_t size) {
     memcpy(last, data, size);
 }
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+static inline bool equal_block(const uint8_t *src, const uint8_t *last) {
+#if defined(__aarch64__)
+    uint8x16_t diff = veorq_u8(vld1q_u8(src), vld1q_u8(last));
+    for (unsigned offset = 16; offset < 64; offset += 16)
+        diff = vorrq_u8(diff, veorq_u8(vld1q_u8(src + offset), vld1q_u8(last + offset)));
+    return vmaxvq_u8(diff) == 0;
+#else
+    return memcmp(src, last, 64) == 0;
+#endif
+}
+
 /* At most one ordered record per dirty page. Trim unchanged 64-byte
  * blocks from each end when supported. Dense pages still cost exactly
  * eight bytes of metadata. Offsets are relative to the requested range. */
@@ -156,9 +170,9 @@ static inline bool put_profiled(const uint8_t *src, uint8_t *last, uint32_t size
         uint32_t n = size - pos < UML_MAP_PAGE ? size - pos : UML_MAP_PAGE;
         uint32_t start = pos;
         if (compact) {
-            while (n >= 64 && !memcmp(src + start, last + start, 64)) { start += 64; n -= 64; }
+            while (n >= 64 && equal_block(src + start, last + start)) { start += 64; n -= 64; }
             if (!n || (n < 64 && !memcmp(src + start, last + start, n))) continue;
-            while (n > 64 && !memcmp(src + start + n - 64, last + start + n - 64, 64)) n -= 64;
+            while (n > 64 && equal_block(src + start + n - 64, last + start + n - 64)) n -= 64;
             push(&(struct map_span){start,n}, sizeof(struct map_span));
         } else {
             if (!memcmp(src + pos, last + pos, n)) continue;

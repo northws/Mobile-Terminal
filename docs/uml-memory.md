@@ -1,15 +1,31 @@
-# UML 内存优化：空闲页归还与自适应写页预取
+# UML 物理内存后备、空闲页归还与写页预取
 
-**beta 已实现两项优化，v1.0.1 正式包尚未包含。** [内核补丁](../upstream/uml-memory.patch)默认开启，无需替换 Debian 盘。空闲页归还适用于 ARM64 的 4 和 16 KiB 内核，改变的是宿主后备文件的占用，不会缩小客体配置的 RAM。自适应预取只改动 4 KiB 并行线程池的匿名写缺页。当前[真机对照结果](verification.md)与下文早期调研分开记录。
+**beta 默认按宿主余量选择共享内存或临时文件，v1.0.1 正式包尚未包含。** [物理内存后备](../upstream/uml-ram-backing.patch)与[空闲页归还](../upstream/uml-memory.patch)适用于 ARM64 的 4 和 16 KiB 内核，无需替换 Debian 盘，也不改变客体配置的 RAM。自适应预取只改动 4 KiB 并行线程池的匿名写缺页。见[真机对照结果](verification.md)。
 
 ## beta 实现
+
+### 启动时选择后备
+
+Android 上原先的物理内存文件位于应用缓存目录，打开后立即移除文件名，映射仍由底层文件系统管理。测得的 F2FS 设备上，大数组反复跨页写入会触发大量脏页回写和重复写缺页。采用 `memfd` 后，同一物理页在所有 UML 进程中仍共享同一文件描述符对应的偏移，内核以可换出的共享内存保存内容。客体文件系统、虚拟磁盘、HostFS 和其他临时文件保持原状。
+
+| 启动参数 | 行为 |
+| --- | --- |
+| 不指定或 `uml_ram=auto` | 默认。检查宿主容量和可用内存，再尝试共享内存。 |
+| `uml_ram=file` | 直接使用原临时文件。设置 → 资源与磁盘里关闭“优先使用共享内存”会在下次启动传入此参数。 |
+| `uml_ram=memfd` | 仅供受控测试。略过容量门槛，仍需通过实际映射与回收检查。 |
+
+自动模式在 UML 解析完内存参数后读取宿主 `/proc/meminfo`。若客体请求量为 R，要求 R 不超过宿主总内存的一半，`MemAvailable` 至少为 R/2 加 512 MiB，且 `MemAvailable + SwapFree/4` 至少为 R 加 512 MiB。这样即使交换空间很大，也至少要有一半客体容量的可用内存和额外余量。无法读出总量或可用量时直接用文件。该门槛是启动时的经验值，不预留宿主内存，也不承诺后续一定有足够空间。
+
+内核用 `MFD_CLOEXEC` 建立稀疏对象，设置大小后封住缩小、增长和继续加封的操作。启动时只向保留区之后的第一页写一个非零标记，在真正的内核地址区间映射完整的共享读写可执行视图，执行 `MADV_REMOVE` 并从同一描述符读回零。创建、定长、封印、写入、映射、移除或读回失败都在交给客体前清理并回退。启动日志中的 `UML RAM backing: memfd` 或 `UML RAM backing: file` 表示最终选择。已运行的实例需要正常关闭后再启动，运行中不迁移物理页。
+
+内存紧张时，Android 仍可能换出共享页或终止进程。页面回收不能防止全部 OOM。若遇到后台进程容易被回收或宿主明显变慢，先减少客体内存或关闭共享内存偏好。普通文件也会消耗缓存和存储空间。
 
 ### 批量归还物理页
 
 1. `scripts/build-uml` 为两种页大小启用并检查 `CONFIG_PAGE_REPORTING`。UML 启动时从自己的物理内存分配一个测试页，写入非零值，尝试释放并检查重新读取为零。不支持、分配失败、关闭功能或开启页毒化时不注册。不会改动 Android 全局参数或 Debian 镜像。
 2. Linux 的延迟工作在收到通知后约两秒开始，从伙伴分配器隔离至少 64 KiB 的空闲块。只有报告框架可重新将它们交给分配器。原框架每次最多隔离 32 块，16 KiB 客体最大块达 16 MiB，仅靠块数无法保证小内存客体仍有足够空闲页。ARM64 UML 在每个 order 上将容量再限制为 `min(32, 16 MiB / 块大小)`。按小到大扫描，换到更大 order 时已有的条目也算在内。每次隔离前按高水位再保留 16 MiB 余量，达不到就停止从该链表取页。解锁后报告，返回前再交还页面。非 UML 架构保持原容量。
-3. 回调先校验整个批次的长度、对齐和普通物理内存 PFN 范围，再按物理偏移排序。只合并相邻且都在本批隔离列表内的区间。每次调用宿主最多 1 MiB，`mincore` 显示整段都不驻留时跳过，以免在从未使用的稀疏文件区反复打洞。否则用 `MADV_REMOVE` 丢弃该段。此操作会清零所有共享别名，绝不能作用于仅仅不活跃、但仍被客体占用的页。所有宿主内存操作在回调返回前完成，不跨回调保存地址。
-4. 失败的批次不标记为已报告，框架收回隔离页。`EINTR` 和 `EAGAIN` 可在后续扫描重试，其他宿主错误由独立工作项注销报告器，避免在回调内等待自己结束。`/proc/uml_reclaim` 仅允许客体 root 读取。`resident_bytes` 累加成功操作前观测到的驻留字节，`calls` 是成功删除的区间数，`errors` 统计宿主调用错误。重复利用同一物理页可被多次计入，计数不是净节省量，也不等于 PSS。完全不驻留的文件块可能仍占磁盘空间。
+3. 回调先校验整个批次的长度、对齐和普通物理内存 PFN 范围，再按物理偏移排序。只合并相邻且都在本批隔离列表内的区间。每次最多处理 4 MiB。普通文件根据 `mincore` 裁掉两端未驻留的页，整段未驻留时跳过。共享内存则对完整的隔离区间执行 `MADV_REMOVE`，连同已换出的内容一起丢弃。`mincore` 仍用于统计操作前的驻留量。所有共享别名都会清零，因此只能释放客体已经隔离的空闲页，回调不保留任何地址。
+4. 失败的批次不标记为已报告，框架收回隔离页。`EINTR` 和 `EAGAIN` 可在后续扫描重试，其他宿主错误由独立工作项注销报告器，避免在回调内等待自己结束。`/proc/uml_reclaim` 仅允许客体 root 读取。`resident_bytes` 累加成功操作前观测到的驻留字节，`calls` 只计成功处理且观察到驻留页的区间，`errors` 统计宿主调用错误。重复利用同一物理页可被多次计入，计数不是净节省量，也不等于 PSS。完全不驻留的文件块可能仍占磁盘空间。
 
 ### 自适应写页预取
 
@@ -19,17 +35,21 @@
 
 ### 复测与关闭
 
-在 Linux/WSL 按[构建说明](uml-parallel.md#宿主映射与物理页连续性)生成两套内核和测试 initramfs。以下测试不访问用户盘。`--no-reclaim` 与 `--no-adaptive-write` 分别传入内核参数 `uml_reclaim=0` 和 `uml_adaptive_write=0`，可独立关闭两项，正式应用没有新增 UI 开关。
+在 Linux/WSL 按[构建说明](uml-parallel.md#宿主映射与物理页连续性)生成两套内核和测试 initramfs。以下测试不访问用户盘。`--no-reclaim` 与 `--no-adaptive-write` 分别传入内核参数 `uml_reclaim=0` 和 `uml_adaptive_write=0`，可独立关闭两项。`--ram-backing` 检查内核实际选用的后备，指定 `memfd` 时若回退到文件，测试会报错。
 
 ```sh
-python3 scripts/test-uml-parallel.py --cpus 4 --guest-kib 4 --free-pages
+python3 scripts/test-uml-parallel.py --cpus 4 --guest-kib 4 --free-pages --ram-backing auto
+python3 scripts/test-uml-parallel.py --cpus 4 --guest-kib 4 --free-pages --ram-backing memfd
+python3 scripts/test-uml-parallel.py --cpus 4 --guest-kib 4 --free-pages --ram-backing file
 python3 scripts/test-uml-parallel.py --cpus 4 --guest-kib 16 --free-pages
 python3 scripts/test-uml-parallel.py --cpus 4 --pin --steady spread --steps 3 --rounds 7 --no-adaptive-write
 python3 scripts/test-uml-parallel.py --cpus 4 --pin --steady spread --steps 3 --rounds 7
 python3 scripts/test-uml-parallel.py --cpus 4 --stress --no-reclaim
 ```
 
-[回收测试](../scripts/test-uml-free-pages.c)写满 64 MiB 匿名内存，两侧各保留 8 MiB 不同内容。两轮丢弃后检查报告计数、左右存活区的每个字节及丢弃区每页首字节。计数是全局的，故另用[Android 采样程序](../scripts/test-uml-memory-sample.c)直接测量整个 UML 后备文件。采样进程使用隔离调试包的 UID，只读打开同 UID 在 `cache/um` 下已解除文件名的临时文件，以 `PROT_NONE` 映射后执行 `mincore`，不读取客体页内容。`blocks_kib` 来自文件分配块数。`pss_kib` 汇总 UML 内核和可读的直接子进程 `uml-userspace`，不含 Android UI、GPU 服务或其他应用。各指标分时采样，不能相减得到精确的空闲页数。
+另可在独立调试包的应用权限下运行 `UmlRamTest`。用 `scripts/build-uml-parallel-test` 生成 `build/uml/parallel-initrd.gz`，在临时构建副本里将它复制为 `android/app/src/androidTest/assets/parallel-initrd.bin`，避开打包工具对 `.gz` 的自动解压。打包测试 APK，在独立测试包的 AndroidJUnitRunner 上指定 `-e class dev.warpterminal.mobile.UmlRamTest`，先传 `-e umlRam memfd` 检验默认选择，再传 `-e umlRam file` 检验兼容模式。前者要求设备有足够可用内存。未传参时跳过该测试。
+
+[回收测试](../scripts/test-uml-free-pages.c)写满 64 MiB 匿名内存，两侧各保留 8 MiB 不同内容。两轮丢弃后检查报告计数、左右存活区的每个字节及丢弃区每页首字节。计数是全局的，故另用[Android 采样程序](../scripts/test-uml-memory-sample.c)直接测量整个 UML 后备对象。采样进程只读打开同 UID 的 `/memfd:uml-ram (deleted)` 或 `cache/um` 下已解除文件名的临时文件，以 `PROT_NONE` 映射后执行 `mincore`，不读取客体页内容。`blocks_kib` 来自分配块数，对共享内存不能解释为存储写入量。`pss_kib` 汇总 UML 内核和可读的直接子进程 `uml-userspace`，不含 Android UI、GPU 服务或其他应用。各指标分时采样，不能相减得到精确的空闲页数。
 
 在 Linux 上编译采样程序。以下例子只针对自己构建、已启动 UML 的可调试预览包。确认设备只有一个对应 UML 内核，使用临时目录，采完后移除探针。若设备不允许 `run-as` 执行测试程序或读取该 UID 的统计，不要改安全策略。
 

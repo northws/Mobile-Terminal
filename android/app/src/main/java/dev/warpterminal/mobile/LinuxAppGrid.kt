@@ -245,10 +245,11 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
                 Builtin.ChromiumGpu -> Builtin.Chromium
                 else -> entry
             }
-            val png = builtinApps.firstOrNull { it.umlBuiltin == source }?.umlPng
-            val bitmap by produceState<Bitmap?>(png?.let(builtinCache::get), png) {
-                value = png?.let { key -> builtinCache.get(key) ?: withContext(Dispatchers.Default) {
-                    decodeUmlIcon(key)?.also { builtinCache.put(key, it) }
+            val sourceApp = builtinApps.firstOrNull { it.umlBuiltin == source }
+            val iconKey = sourceApp?.umlIconKey
+            val bitmap by produceState<Bitmap?>(iconKey?.let(builtinCache::get), iconKey) {
+                value = iconKey?.let { key -> builtinCache.get(key) ?: withContext(Dispatchers.Default) {
+                    sourceApp.umlPng?.let(::decodeUmlIcon)?.also { builtinCache.put(key, it) }
                 } }
             }
             val action = when (entry) {
@@ -268,10 +269,10 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
         }
         items(visibleApps, key = LinuxApp::id) { app ->
             val png = app.umlPng
-            val cached = if (png != null) builtinCache.get(png) else cache.get(app)
+            val cached = if (png != null) builtinCache.get(requireNotNull(app.umlIconKey)) else cache.get(app)
             val bitmap by produceState(cached, cache, app) {
                 value = cached ?: withContext(Dispatchers.IO) {
-                    if (png != null) decodeUmlIcon(png)?.also { builtinCache.put(png, it) }
+                    if (png != null) decodeUmlIcon(png)?.also { builtinCache.put(requireNotNull(app.umlIconKey), it) }
                     else icons.load(app, null, pixels)?.also { cache.put(app, it) }
                 }
             }

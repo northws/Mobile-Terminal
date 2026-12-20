@@ -18,6 +18,7 @@ upstream/uml-parallel-stub.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/uml-host-maps.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/uml-memory.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/uml-runtime-perf.patch whitespace=-space-before-tab,-blank-at-eol
+upstream/uml-ram-backing.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/umnetx-perf.patch whitespace=-space-before-tab,-blank-at-eol
 graphics/*.html text eol=lf
 graphics/*.js text eol=lf

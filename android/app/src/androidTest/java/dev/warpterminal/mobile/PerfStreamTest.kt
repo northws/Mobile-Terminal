@@ -4,7 +4,11 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,6 +58,51 @@ class PerfStreamTest {
         assertTrue((events[5] as BackendEvent.Terminal).data.contentEquals(byteArrayOf(42)))
         assertEquals(BackendEvent.Prompt("/tmp"), events[6])
         assertEquals(BackendEvent.Exit(7), events[7])
+    }
+
+    @Test fun skipsFutureFieldsAndReadsFullSizePairs() = runBlocking {
+        val stream = ByteArrayOutputStream()
+        val raw = ByteArray(32768) { 65 }
+        DataOutputStream(stream).use { writer ->
+            writer.writeFrame(JSON_FRAME, """{"text":{},"bold":[],"id":1e99,"code":"x","type":"future"}""".toByteArray())
+            writer.writeFrame(TERMINAL_FRAME, raw)
+            writer.writeFrame(JSON_FRAME, """{"type":"output","text":"${"A".repeat(raw.size)}","bold":false}""".toByteArray())
+        }
+        val events = mutableListOf<BackendEvent>()
+        DataInputStream(ByteArrayInputStream(stream.toByteArray())).readBatches { events.addAll(it) }
+        assertEquals(3, events.size)
+        assertEquals(BackendEvent.Unknown, events.first())
+        assertTrue((events[1] as BackendEvent.Terminal).data.contentEquals(raw))
+        assertEquals(String(raw), (events.last() as Output).text)
+    }
+
+    @Test fun desktopTracksReplacementAndRemoval() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "desktop-test").toFile()
+        val file = File(root, "control/apps.json")
+        val desktop = UmlDesktop(file)
+        val updates = desktop.updates().produceIn(this)
+        try {
+            withTimeout(5000) {
+                updates.receive()
+                assertTrue(file.parentFile!!.isDirectory)
+                assertTrue(desktop.snapshot().isEmpty())
+                for (name in listOf("aaa", "bbb")) {
+                    file.writeText("""[{"key":"${"b".repeat(64)}","name":"$name","icon":"YWJj"}]""")
+                    updates.receive()
+                    val app = desktop.snapshot().single()
+                    assertEquals(name, app.name)
+                    assertTrue(requireNotNull(app.umlIconKey).length < 64)
+                }
+                assertTrue(file.renameTo(File(root, "previous.json")))
+                updates.receive()
+                assertTrue(desktop.snapshot().isEmpty())
+            }
+        } finally {
+            updates.cancel()
+            root.deleteRecursively()
+        }
+        Unit
     }
 
     @Test fun hostTopologyIsOptional() {

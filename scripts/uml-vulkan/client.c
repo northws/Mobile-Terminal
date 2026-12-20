@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <time.h>
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static void enter_call(void);
 #include "private.h"
 static jmp_buf failed;
 static bool lost;
@@ -67,7 +68,7 @@ static void connect_renderer(void) {
 static atomic_uint lock_waiters;
 static void enter_call(void) {
     if (!pthread_mutex_trylock(&lock)) return;
-    atomic_fetch_add_explicit(&lock_waiters, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&lock_waiters, 1, memory_order_seq_cst);
     pthread_mutex_lock(&lock);
     atomic_fetch_sub_explicit(&lock_waiters, 1, memory_order_relaxed);
 }
@@ -153,7 +154,7 @@ static void objects(void *p, size_t count, unsigned type, bool dispatchable) {
 }
 /* Conservative until an ordinary allocation has known, read-only bindings.
  * Keep writes sticky even after destruction (aliased ranges and late waits). */
-struct access_info { bool explicit_sync, tracked, bound, may_write, source_only, readback; };
+struct access_info { bool explicit_sync, tracked, bound, may_write, source_only, readback, flushed; };
 static struct access_info access_map[MAX_OBJECTS];
 static uint32_t noncoherent[MAX_OBJECTS];
 static struct { uintptr_t id; uint32_t bits; } extension_cache;
@@ -388,6 +389,7 @@ static void sync_explicit(struct mapping *m, uint64_t pos, uint64_t size, bool u
         r.offset = pos;
         r.size = size < UML_MAP_CHUNK ? size : UML_MAP_CHUNK;
         if (upload) {
+            access_map[m->r.memory].flushed = true;
             uint32_t op = m->delta ? UPLOAD_RANGE : UPLOAD;
             if (r.size + sizeof(r) + 8 > sizeof(recording.data)) {
                 check_end();
@@ -478,7 +480,7 @@ static VkResult wrap_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDevic
         /* The pointer minus the mapping offset must remain aligned. */
         uint64_t pad = offset % 65536;
         struct access_info access = access_map[r.memory];
-        bool explicit_only = use_delta && access.explicit_sync && access.bound && !access.readback;
+        bool explicit_only = use_delta && access.explicit_sync && access.bound && !access.readback && !access.flushed;
         if (!m || !allocate_mapping(m, r.size, pad, explicit_only)) {
             free(m);
             if (!use_delta) pull(r.size);

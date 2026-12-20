@@ -190,6 +190,7 @@ static struct video_vk_image *video_vk_lookup(struct video_vk_image *entries, ui
 
 // At most one sleeper per vtest worker. It never owns the driver context
 // across sleep, and checks the current stream again under the submit lock.
+static const VkPipelineStageFlags video_acquire_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 static uint64_t video_last_submit;
 static bool video_reaper_running;
 static void *video_vk_reap_idle(void *unused)
@@ -201,7 +202,7 @@ static void *video_vk_reap_idle(void *unused)
         pthread_mutex_lock(&video_vk_mutex);
         uint64_t now = video_vk_clock();
         if (video_vk.device && now >= 2000000000ull) video_vk_expire(now - 2000000000ull);
-        if (!video_vk.device || now - video_last_submit >= 2000000000ull) {
+        if (now - video_last_submit >= 2000000000ull) {
 #ifdef VIDEO_IDLE_CLOSE
             VIDEO_IDLE_CLOSE();
 #endif
@@ -210,6 +211,18 @@ static void *video_vk_reap_idle(void *unused)
             return NULL;
         }
         pthread_mutex_unlock(&video_vk_mutex);
+    }
+}
+
+static void video_note_submit(void)
+{
+    video_last_submit = video_vk_clock();
+    if (!video_reaper_running) {
+        pthread_t thread;
+        if (!pthread_create(&thread, NULL, video_vk_reap_idle, NULL)) {
+            pthread_detach(thread);
+            video_reaper_running = true;
+        }
     }
 }
 
@@ -260,6 +273,9 @@ static void video_vk_shutdown(void)
 {
     pthread_mutex_lock(&video_vk_mutex);
     video_vk_shutdown_locked();
+#ifdef VIDEO_IDLE_CLOSE
+    VIDEO_IDLE_CLOSE();
+#endif
     pthread_mutex_unlock(&video_vk_mutex);
 }
 
@@ -801,7 +817,7 @@ static VkResult video_vk_record(struct video_vk_slot *slot, const uint32_t crop[
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
         },
     };
-    vkCmdPipelineBarrier(slot->command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    vkCmdPipelineBarrier(slot->command, video_acquire_stage,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          0, 0, NULL, 0, NULL, 2, acquire);
 
@@ -1007,12 +1023,11 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         video_vk_log("import-acquire-fd", r); goto done;
     }
     acquire_fd = -1; /* A successful import consumes the descriptor. */
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .waitSemaphoreCount = wait ? 1u : 0u,
         .pWaitSemaphores = &slot->acquire,
-        .pWaitDstStageMask = &wait_stage,
+        .pWaitDstStageMask = &video_acquire_stage,
         .commandBufferCount = 1,
         .pCommandBuffers = &slot->command,
         .signalSemaphoreCount = 1,
@@ -1049,14 +1064,7 @@ static bool video_vk_blit(AHardwareBuffer *input, AHardwareBuffer *output,
         video_vk_sample(&record, "record", recorded - imported);
         video_vk_sample(&submit_time, "submit", end - recorded);
     }
-    video_last_submit = video_vk_clock();
-    if (!video_reaper_running) {
-        pthread_t thread;
-        if (!pthread_create(&thread, NULL, video_vk_reap_idle, NULL)) {
-            pthread_detach(thread);
-            video_reaper_running = true;
-        }
-    }
+    video_note_submit();
     *release_fd_out = release_fd;
     result = true;
 done:
