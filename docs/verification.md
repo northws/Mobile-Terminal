@@ -1,5 +1,13 @@
 # Mobile Terminal 验证记录
 
+## v1.1.1 正式包
+
+从 [4c3b050](https://github.com/northws/Mobile-Terminal/commit/4c3b050a68a00e3406527c2cffa8a68dee2ccc2d) 导出源码，用 `scripts/build-release` 重新编译终端后端和 Android Release。复用下节真机验证的合成器、正式模板和客体工具。随后仅补充交付记录。
+
+- **安装包**：`dev.warpterminal.mobile`，versionCode 40、versionName 1.1.1，ARM64，minSdk 29、targetSdk 36，不可调试。APK 1,164,914,689 字节，SHA-256 `ecb1c07efe77d2d6ee56e6de213475cf4bdfbed0275c9af18a2383a97c73d64f`。v3 签名证书 SHA-256 `08612573c1273a83517e1764520bb20b367d517fe2a2268ec6b072886223b509`，与 v1.1.0 一致。
+- **主机**：54 项 Release JVM 测试通过，无跳过。`apksigner verify`、`zipalign -c -P 16 4`、`verify-uml-apk.py --release` 通过。包内合成器、VirGL、两份升级归档和磁盘镜像的 SHA-256 均与隔离测试包一致。模板 SHA-256 为 `08a1d467b382b72cb7061f93fb6c0e98b7636edb0fa701bd61cbaf5f8e6b52a5`。
+- **验证范围**：下节为荣耀 MagicPad3 Pro（YLP-W00，Android 17）的隔离包测试。本次发版重新检查了 11 份图层快照，未在用户盘上安装正式包，未另测模拟器或其他机型。已有 UML 盘按[离线升级说明](uml-runtime.md#旧盘启用原生-wayland)更新客体工具。
+
 ## beta：电脑模式最大化和还原
 
 基线为 `7d52d98`，荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17/API 37，Adreno 840，4 KiB），电脑模式 3200×2136，UML 4 核、2048 MiB、16 GiB、原生 Wayland。使用独立包 `dev.warpterminal.mobile.beta.preview` 和专用新盘。没有更改正式版及用户盘。
