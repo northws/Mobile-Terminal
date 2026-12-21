@@ -2,7 +2,9 @@
 import runpy
 from pathlib import Path
 
-measure = runpy.run_path(str(Path(__file__).with_name('analyze-uml-resize.py')))['measure']
+analyzer = runpy.run_path(str(Path(__file__).with_name('analyze-uml-resize.py')))
+measure = analyzer['measure']
+check_geometry = analyzer['check_geometry']
 
 
 def frame(present, wait):
@@ -20,3 +22,24 @@ for invalid in (baseline, baseline + rest[:4], baseline + rest[:1] + rest[2:]):
     except ValueError:
         continue
     raise AssertionError('accepted incomplete history')
+
+
+maximized = """GraphicsView{abc VFE...... .F...... 0,0-3200,2052}
+  Layer [42] UML-WL direct#42
+    bounds={0,84,2136,3200}
+      geomBufferSize=[0 0 3200 2053]
+  Layer [40] abc SurfaceView[preview/MainActivity](BLAST)#40
+    bounds={0,84,2136,3200}
+      geomBufferSize=[0 0 3200 2052]"""
+check_geometry(maximized.splitlines())
+for invalid in (
+    maximized.replace('3200 2052', '2430 1705'),
+    maximized.replace('3200 2053', '2431 1707'),
+    maximized.replace('0,84,2136,3200', '385,257,1789,2430', 1),
+    maximized.replace('UML-WL direct', 'other'),
+):
+    try:
+        check_geometry(invalid.splitlines())
+    except ValueError:
+        continue
+    raise AssertionError('accepted stale or incomplete scanout')

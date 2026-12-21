@@ -1,0 +1,79 @@
+--- a/include/GL/internal/dri_interface.h
++++ b/include/GL/internal/dri_interface.h
+@@ -110,3 +110,8 @@
++struct uml_resize_extension {
++   __DRIextension base;
++   void (*invalidate)(__DRIdrawable *drawable);
++};
++
+ struct uml_x11_loader {
+    __DRIextension base;
+    unsigned (*xid)(void *loader_private);
+--- a/src/gallium/frontends/dri/drisw.c
++++ b/src/gallium/frontends/dri/drisw.c
+@@ -536,3 +536,9 @@
++static const struct uml_resize_extension uml_resize = {
++   .base = { "UML_RESIZE", 1 },
++   .invalidate = drisw_invalidate_drawable,
++};
++
+ static const __DRIextension *drisw_screen_extensions[] = {
++   &uml_resize.base,
+    &driTexBufferExtension.base,
+    &dri2RendererQueryExtension.base,
+@@ -546,3 +552,4 @@
+ static const __DRIextension *drisw_robust_screen_extensions[] = {
++   &uml_resize.base,
+    &driTexBufferExtension.base,
+    &dri2RendererQueryExtension.base,
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -231,5 +231,6 @@
+    const __DRIswrastExtension *swrast;
+    const __DRIkopperExtension *kopper;
++   const struct uml_resize_extension *uml_resize;
+    const __DRI2flushExtension *flush;
+    const __DRI2flushControlExtension *flush_control;
+    const __DRItexBufferExtension *tex_buffer;
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -753,3 +753,4 @@
+ static const struct dri2_extension_match optional_core_extensions[] = {
++   { "UML_RESIZE", 1, offsetof(struct dri2_egl_display, uml_resize) },
+    { __DRI2_ROBUSTNESS, 1, offsetof(struct dri2_egl_display, robustness) },
+    { __DRI2_CONFIG_QUERY, 1, offsetof(struct dri2_egl_display, config) },
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -392,4 +392,9 @@
+       return;
+ 
++   if (!dri2_dpy->flush) {
++      dri2_dpy->uml_resize->invalidate(dri2_surf->dri_drawable);
++      return;
++   }
++
+    dri2_surf->resized = true;
+ 
+@@ -791,6 +796,7 @@
+    dri2_surf->wl_win->driver_private = dri2_surf;
+    dri2_surf->wl_win->destroy_window_callback = destroy_window_callback;
+-   if (dri2_dpy->flush)
++   if (dri2_dpy->flush || (dri2_surf->uml_scanout && dri2_dpy->uml_resize &&
++                           !disp->Options.Zink))
+       dri2_surf->wl_win->resize_callback = resize_callback;
+ 
+    if (!dri2_create_drawable(dri2_dpy, config, dri2_surf, dri2_surf))
+@@ -2531,6 +2537,13 @@
+ {
+    struct dri2_egl_surface *dri2_surf = loaderPrivate;
+ 
++   struct wl_egl_window *window = dri2_surf->wl_win;
++   if (window && dri2_surf->uml_scanout && dri2_surf->back &&
++       !dri2_surf->base.Resource.Display->Options.Zink &&
++       (window->width != dri2_surf->base.Width || window->height != dri2_surf->base.Height)) {
++      dri2_surf->back->locked = false;
++      dri2_surf->back = NULL;
++   }
+    (void) swrast_update_buffers(dri2_surf);
+    *x = 0;
+    *y = 0;

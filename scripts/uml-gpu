@@ -119,6 +119,9 @@ if [[ $1 == --chromium || $1 == --chromium-vulkan || $1 == --electron ||
     if [[ $platform == wayland ]]; then
         # ANGLE needs window-capable EGL and the wl_egl_window's connection.
         export UML_ANGLE_WAYLAND=1
+        if [[ $browser == --chromium-uml && ${UML_ANGLE_VK_WAYLAND:-0} != 1 ]]; then
+            flags+=(--enable-angle-features=disableTimestampQueries)
+        fi
         # Keep Ozone on UI dispatch even with VGEM present. Automatic node
         # discovery can deadlock wayland-fd and the UI thread on shutdown.
         if [[ ${UML_WAYLAND_THREADED:-0} != 1 ]]; then

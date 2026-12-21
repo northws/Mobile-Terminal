@@ -2,11 +2,13 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
-## v1.1.0：UML 内存、终端与图形性能更新
+## v1.1.1：修复电脑模式窗口最大化和还原时的黑边
 
-[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.1.0) · [验证记录](docs/verification.md)
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.1.1) · [验证记录](docs/verification.md)
 
-升级前请备份重要文件，正常关闭 UML 和其他会话，再覆盖安装正式包。新内核直接适用于已有 UML 磁盘。升级不会重置磁盘，也不会自动替换盘内的 Chromium、图形驱动或命令行工具。独立测试包的数据不与正式版共享。
+修复窗口缩放后右侧和底部被裁切、静止页面工具栏缺失的问题。随包 Chromium 的 Wayland GLES 路径停用可能导致 VirGL 退出的 GPU 时间戳查询，保留硬件加速。菜单展开时还原窗口，菜单可能仍被截断，关闭后重新打开即可。
+
+**旧盘升级**：先备份重要文件，正常关闭 UML 和其他会话，再覆盖安装正式包。Android 端的裁切修复直接生效。已有 UML 盘还需在程序坞选择「VirGL 加速」，按[离线升级说明](docs/uml-runtime.md#旧盘启用原生-wayland)更新 Wayland、GPU 工具和启动脚本，再重启 UML。无需删除磁盘或重装 Chromium。新建磁盘已包含这些改动。
 
 ### 复测入口
 
@@ -94,7 +96,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
 
-从 v0.2.15、v0.3.0、v0.4.0、v1.0.0 或 v1.0.1 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
+从 v0.2.15、v0.3.0、v0.4.0、v1.0.0、v1.0.1 或 v1.1.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
 
 ### 界面和设置
 

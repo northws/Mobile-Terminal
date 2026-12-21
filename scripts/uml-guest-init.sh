@@ -285,6 +285,11 @@ if [[ -f $control/native-wayland ]]; then
                 touch "$control/wayland-gpu-v17r8"
                 if [[ -s /usr/local/lib/uml-va/uml_drv_video.so ]] && grep -q -- '--vaapi' /usr/local/bin/uml-gpu; then
                     touch "$control/wayland-gpu-gl43-va1"
+                    if LC_ALL=C grep -aqF UML_RESIZE /usr/local/lib/uml-gpu/libEGL.so.1 &&
+                        LC_ALL=C grep -aqF UML_RESIZE /usr/local/lib/uml-gpu/swrast_dri.so &&
+                        grep -qF disableTimestampQueries /usr/local/bin/uml-gpu; then
+                        touch "$control/wayland-gpu-resize-v1"
+                    fi
                 fi
             fi
         fi

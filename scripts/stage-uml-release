@@ -61,6 +61,10 @@ mountpoint -q "$mountdir"
 [[ -x $mountdir/usr/sbin/resize2fs && -x $mountdir/opt/chromium-uml/chrome ]]
 install -m755 "$work/wayland/umarm-init" "$mountdir/umarm-init"
 install -m755 "$work/gpu/uml-gpu" "$work/gpu/uml-desktop" "$work/gpu/uml-jobs" "$mountdir/usr/local/bin/"
+for driver in libEGL.so.1 swrast_dri.so; do
+    LC_ALL=C grep -aqF UML_RESIZE "$work/gpu/$driver" || { echo 'Rebuild UML GPU tools for Wayland resize' >&2; exit 1; }
+    install -m644 "$work/gpu/$driver" "$mountdir/usr/local/lib/uml-gpu/"
+done
 for name in "${probes[@]}" mobile-terminal-verify uml-docker-hello; do rm -f -- "$mountdir/usr/local/bin/$name"; done
 for name in "${pages[@]}" bin/glxgears bin/es2gears_x11; do rm -f -- "$mountdir/usr/local/lib/uml-gpu/$name"; done
 rm -f -- "$mountdir/opt/electron/demo.js" "$mountdir/usr/local/lib/uml-webgpu/"{uml-webgpu.cjs,dawn.node,webgpu-verify.js}

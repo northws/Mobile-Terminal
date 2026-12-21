@@ -10,7 +10,7 @@ project="$(dirname "$patches")"
 
 cd "$tawc"
 # Unwind dependent layers before checking the earlier present hook.
-for layer in tawc-text-input-v2 tawc-uml-direct tawc-resize-clock tawc-multiwindow; do
+for layer in tawc-resize-surface tawc-text-input-v2 tawc-uml-direct tawc-resize-clock tawc-multiwindow; do
     if git apply --reverse --check "$patches/$layer.patch" 2>/dev/null; then
         git apply --reverse "$patches/$layer.patch"
     fi
@@ -18,7 +18,7 @@ done
 for patch_file in "$patches/tawc-libtool.patch" "$patches/tawc-tabs.patch" "$patches/tawc-libhybris.patch" \
     "$patches/tawc-window-origin.patch" "$patches/tawc-uml-present.patch" "$patches/tawc-uml-scanout.patch" \
     "$patches/tawc-multiwindow.patch" "$patches/tawc-resize-clock.patch" "$patches/tawc-uml-direct.patch" \
-    "$patches/tawc-text-input-v2.patch"; do
+    "$patches/tawc-text-input-v2.patch" "$patches/tawc-resize-surface.patch"; do
     if ! git apply --reverse --check "$patch_file" 2>/dev/null; then
         git apply "$patch_file"
     fi
