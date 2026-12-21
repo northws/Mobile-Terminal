@@ -83,6 +83,7 @@ pub struct Layer {
     geometry: Option<([i32; 4], [i32; 4])>,
     transparency: Option<i8>,
     parent_size: Option<Size<i32, Physical>>,
+    background_only: bool,
 }
 impl Layer {
     pub fn present(
@@ -184,17 +185,18 @@ impl Layer {
     }
     // SurfaceView needs a new parent buffer at each size change. Clear it
     // once so uncovered margins cannot expose an earlier EGL composition.
+    pub fn parent_matches(&self, size: Size<i32, Physical>) -> bool {
+        self.parent_size == Some(size)
+    }
     pub fn needs_background(&self, size: Size<i32, Physical>) -> bool {
-        self.parent_size != Some(size)
+        !self.background_only || !self.parent_matches(size)
     }
-    pub fn background(&mut self, size: Size<i32, Physical>) {
-        self.parent_size = Some(size);
-    }
-    pub fn composed(&mut self) {
-        if !self.surface.is_null() {
+    pub fn parent_submitted(&mut self, size: Option<Size<i32, Physical>>, direct: bool) {
+        if !direct && !self.surface.is_null() {
             *self = Self::default();
         }
-        self.parent_size = None;
+        self.parent_size = size;
+        self.background_only = direct;
     }
 }
 impl Drop for Layer {

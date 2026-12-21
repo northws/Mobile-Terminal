@@ -1,0 +1,49 @@
+--- a/compositor/src/render.rs
++++ b/compositor/src/render.rs
+@@ -758,20 +758,31 @@
+             direct = true;
+         }
+     }
+-    let mut target = render.renderer.bind(egl_surface)?;
+-    let mut frame = render
+-        .renderer
+-        .render(&mut target, output_size, Transform::Flipped180)?;
+-
+-    // Flat background matching the Material3 dark surface used by the rest
+-    // of the app (home / install / distro-info screens).
+-    frame.clear(BACKGROUND_COLOR, &[Rectangle::from_size(output_size)])?;
+-
+-    if !direct { draw_elements(&elements, &mut frame, scale, screen_w, screen_h)?; }
+-
+-    let _ = frame.finish()?;
+-    drop(target);
+-    egl_surface.swap_buffers(None)?;
+-    if direct { host.direct.background(output_size); } else { host.direct.composed(); }
++    let mut buffer_size = if host.direct.parent_matches(output_size) {
++        Some(output_size)
++    } else {
++        egl_surface.get_size()
++    };
++    for pass in 0..2 {
++        let mut target = render.renderer.bind(egl_surface)?;
++        let mut frame = render
++            .renderer
++            .render(&mut target, output_size, Transform::Flipped180)?;
++        frame.clear(BACKGROUND_COLOR, &[Rectangle::from_size(output_size)])?;
++        if !direct {
++            draw_elements(&elements, &mut frame, scale, screen_w, screen_h)?;
++        }
++        let _ = frame.finish()?;
++        drop(target);
++        egl_surface.swap_buffers(None)?;
++        host.direct.parent_submitted(buffer_size, direct);
++        if pass != 0 || buffer_size == Some(output_size) {
++            break;
++        }
++        buffer_size = egl_surface.get_size();
++        if buffer_size != Some(output_size) {
++            break;
++        }
++    }
+     Ok(())
+ }

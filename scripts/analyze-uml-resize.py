@@ -1,7 +1,46 @@
 #!/usr/bin/env python3
-"""Measure one animated SurfaceView from consecutive SurfaceFlinger --latency dumps."""
+"""Measure SurfaceFlinger latency or check one settled direct-scanout window."""
 import argparse
+import re
 from pathlib import Path
+
+
+def check_geometry(lines):
+    view = None
+    layers = {}
+    layer = None
+    for line in lines:
+        match = re.search(r'GraphicsView\{.*? (\d+),(\d+)-(\d+),(\d+)', line)
+        if match:
+            left, top, right, bottom = map(int, match.groups())
+            view = right - left, bottom - top
+        if line.lstrip().startswith('Layer ['):
+            layer = None
+            if 'UML-WL direct#' in line:
+                layer = 'direct'
+            elif 'SurfaceView[' in line and '(BLAST)' in line:
+                layer = 'parent'
+            bounds = None
+        if layer:
+            match = re.search(r'bounds=\{([^}]+)\}', line)
+            if match:
+                bounds = tuple(map(float, match[1].split(',')))
+            match = re.search(r'geomBufferSize=\[0 0 (\d+) (\d+)\]', line)
+            if match:
+                if layer in layers or not bounds or len(bounds) != 4:
+                    raise ValueError('need bounds and one buffer per layer')
+                layers[layer] = tuple(map(int, match.groups())), bounds
+    if not view or min(view) <= 0 or layers.keys() != {'parent', 'direct'}:
+        raise ValueError('need one GraphicsView, SurfaceView BLAST and UML-WL direct')
+    parent, clip = layers['parent']
+    direct, visible = layers['direct']
+    if parent != view:
+        raise ValueError(f'parent buffer {parent} does not match GraphicsView {view}')
+    if any(abs(actual - expected) > 2 for actual, expected in zip(direct, view)):
+        raise ValueError(f'guest buffer {direct} does not match GraphicsView {view}')
+    if any(abs(edge - limit) > 2 for edge, limit in zip(visible, clip)):
+        raise ValueError(f'direct bounds {visible} do not fill the parent {clip}')
+    return f'parent {parent}, direct {direct}, bounds aligned'
 
 
 def measure(lines):
@@ -47,10 +86,12 @@ def measure(lines):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--geometry', action='store_true', help='check a single full-window Wayland AHB at native scale')
     parser.add_argument('dumps', nargs='+', type=Path)
     args = parser.parse_args()
+    analyze = check_geometry if args.geometry else measure
     for dump in args.dumps:
         try:
-            print(dump.name, measure(dump.read_text().splitlines()))
+            print(dump.name, analyze(dump.read_text().splitlines()))
         except ValueError as error:
             parser.error(f'{dump.name} {error}')

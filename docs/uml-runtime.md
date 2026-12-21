@@ -228,9 +228,11 @@ uml-gpu-bench
 
 ### 旧盘启用原生 Wayland
 
+**最大化后有黑边或工具栏缺失**：更新 Android 端可修复 SurfaceView 裁切。已有 UML 盘还需更新客体 Mesa、`uml-gpu` 和启动脚本，才能修复静止页面的首次重绘，并避免随包 Chromium 在 Wayland GLES 模式反复发出 GPU 时间戳查询。新建磁盘已包含这些改动。更新后重启 UML，在控制台执行 `test -f /mnt/mobile-terminal-control/wayland-gpu-resize-v1 && echo OK` 核对版本。不要删除原磁盘。
+
 先备份并正常关闭旧盘，升级 APK，在设置里选择「原生 Wayland」，然后点击「VirGL 加速」。缺少原生 Wayland 或本版 GPU 标记时，应用会在私有控制目录放置 `wayland-guest.tar` 和 `virgl-guest.tar`，并提示升级。旧版启动脚本的检测可能需要约 20 秒。Beta7 至 Beta12 的磁盘保留原先的图形路径。升级两份工具包和启动脚本后才会使用新的浏览器参数、Vulkan 扩展。旧盘不自动替换 PID 1，也不会自动启动 Xwayland。以下步骤适用于原始 Debian 12 ARM64 磁盘，需要 `desktop` 账号和 `socat`。GPU 工具包包含 `socat`，如已自行升级 Debian 或 GLVND，请先检查包版本以免降级。自定义过 `/umarm-init` 的用户请先合并自己的修改。自行构建时使用对应 APK 的 `assets/generated/uml/` 中两个 tar 文件的 SHA-256。
 
-新版同时检查 `desktop-gpu-v1`、`wayland-gpu-gl43-va1` 和 `dock-render-v1`。早期 Beta17 盘仍可使用原有图形协议，升级两份工具并重启后才能使用新版 Zink 和 VA-API。以下散列对应 v1.0.0 正式 APK，其他构建请先在构建机核对相应归档的 SHA-256。请在构建机把 `APK` 设为 v1.0.0 正式安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。更新客体工具后，仍需自行选择是否[安装重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
+应用还会检查 `desktop-gpu-v1`、`wayland-gpu-gl43-va1` 和 `dock-render-v1`。早期 Beta17 盘仍可使用原有图形协议，升级两份工具并重启后才能使用新版 Zink 和 VA-API。以下散列对应 v1.1.1 正式 APK，其他构建请先在构建机核对相应归档的 SHA-256。请在构建机把 `APK` 设为对应安装包路径，提取以下两个文件，通过系统选择器导入。此方法也适用于未收到工具的旧盘。更新客体工具后，仍需自行选择是否[安装重编的 Chromium](uml-chromium.md#在已有测试盘上试用)。
 
 ```sh
 unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
@@ -246,8 +248,8 @@ unzip -j "$APK" assets/generated/uml/{wayland,virgl}-guest.tar
     cd "$dir"
     src=/host/Downloads
     cp "$src"/{wayland,virgl}-guest.tar .
-    echo '3a91c459b1c7a4b3888998dae4156adcc057e9775a43628a18106372363016ec  virgl-guest.tar' | sha256sum -c -
-    echo 'bd4cb834710f4f8aed067ac30365b8d3e4eda6234ebfcdcd85e6fc7e3bfee5af  wayland-guest.tar' | sha256sum -c -
+    echo '46d981b091f634d0428fbd5baa16450a3293c2a1d7b5ccaceebbbae1b792e921  virgl-guest.tar' | sha256sum -c -
+    echo 'dc32721af169a948a9fa18dcb11a85a7d5e20e1904ed300b9c6fe69c97088518  wayland-guest.tar' | sha256sum -c -
     tar xf wayland-guest.tar
     ./uml-waypipe --version
     bash -n umarm-init

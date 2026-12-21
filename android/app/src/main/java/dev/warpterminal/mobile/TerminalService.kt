@@ -386,11 +386,17 @@ class TerminalService : Service() {
                         // Existing guests can keep using their original WSI and VirGL protocol.
                         uml.offerWaylandGpu()
                         umlNotice = "已提供离线升级包，更新 GPU 工具和启动脚本后可启用桌面应用加速。"
+                    } else if (native && !withContext(Dispatchers.IO) { uml.hasGpuResize() }) {
+                        if (action == UmlAction.VIRGL) {
+                            uml.offerWaylandGpu()
+                            umlNotice = "已提供离线升级包。更新 GPU 工具和启动脚本后，重启 UML 以修复窗口缩放。"
+                        } else {
+                            umlNotice = "旧版 GPU 工具可能导致窗口缩放后画面不全。点击「VirGL 加速」获取离线升级包。"
+                        }
+                    } else if (action == UmlAction.VIRGL) {
+                        umlNotice = "VirGL 已启动"
                     }
-                    if (action == UmlAction.VIRGL) {
-                        if (dock && tools && (!native || current)) umlNotice = "VirGL 已启动"
-                        return@launch
-                    }
+                    if (action == UmlAction.VIRGL) return@launch
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
                 withContext(Dispatchers.IO) { uml.request(action, desktopKey, session, rendering) }

@@ -8,6 +8,7 @@ upstream/mesa-uml-video.patch whitespace=-space-before-tab
 upstream/chromium-uml-egl-viewport.patch whitespace=-blank-at-eol
 upstream/chromium-uml-video-trace.patch whitespace=-blank-at-eol
 upstream/mesa-uml-vtest-tcp.patch whitespace=-blank-at-eol
+upstream/mesa-uml-resize.patch whitespace=-blank-at-eol
 upstream/virgl-uml-video-sync.patch whitespace=-blank-at-eol
 upstream/uml-sync-file.patch whitespace=-space-before-tab
 upstream/uml-vgem-syncobj.patch whitespace=-space-before-tab
@@ -28,5 +29,6 @@ upstream/revisions.env text eol=lf
 upstream/uml-debs.sha256 text eol=lf
 upstream/uml-gpu-debs.sha256 text eol=lf
 upstream/tawc-text-input-v2.patch whitespace=-blank-at-eol
+upstream/tawc-resize-surface.patch whitespace=-blank-at-eol
 upstream/text-input-unstable-v2.xml text eol=lf whitespace=-blank-at-eol
 upstream/text-input-v2-LICENSE.txt text eol=lf

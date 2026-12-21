@@ -1,5 +1,24 @@
 # Mobile Terminal 验证记录
 
+## v1.1.1 正式包
+
+从 [4c3b050](https://github.com/northws/Mobile-Terminal/commit/4c3b050a68a00e3406527c2cffa8a68dee2ccc2d) 导出源码，用 `scripts/build-release` 重新编译终端后端和 Android Release。复用下节真机验证的合成器、正式模板和客体工具。随后仅补充交付记录。
+
+- **安装包**：`dev.warpterminal.mobile`，versionCode 40、versionName 1.1.1，ARM64，minSdk 29、targetSdk 36，不可调试。APK 1,164,914,689 字节，SHA-256 `ecb1c07efe77d2d6ee56e6de213475cf4bdfbed0275c9af18a2383a97c73d64f`。v3 签名证书 SHA-256 `08612573c1273a83517e1764520bb20b367d517fe2a2268ec6b072886223b509`，与 v1.1.0 一致。
+- **主机**：54 项 Release JVM 测试通过，无跳过。`apksigner verify`、`zipalign -c -P 16 4`、`verify-uml-apk.py --release` 通过。包内合成器、VirGL、两份升级归档和磁盘镜像的 SHA-256 均与隔离测试包一致。模板 SHA-256 为 `08a1d467b382b72cb7061f93fb6c0e98b7636edb0fa701bd61cbaf5f8e6b52a5`。
+- **验证范围**：下节为荣耀 MagicPad3 Pro（YLP-W00，Android 17）的隔离包测试。本次发版重新检查了 11 份图层快照，未在用户盘上安装正式包，未另测模拟器或其他机型。已有 UML 盘按[离线升级说明](uml-runtime.md#旧盘启用原生-wayland)更新客体工具。
+
+## beta：电脑模式最大化和还原
+
+基线为 `7d52d98`，荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17/API 37，Adreno 840，4 KiB），电脑模式 3200×2136，UML 4 核、2048 MiB、16 GiB、原生 Wayland。使用独立包 `dev.warpterminal.mobile.beta.preview` 和专用新盘。没有更改正式版及用户盘。
+
+- **复现**：程序坞冷启 Chromium GPU，停在空白页。最大化后 GraphicsView 已到 3200×2052，SurfaceView BLAST 仍为 2430×1705，裁掉直显层右侧和下方。实验日志显示首次 EGL 交换后才取得新尺寸。只修父层时，Chromium 仍可能提交小窗纹理并丢失工具栏。
+- **静置**：另一次复现中，VirGL 在读取时间戳查询结果时报告 `GL_INVALID_OPERATION`，子进程退出。诊断构建中同一个上下文内，查询 ID 4096 有效，从 4097 起 `glIsQuery` 返回假。仅对随包 Chromium 的 Wayland GLES 路径启用 ANGLE 的 `disableTimestampQueries`，避免该路径使用 GPU 计时扩展，保留 VirGL 渲染和 AHB 直显。未修改系统 GPU 驱动，未全局忽略 GL 错误。
+- **构建**：重编合成器和私有 Mesa，在 v1.1.0 配套调试模板的副本上更新客体驱动、启动器和启动脚本，生成无诊断追踪的隔离调试包。APK 1,198,517,766 字节，SHA-256 `a09e9d80d1826c6a267fd11857684798c315bb0230ff53944dbbb2a252dab408`，设备安装包一致。54 个 Debug JVM 用例通过。TAWC 补丁在锁定版连续重放两次，Mesa 补丁无模糊匹配；`e2fsck -fn`、`apksigner verify`、`zipalign -c -P 16 4`、`verify-uml-apk.py --release` 均通过。此处 `--release` 校验离线资产，不表示正式签名。
+- **实测**：首次最大化父缓冲 3200×2052，直显纹理 3200×2053；还原后分别为 2430×1622 和 2431×1623。两次父层和直显层可见边界一致，无需输入触发重绘。还原后静置约三分钟，再连续切换三轮，VirGL 子进程和直显层未更换。Chromium 设置页最大化时正常切换到双栏，右上菜单可点。含初始、首次切换、连续切换及设置页共 11 份直显快照通过几何检查。
+- **边界**：菜单展开时缩小窗口，EGL 父层正确更新，但 Chromium 的菜单仍可能保留原坐标，被小窗右边缘截断。点页面空白处关闭后恢复直显。未测其他机型、模拟器、旧盘原地升级、X11 或分离标签页。
+- **回归**：运行 `python3 scripts/test-uml-resize.py`。真机在过渡动画结束后，每份文本保存单个窗口的 `dumpsys activity top` 中的 GraphicsView 行，以及 `dumpsys SurfaceFlinger` 中对应 SurfaceView BLAST 和 UML-WL direct 的 Layer、bounds、geomBufferSize 行。用 `python3 scripts/analyze-uml-resize.py --geometry max.txt restore.txt` 检查，允许分数缩放舍入造成的 2 像素纹理误差。此项不适用于弹窗、多图层合成或主动降分辨率的应用。
+
 ## v1.1.0 正式包
 
 2026-12-21，使用从 Git 导出的 [f0c53ba](https://github.com/northws/Mobile-Terminal/commit/f0c53baada28c52bc7b55aa0d05692d765285c60) 构建，发版记录仅补充文档。沿用下节验证的原生组件和配套调试模板，运行 `scripts/build-release` 重新加工正式模板、编译终端后端、测试并签名。未重新下载 Debian 依赖。
