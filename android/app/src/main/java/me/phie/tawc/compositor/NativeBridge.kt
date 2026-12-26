@@ -36,6 +36,7 @@ internal object NativeBridge {
     external fun nativeRegisterActivitySurface(id: String, surface: Surface, width: Int, height: Int, bufferScale: Int)
     external fun nativeOnActivitySurfaceChanged(id: String, width: Int, height: Int)
     external fun nativeSetBufferScale(id: String, scale: Int)
+    external fun nativeSetOutputRefreshRate(mhz: Int)
     external fun nativeOnActivitySurfaceDestroyed(id: String)
     external fun nativeOnActivityFocusChanged(id: String, focused: Boolean)
     external fun nativeRequestWindowClose(id: String)

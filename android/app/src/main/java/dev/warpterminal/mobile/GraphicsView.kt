@@ -12,7 +12,9 @@ import android.view.inputmethod.InputConnection
 import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.compositor.TawcInputConnection
 
-internal class GraphicsView(context: Context, val windowId: String, private val detached: Boolean) : SurfaceView(context), SurfaceHolder.Callback {
+internal class GraphicsView(context: Context, val windowId: String, private val detached: Boolean,
+    waylandWindow: android.view.Window? = null) : SurfaceView(context), SurfaceHolder.Callback {
+    private val refresh = waylandWindow?.let { UmlRefresh(this, it) }
     var automaticIme = false
     var clipboardSync = true
         set(value) {
@@ -148,7 +150,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
             // a second vsync before the client can start its first redraw.
             if (detached) {
                 post(resize)
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                if (refresh == null && android.os.Build.VERSION.SDK_INT >= 30) {
                     removeCallbacks(endResize)
                     if (!hasRateVote) {
                         val peak = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
@@ -176,6 +178,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     }
 
     private fun releaseSurface() {
+        refresh?.stop()
         LinuxClipboard.focus(this, false)
         removeCallbacks(endResize)
         endResize.run()
@@ -204,6 +207,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private fun updateFocus() {
         if (ready && NativeBridge.isAttached(this)) {
             val focused = hasWindowFocus()
+            if (focused) refresh?.start() else refresh?.stop()
             NativeBridge.nativeOnActivityFocusChanged(windowId, focused)
             LinuxClipboard.focus(this, focused && clipboardSync)
             if (focused) requestFocus()

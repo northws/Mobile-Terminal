@@ -1,5 +1,33 @@
 # Mobile Terminal 验证记录
 
+## beta 原生 Wayland 高刷新率
+
+### 构建和设备
+
+- 本轮 ARM64 Release 测试 APK 沿用 v1.2.0 的包名、versionCode 41 和证书，大小 1,165,004,801 字节，SHA-256 `8e26d50cc9aac7a552ae063ec964c7078e28455c4969d8f0140b3513f37b1bd1`。v3 验签、16 KiB 对齐和 `scripts/verify-uml-apk.py --release` 均通过。本 APK 仅在主机构建及核验，没有安装到平板。
+- 61 项 Release JVM 测试通过，覆盖模式选择、刷新率换算和异常值处理。Android 端接入当前合成器已有的 `nativeSetOutputRefreshRate` 接口，复用上一轮的原生库、UML 内核及 Debian 模板。未跑 Android 模拟器、其他机型及低版本 Android 真机。
+- 荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17/API 37，4 KiB），3200×2136 电脑模式，UML 6 核、6144 MiB，原有磁盘、原生 Wayland，使用与上一轮相同的 ChatGPT 长对话。
+
+### 显示刷新率与内容帧率
+
+系统原先将 SurfaceFlinger 的应用请求范围限制为 60–60 Hz。Android 已登记窗口请求 120.00001 Hz，滚动时实际仍为 60 Hz。用户将平板切换到 60–120 Hz 的动态策略后，沿用同一测试包，核对到如下结果。
+
+| 状态 | 直显层刷新周期 | Wayland 输出 |
+| --- | ---: | ---: |
+| 空闲 | 16.67 ms | 60,000 mHz |
+| 滚动 | 8.33 ms | 120,000 mHz |
+| 再次空闲 | 16.67 ms | 60,000 mHz |
+
+自由窗口、最大化和还原后均观察到直显层周期随交互变化。还原后同时采集 Android 和合成器日志，确认两端都按系统实际模式升降频。切到系统设置时 Android 撤销应用请求，回到图形窗口时重新登记。
+
+自由窗口采用 2192×1310 自适应缓冲区。基准采样每轮预热 4 次，再用 ADB 合成鼠标滚轮事件在正文区域连续向上、向下各滚动 12 次，每次幅度 3，命令间隔 75 ms。并行读取直显层 `--latency`，首个快照约在 360 ms 后采集，后续间隔约 82 ms。5 轮采样周期均为 8,333,333 ns；`scripts/analyze-uml-resize.py --scroll` 排除 1 轮相邻历史无重叠样本。
+
+在原始 HRP 长对话完成的同法三轮复测为 55.12、55.12、54.80 FPS，中位数 55.12。合并 474 个呈现间隔，P95 25.0 ms、P99 33.33 ms，4 个间隔超过 45 ms，最长 241.67 ms。后续另做的三轮采样发生在 XAFS 对话上，不能与 HRP 结果合并或作为同一会话前后 A/B。XAFS 三轮为 54.84、54.96、54.25 FPS，中位数 54.84；合并 463 个呈现间隔，P95 25.0 ms、P99 41.67 ms，4 个间隔超过 45 ms，最长 250 ms。两组受控鼠标滚轮命令间隔 75 ms，不等价于平板物理触摸轨迹或连续触摸事件；这些数据主要反映自动化输入节奏、响应和画面呈现，不能当成 ChatGPT 持续内容帧率。
+
+合成器范围内的 Perfetto trace 没有有效的目标浏览器/图层呈现链路，无法把长帧归因到 Chromium 绘制、GPU fence 等待或 UML guest 调度。本轮没有足够的真机 A/B 证据据此修改 Chromium affinity、EGL fence 或 UML 内核调度，也没有验证内容持续达到 120 FPS。
+
+Release JVM 测试 61 项全部通过，0 errors、0 failures、0 skipped。`nativeSetOutputRefreshRate` 随 Android 当前实际显示模式更新原生 Wayland 输出，并在失焦时释放刷新率请求。120 Hz 是面板/输出刷新率，不保证应用每周期产出一个新帧。仍需使用受控触摸轨迹或 Chromium/合成器呈现计数采集真实用户滑动下的独立浏览器帧时间线，才能确认端到端 120 FPS。
+
 ## beta 自由窗口渲染、ChatGPT 滚动和 UML 关机
 
 ### 构建和回归

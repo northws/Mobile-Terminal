@@ -50,7 +50,10 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             else -> AndroidView(
-                factory = { context -> GraphicsView(context, tab.windowId, actions.detached).also { view = it } },
+                factory = { context ->
+                    GraphicsView(context, tab.windowId, actions.detached,
+                        if (wayland) activity?.window else null).also { view = it }
+                },
                 modifier = Modifier.fillMaxSize(), update = {
                     it.automaticIme = appearance.automaticIme
                     it.clipboardSync = appearance.clipboardSync
