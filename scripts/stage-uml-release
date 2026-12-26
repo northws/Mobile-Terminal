@@ -23,6 +23,7 @@ find "$src/generated/uml" -maxdepth 1 -type f ! -name '*.tar' ! -name '*.imgz' !
 tar xf "$src/generated/uml/virgl-guest.tar" -C "$work/gpu"
 tar xf "$src/generated/uml/wayland-guest.tar" -C "$work/wayland"
 install -m 755 "$root/scripts/uml-guest-init.sh" "$work/wayland/umarm-init"
+install -m 755 "$root/scripts/"{uml-shell,uml-browser} "$work/wayland/"
 install -m 755 "$root/scripts/uml-gpu" "$work/gpu/uml-gpu"
 install -m 755 "$root/scripts/"{uml-desktop,uml-jobs} "$work/gpu/"
 # Keep all launchers, runtime libraries, media controls, licenses and drivers.
@@ -60,6 +61,7 @@ mount -o loop,nosuid,nodev "$image" "$mountdir"
 mountpoint -q "$mountdir"
 [[ -x $mountdir/usr/sbin/resize2fs && -x $mountdir/opt/chromium-uml/chrome ]]
 install -m755 "$work/wayland/umarm-init" "$mountdir/umarm-init"
+install -m755 "$work/wayland/"{uml-shell,uml-browser} "$mountdir/usr/local/bin/"
 install -m755 "$work/gpu/uml-gpu" "$work/gpu/uml-desktop" "$work/gpu/uml-jobs" "$mountdir/usr/local/bin/"
 for driver in libEGL.so.1 swrast_dri.so; do
     LC_ALL=C grep -aqF UML_RESIZE "$work/gpu/$driver" || { echo 'Rebuild UML GPU tools for Wayland resize' >&2; exit 1; }

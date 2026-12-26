@@ -26,7 +26,8 @@ internal class GuiActions(val dock: () -> Unit, val shortcut: () -> Unit, val mo
 @Composable
 internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: TerminalService, actions: GuiActions,
     activate: (Int) -> Unit) {
-    val automaticIme = LocalAppearance.current.automaticIme
+    val appearance = LocalAppearance.current
+    val touchpad = tab.touchpadOverride ?: appearance.touchpad
     var view by remember { mutableStateOf<GraphicsView?>(null) }
     Box(modifier.fillMaxWidth()) {
         val error = tab.error
@@ -39,7 +40,11 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
             }
             else -> AndroidView(
                 factory = { context -> GraphicsView(context, tab.windowId, actions.detached).also { view = it } },
-                modifier = Modifier.fillMaxSize(), update = { it.automaticIme = automaticIme }, onRelease = { view = null },
+                modifier = Modifier.fillMaxSize(), update = {
+                    it.automaticIme = appearance.automaticIme
+                    it.clipboardSync = appearance.clipboardSync
+                    it.touchpad = touchpad
+                }, onRelease = { view = null },
             )
         }
         FloatingControls(tab) { dismiss ->
@@ -55,6 +60,8 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
             } else {
                 DropdownMenuItem(text = { Text("显示软键盘") }, enabled = view != null,
                     onClick = { dismiss(); view?.showKeyboard() })
+                DropdownMenuItem(text = { Text(if (touchpad) "切换到直接触控" else "切换到触控板模式") },
+                    enabled = view != null, onClick = { tab.touchpadOverride = !touchpad; dismiss() })
                 DropdownMenuItem(text = { Text("打开程序坞") }, onClick = { dismiss(); actions.dock() })
                 DropdownMenuItem(text = { Text("切换会话") }, enabled = service.labels().size > 1,
                     onClick = { switcher = true })

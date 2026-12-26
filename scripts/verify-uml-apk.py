@@ -38,10 +38,12 @@ with ZipFile(apk) as package:
     # Debian sudo path check. Fail before shipping an unbootable Bash backend.
     if b'/usr/bin/sudo' not in package.read('lib/arm64-v8a/libtawcroot.so'):
         raise SystemExit('Rebuild tawcroot with upstream/tawc-debian-sudo.patch')
+    if b'UMNETX_SHELL_PATH' not in package.read('lib/arm64-v8a/libumnetx.so'):
+        raise SystemExit('Rebuild umnetx with the UML Bash route')
     package.getinfo(assets + 'waypipe-COPYING')
     with package.open(assets + 'wayland-guest.tar') as archive, tarfile.open(fileobj=archive, mode='r|') as tar:
         names = {Path(item.name).name for item in tar if item.isfile() and item.size and item.mode & 0o111}
-        expected_wayland = {'uml-waypipe', 'uml-wayland', 'umarm-init'}
+        expected_wayland = {'uml-waypipe', 'uml-wayland', 'umarm-init', 'uml-browser', 'uml-shell'}
         if not release: expected_wayland.add('uml-docker-hello')
         if names != expected_wayland:
             raise SystemExit('Incomplete UML Wayland upgrade archive')

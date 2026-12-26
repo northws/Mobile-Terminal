@@ -91,5 +91,11 @@ internal fun AppearanceControls(value: Appearance, change: (Appearance) -> Unit)
     }
     SwitchSetting("显示终端快捷键", value.shortcutKeys) { change(value.copy(shortcutKeys = it)) }
     SwitchSetting("图形应用自动弹出键盘", value.automaticIme) { change(value.copy(automaticIme = it)) }
+    SwitchSetting("与 Linux 同步文本剪贴板", value.clipboardSync) { change(value.copy(clipboardSync = it)) }
+    Text("仅前台图形窗口可读写 Android 剪贴板。前台终端可通过 OSC 52 复制文本。",
+        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+    SwitchSetting("触控板模式", value.touchpad) { change(value.copy(touchpad = it)) }
+    Text("在图形窗口单指移动指针，轻点左键，双击按住拖动，双指滚动或轻点右键。外接键盘直传按键。",
+        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
     TextButton(modifier = Modifier.padding(horizontal = 8.dp), onClick = { change(Appearance()) }) { Text("恢复默认外观") }
 }

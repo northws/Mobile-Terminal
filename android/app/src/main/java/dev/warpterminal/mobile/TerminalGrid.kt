@@ -22,6 +22,7 @@ import com.termux.terminal.TerminalColors
 import com.termux.view.TerminalRenderer
 
 internal class TerminalGrid(context: Context, private val tab: TerminalTab, fontPx: Int) : View(context) {
+    var clipboardSync = true
     var lightSurface = false
         set(value) {
             if (field == value) return
@@ -43,6 +44,7 @@ internal class TerminalGrid(context: Context, private val tab: TerminalTab, font
 
     private var topRow = 0
     private var scrollDistance = 0f
+    private var alternateScroll = 0f
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
         override fun onSingleTapUp(event: MotionEvent): Boolean {
@@ -50,18 +52,20 @@ internal class TerminalGrid(context: Context, private val tab: TerminalTab, font
             return performClick()
         }
         override fun onScroll(first: MotionEvent?, second: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (!tab.emulator.isAlternateBufferActive) {
-                scrollDistance += dy
-                val rows = (scrollDistance / renderer.fontLineSpacing).toInt()
-                if (rows != 0) {
-                    scrollDistance -= rows * renderer.fontLineSpacing
-                    topRow = (topRow + rows).coerceIn(-tab.emulator.screen.activeTranscriptRows, 0)
-                    invalidate()
-                }
-            }
+            if (!tab.emulator.isAlternateBufferActive) scrollByPixels(dy)
             return true
         }
     })
+
+    private fun scrollByPixels(distance: Float) {
+        scrollDistance += distance
+        val rows = (scrollDistance / renderer.fontLineSpacing).toInt()
+        if (rows != 0) {
+            scrollDistance -= rows * renderer.fontLineSpacing
+            topRow = (topRow + rows).coerceIn(-tab.emulator.screen.activeTranscriptRows, 0)
+            invalidate()
+        }
+    }
 
     init {
         isFocusable = true
@@ -69,7 +73,8 @@ internal class TerminalGrid(context: Context, private val tab: TerminalTab, font
         contentDescription = "Linux 终端网格"
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean = gestures.onTouchEvent(event)
+    override fun onTouchEvent(event: MotionEvent): Boolean =
+        if (event.isTouchpadScroll()) scrollGesture(event) else gestures.onTouchEvent(event)
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun onCheckIsTextEditor() = true
 
@@ -128,6 +133,18 @@ internal class TerminalGrid(context: Context, private val tab: TerminalTab, font
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.isCtrlPressed && event.isShiftPressed && !event.isAltPressed) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_V -> {
+                    if (event.repeatCount == 0) LinuxClipboard.read(this)?.let(tab::paste)
+                    return true
+                }
+                KeyEvent.KEYCODE_C -> {
+                    if (event.repeatCount == 0) copyVisible()
+                    return true
+                }
+            }
+        }
         var mode = 0
         if (event.isCtrlPressed) mode = mode or KeyHandler.KEYMOD_CTRL
         if (event.isAltPressed) mode = mode or KeyHandler.KEYMOD_ALT
@@ -144,6 +161,41 @@ internal class TerminalGrid(context: Context, private val tab: TerminalTab, font
     private fun sendText(text: String) {
         topRow = 0
         if (text.isNotEmpty()) tab.text(text.replace('\n', '\r'))
+    }
+
+    fun copyVisible() {
+        val emulator = tab.emulator
+        LinuxClipboard.copy(this, emulator.screen.getSelectedText(0, topRow, emulator.mColumns,
+            topRow + emulator.mRows - 1).trimEnd())
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.isTouchpadScroll()) return scrollGesture(event)
+        if (event.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)
+        val distance = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * renderer.fontLineSpacing * 3
+        if (distance == 0f) return false
+        if (tab.emulator.isAlternateBufferActive) {
+            tab.key(if (distance < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
+        } else {
+            scrollByPixels(distance)
+        }
+        return true
+    }
+
+    private fun scrollGesture(event: MotionEvent): Boolean {
+        val distance = event.totalAxis(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) alternateScroll = 0f
+        if (tab.emulator.isAlternateBufferActive) {
+            alternateScroll += distance
+            val rows = (alternateScroll / renderer.fontLineSpacing).toInt()
+            alternateScroll -= rows * renderer.fontLineSpacing
+            repeat(kotlin.math.abs(rows.coerceIn(-20, 20))) {
+                tab.key(if (rows < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
+            }
+        } else {
+            scrollByPixels(distance)
+        }
+        return true
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {

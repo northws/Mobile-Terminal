@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -I
+import errno
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import socket
+import struct
+import sys
+import termios
+import time
+
+
+def relay(connection, master):
+    incoming = bytearray()
+    outgoing = bytearray()
+    remaining = 0
+    connection.setblocking(False)
+    os.set_blocking(master, False)
+    while True:
+        readers = []
+        writers = []
+        if not remaining:
+            readers.append(connection)
+        else:
+            writers.append(master)
+        if not outgoing:
+            readers.append(master)
+        else:
+            writers.append(connection)
+        readable, writable, _ = select.select(readers, writers, [])
+        try:
+            if connection in readable:
+                data = connection.recv(8192)
+                if not data:
+                    return
+                incoming.extend(data)
+            if master in readable:
+                data = os.read(master, 16384)
+                if not data:
+                    return
+                outgoing.extend(data)
+            if connection in writable:
+                del outgoing[:connection.send(outgoing)]
+            if master in writable:
+                count = os.write(master, incoming[:remaining])
+                del incoming[:count]
+                remaining -= count
+        except BlockingIOError:
+            continue
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return
+            raise
+        while not remaining and len(incoming) >= 4:
+            size, = struct.unpack_from('!I', incoming)
+            if size > 8192:
+                raise ValueError('invalid input length')
+            if size:
+                if len(incoming) < 4 + size:
+                    break
+                del incoming[:4]
+                remaining = size
+            else:
+                if len(incoming) < 8:
+                    break
+                columns, rows = struct.unpack_from('!HH', incoming, 4)
+                del incoming[:8]
+                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+
+
+def reap(child):
+    os.kill(child, signal.SIGHUP)
+    deadline = time.monotonic() + 2
+    while os.waitpid(child, os.WNOHANG)[0] == 0:
+        if time.monotonic() >= deadline:
+            os.kill(child, signal.SIGKILL)
+            os.waitpid(child, 0)
+            break
+        time.sleep(0.05)
+
+
+def serve(connection, ticket):
+    connection.sendall(ticket)
+    child, master = pty.fork()
+    if child == 0:
+        connection.close()
+        os.chdir(os.environ['HOME'])
+        os.execl('/bin/bash', '-bash', '-i')
+    try:
+        relay(connection, master)
+    finally:
+        os.close(master)
+        reap(child)
+
+
+if __name__ == '__main__':
+    ticket = sys.stdin.buffer.read(33)
+    if os.geteuid() == 0 or not re.fullmatch(b'[0-9a-f]{32}', ticket):
+        sys.exit(2)
+    with socket.create_connection(('10.0.2.2', 4054), 5) as connection:
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        serve(connection, ticket)

@@ -61,6 +61,7 @@ internal class GraphicsTab(val id: Int, val windowId: String, name: String, wait
     var launcher: Job? = null
     var timeout: Job? = null
     var controlsHidden by mutableStateOf(false)
+    var touchpadOverride by mutableStateOf<Boolean?>(null)
     var controlsAtStart by mutableStateOf(false)
     var controlsHeight by mutableStateOf(1f)
 }

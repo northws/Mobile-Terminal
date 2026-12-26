@@ -28,7 +28,7 @@ visudo -cf mobile-terminal
 visudo -c
 grep -qw mobile-terminal-uml /etc/hosts || printf '127.0.1.1 mobile-terminal-uml\n' >>/etc/hosts
 ln /umarm-init /umarm-init.before-desktop
-install -m755 uml-desktop /usr/local/bin/
+install -m755 uml-desktop uml-shell uml-browser /usr/local/bin/
 install -m755 uml-verify.sh /usr/local/bin/mobile-terminal-verify
 install -m755 uml-docker-start.sh /usr/local/sbin/mobile-terminal-docker
 ln -s ../sbin/mobile-terminal-docker /usr/local/bin/mobile-terminal-docker

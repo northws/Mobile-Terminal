@@ -54,6 +54,8 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
     private val wayMutex = Mutex()
     private var waypipe: Process? = null
     private val wakeSocket = File(runtimeDir, "wake.sock")
+    private val shellSocket = File(runtimeDir, "shell.sock")
+    private var shells: UmlShellHub? = null
     private var wake: UmlWake? = null
     private var requestObserver: android.os.FileObserver? = null
     private val mediaSocket = File(runtimeDir, "media.sock")
@@ -205,7 +207,9 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
 
     // spawn runs on IO. No request may be submitted until guest is live.
     private fun resetMarkers() {
-        val markers = control.list().orEmpty().filter { it.startsWith("req-app-") } +
+        val markers = control.list().orEmpty().filter {
+            it.startsWith("req-app-") || it.startsWith("req-shell-") || it.startsWith("live-shell-")
+        } + listOf("shell-v1", "browser-v1") +
             UmlAction.entries.map { "req-${it.request}" } +
             listOf("native-wayland", "wayland-ready", "wayland-v6", "wayland-gpu-v7", "wayland-gpu-v8", "wayland-gpu-v10", "wayland-gpu-v11", "wayland-gpu-v12", "wayland-gpu-v13", "wayland-gpu-v16", "wayland-gpu-v17", "wayland-gpu-v17r2", "wayland-gpu-v17r3", "wayland-gpu-v17r4", "wayland-gpu-v17r5", "wayland-gpu-v17r6", "wayland-gpu-v17r7", "wayland-gpu-v17r8", "wayland-gpu-gl43-va1",
                 "wayland-gpu-resize-v1", "desktop-gpu-v1", "dock-render-v1", "apps-render-v1", "desktop-vulkan", "virgl-installed", "virgl-ready", "virgl-dock-v4", "virgl-icd-v5")
@@ -242,6 +246,7 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
                 if (forwards.isNotEmpty()) environment()["UMNETX_PORT_STATUS"] = portStatus.path
                 environment()["UMNETX_LOG_PATH"] = netLog.path
                 environment()["UMNETX_WAKE_PATH"] = wakeSocket.path
+                environment()["UMNETX_SHELL_PATH"] = shellSocket.path
                 environment()["UMNETX_MEDIA_PATH"] = mediaSocket.path
                 environment()["UMNETX_VIRGL_PATH"] = gpuSocket.path
                 if (nativeWayland) {
@@ -318,6 +323,24 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
     val desktop = UmlDesktop(File(control, "apps.json"))
 
     suspend fun awaitGuest() = guestReady.await()
+
+    suspend fun openShell(use: suspend (android.net.LocalSocket) -> Unit) = withContext(Dispatchers.IO) {
+        val session = awaitGuest() ?: throw IOException("UML 启动失败")
+        val deadline = System.nanoTime() + 45_000_000_000L
+        while (!File(control, "shell-v1").isFile) {
+            if (liveGuest() !== session) throw IOException("UML 已关闭")
+            if (hasVirglTools() || System.nanoTime() >= deadline) {
+                offerSessionTools()
+                throw IOException("请先从控制目录离线更新 Wayland 工具和启动脚本，重启 UML 后再新建 Bash。")
+            }
+            delay(100)
+        }
+        val hub = synchronized(this@UmlEnvironment) {
+            check(liveGuest() === session) { "UML 已关闭" }
+            shells ?: UmlShellHub(shellSocket, control).also { shells = it }
+        }
+        hub.connect({ wake?.signal() }, use)
+    }
 
     suspend fun renderingHint(key: String?): DesktopRendering = withContext(Dispatchers.IO) {
         val current = File(control, "apps-render-v1")
@@ -465,13 +488,16 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
     fun hasDockRendering() = File(control, "dock-render-v1").isFile
     fun hasCurrentGpuTools() = hasDockRendering() && hasDesktopGpu() && File(control, "wayland-gpu-gl43-va1").isFile
     fun hasGpuResize() = File(control, "wayland-gpu-resize-v1").isFile
+    fun hasSessionTools() = File(control, "shell-v1").isFile && File(control, "browser-v1").isFile
     fun hasDesktopGpu() = File(control, "desktop-gpu-v1").isFile
     fun hasWaylandGpu() = File(control, "wayland-gpu-v7").isFile
 
     suspend fun offerWaylandGpu() {
-        offerTools("wayland-guest.tar")
+        offerSessionTools()
         offerVirglTools()
     }
+
+    suspend fun offerSessionTools() = offerTools("wayland-guest.tar")
 
     fun hasVirglTools() = File(control, "virgl-installed").isFile
 
@@ -533,6 +559,9 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
         ?: throw IOException("APK 缺少 UML 磁盘校验值")
 
     private fun cleanupSockets() {
+        shells?.close()
+        shells = null
+        shellSocket.delete()
         requestObserver?.stopWatching()
         requestObserver = null
         wake?.close()

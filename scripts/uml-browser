@@ -1,0 +1,21 @@
+#!/bin/bash
+set -eu
+(( EUID != 0 && $# > 0 )) || exit 2
+for url in "$@"; do
+    case "${url,,}" in
+        http://?*|https://?*) ;;
+        *) exit 2 ;;
+    esac
+    [[ $url != *[[:cntrl:]]* ]] || exit 2
+done
+
+unset LD_LIBRARY_PATH LD_PRELOAD VK_DRIVER_FILES VK_ICD_FILENAMES LIBGL_DRIVERS_PATH
+unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE UML_ANGLE_WAYLAND UML_GPU_PRESENT UML_VTEST_TCP
+unset WAYLAND_DISPLAY WAYLAND_SOCKET EGL_PLATFORM NODE_OPTIONS ELECTRON_RUN_AS_NODE
+export LIBGL_ALWAYS_SOFTWARE=1
+flags=(--disable-gpu --ipc-connection-timeout=300 --no-first-run --disable-background-mode --new-window)
+if [[ ${XDG_SESSION_TYPE:-} == wayland ]]; then
+    exec /usr/local/bin/uml-wayland /usr/bin/chromium --ozone-platform=wayland "${flags[@]}" "$@"
+fi
+export DISPLAY=10.0.2.2:0 GDK_BACKEND=x11
+exec /usr/bin/chromium --ozone-platform=x11 --in-process-gpu "${flags[@]}" "$@"

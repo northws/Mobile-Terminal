@@ -230,6 +230,12 @@ watch_requests() {
                     fi ;;
             esac
         done
+        for marker in "$control"/req-shell-*; do
+            local ticket=${marker##*/req-shell-}
+            [[ $ticket =~ ^[0-9a-f]{32}$ && -f $control/shell-v1 && -f $marker ]] || continue
+            rm "$marker" || continue
+            printf %s "$ticket" | desktop_app /usr/local/bin/uml-shell &
+        done
         for marker in "$control"/req-app-*; do
             local key=${marker##*/req-app-} choice=''
             if [[ $key =~ ^(mousepad|chromium|chromium-gpu|[0-9a-f]{64})-(virgl|software|zink|zink-turnip|vulkan|turnip)$ ]]; then
@@ -295,6 +301,30 @@ if [[ -f $control/native-wayland ]]; then
         fi
     fi
 fi
+if [[ -x /usr/local/bin/uml-browser && -x /usr/bin/chromium ]]; then
+    install -d -m755 /run/mobile-terminal/applications
+    cat >/run/mobile-terminal/applications/uml-browser.desktop <<'BROWSER'
+[Desktop Entry]
+Type=Application
+Name=Chromium
+Exec=/usr/local/bin/uml-browser %U
+NoDisplay=true
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+BROWSER
+    cat >/run/mobile-terminal/applications/mimeapps.list <<'MIME'
+[Default Applications]
+x-scheme-handler/http=uml-browser.desktop
+x-scheme-handler/https=uml-browser.desktop
+MIME
+    desktop_dirs=/run/mobile-terminal:$desktop_dirs
+    export BROWSER=/usr/local/bin/uml-browser XDG_SESSION_TYPE="$ozone"
+    if [[ $runtime == /run/user/1000 ]]; then
+        runuser -u desktop -- env XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$desktop_dirs" "${session[@]}" \
+            dbus-update-activation-environment --systemd XDG_DATA_DIRS XDG_SESSION_TYPE BROWSER \
+            || echo 'Cannot register browser with the session bus.'
+    fi
+    touch "$control/browser-v1"
+fi
 # The default 15 s IPC deadline expired during slow ARM64 UML boots.
 flags=(--ozone-platform="$ozone" --disable-gpu --ipc-connection-timeout=300)
 # In-process Viz can block the Wayland event thread on close with two Ozone windows.
@@ -309,6 +339,9 @@ fi
 # Publish readiness after the launch protocol capabilities, including on cold boot.
 if [[ $ozone == wayland && -x /usr/local/bin/uml-waypipe && -x /usr/local/bin/uml-wayland ]]; then
     touch "$control/wayland-v6"
+fi
+if [[ -x /usr/local/bin/uml-shell && -x /usr/bin/python3 ]]; then
+    touch "$control/shell-v1"
 fi
 touch "$control/virgl-icd-v5" "$control/virgl-dock-v4" "$control/virgl-installed"
 # Older disks using just the Wayland tool update keep their original login.
@@ -338,5 +371,11 @@ while :; do
         watcher_pid=$!
     fi
     if (( !shutdown_requested )); then wait "$login_pid"; fi
+    if (( !shutdown_requested )) && compgen -G "$control/live-shell-*" >/dev/null; then
+        echo 'Other Bash tabs are active. Use the power menu to shut down UML.'
+        kill "$watcher_pid" 2>/dev/null || true
+        login_pid=
+        continue
+    fi
     shutdown_guest
 done

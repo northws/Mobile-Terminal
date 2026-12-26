@@ -1,5 +1,16 @@
 # Mobile Terminal 验证记录
 
+## beta 登录跳转与输入
+
+2026-12-26 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17）上安装独立预览包 `dev.warpterminal.mobile.beta.preview`，用包内模板新建隔离 UML 盘。配置为 4 vCPU、2048 MiB、memfd、systemd、原生 Wayland。未覆盖正式应用或挂载其磁盘。
+
+- **安装包**：ARM64 Debug，versionName 1.1.1、versionCode 40，1,198,627,262 字节。APK SHA-256 `c72ee512bb0066808351d88e2e1dac00aac33db50e24471364d08af6c20859af`。复用 v1.1.1 原生组件和正式模板，重新编译 umnetx，装入本次启动脚本与工具。模板 SHA-256 `5e3ba145f1afe6d687baa9d53706cf1702e93a00e985ce2677938f9924b63385`。升级包散列见[旧盘更新会话工具](uml-runtime.md#旧盘更新会话工具)。
+- **主机**：54 项 Debug JVM 测试全部通过。`apksigner verify`、16 KiB `zipalign`、`verify-uml-apk.py --release` 通过。这里 `--release` 只校验包内正式版格式的客体资源，并非正式签名。`test-uml-console.py`、`test-uml-shell.py`、`test-umnetx.py` 和 QEMU ARM64 `test-uml-wayland.py` 通过，覆盖 PTY 分片和回收、4054 路由、双向剪贴板管道内容及 EOF。在临时目录用 v1.1.1 归档演练升级，核对备份与新脚本，重复安装会停止。
+- **真机登录**：GIO 的 HTTPS 默认处理器为 `uml-browser.desktop`。随包 Electron 调用 `shell.openExternal()` 打开本机回环 HTTP 登录测试页，Chromium 获得焦点。网页核对 `?state=a%2Bb&code=qa` 完整传入。已有浏览器运行时，再从控制台用 `xdg-open` 打开第二个链接，另一个 Chromium 窗口被选中。
+- **真机会话**：两附加标签分别得到 `/dev/pts/1`、`/dev/pts/0`，行列数分别为 23×81、24×82，变量值保持独立。连接前取消、退出一个 Bash、主控制台退出后重新登录、关闭剩余标签和正常关机均通过。退出后未发现 UML、umnetx 或 Waypipe 残留进程。
+- **真机输入**：Bash 通过 `Ctrl+Shift+V` 收到中文，OSC 52 反向写入 Android。Chromium 通过 `Ctrl+V` 收到 `test-中文`，转换成 `Linux-中文` 后用 `Ctrl+C` 复制回 Android。关闭同步时拒绝读取和回写。系统识别 `HONOR Smart Touch Keyboard` 的键盘、鼠标及触控板来源。合成事件覆盖按键、左键、双指右键、双击拖动、滚轮和双指滚动轴。完整 `UmlInputTest` 从新盘安装到关机耗时 132.525 秒。另两项终端网格绘制和字号回归通过。
+- **未验证**：没有使用个人 ChatGPT 账号，未实测外部 OAuth 授权和自定义协议回调。未用手指实操键盘触控板，也未测试模拟器、X11、其他机型或在用户旧盘上执行升级。用例仅限新建的预览测试盘，需显式传入 `-e umlInput true`。
+
 ## v1.1.1 正式包
 
 从 [4c3b050](https://github.com/northws/Mobile-Terminal/commit/4c3b050a68a00e3406527c2cffa8a68dee2ccc2d) 导出源码，用 `scripts/build-release` 重新编译终端后端和 Android Release。复用下节真机验证的合成器、正式模板和客体工具。随后仅补充交付记录。

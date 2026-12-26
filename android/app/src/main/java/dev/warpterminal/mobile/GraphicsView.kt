@@ -14,6 +14,12 @@ import me.phie.tawc.compositor.TawcInputConnection
 
 internal class GraphicsView(context: Context, val windowId: String, private val detached: Boolean) : SurfaceView(context), SurfaceHolder.Callback {
     var automaticIme = false
+    var clipboardSync = true
+        set(value) {
+            if (field == value) return
+            field = value
+            LinuxClipboard.focus(this, ready && value && hasWindowFocus() && NativeBridge.isAttached(this))
+        }
     private var lastPress = -1L
 
     // A guest can focus an editor before its first frame. Preserve explicit tap
@@ -51,6 +57,37 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private var buttons = 0
     private var mouseReported = false
     private var currentIcon = -1
+    private val cursor = TouchpadCursor(this)
+    var touchpad = false
+        set(value) {
+            if (field == value) return
+            cancelInput()
+            field = value
+            if (value && ready && hasWindowFocus()) moveCursor(0f, 0f, android.os.SystemClock.uptimeMillis())
+        }
+    private val pressedKeys = mutableSetOf<Int>()
+    private var scrolling = false
+    private val scrollEnd = Runnable {
+        if (scrolling) {
+            scrolling = false
+            NativeBridge.nativeOnPointerEvent(windowId, 2, 0f, 0f, 0, false,
+                0f, 0f, true, true, android.os.SystemClock.uptimeMillis())
+        }
+    }
+
+    private fun reportMouse() {
+        if (!mouseReported) {
+            NativeBridge.nativeOnMouseAttachedChanged(true)
+            mouseReported = true
+        }
+    }
+
+    private fun moveCursor(dx: Float, dy: Float, time: Long) {
+        reportMouse()
+        cursor.move(dx, dy)
+        point(cursor.positionX, cursor.positionY, time)
+    }
+
     private val gestures = GraphicsTouch(this,
         touch = { action, id, x, y, time -> NativeBridge.nativeOnTouchEvent(windowId, action, id, x, y, time) },
         point = ::point,
@@ -63,7 +100,24 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
                 NativeBridge.nativeOnPointerEvent(windowId, 1, x, y, MotionEvent.BUTTON_SECONDARY,
                     pressed, 0f, 0f, false, false, time)
             }
+        },
+        relativeMove = ::moveCursor,
+        relativeButton = { button, pressed, time ->
+            NativeBridge.nativeOnPointerEvent(windowId, 1, cursor.positionX, cursor.positionY,
+                button, pressed, 0f, 0f, false, false, time)
         })
+
+    private fun cancelInput() {
+        gestures.cancel()
+        cursor.hide()
+        removeCallbacks(scrollEnd)
+        scrollEnd.run()
+        if (ready && NativeBridge.isAttached(this)) {
+            syncButtons(0, android.os.SystemClock.uptimeMillis())
+            for (code in pressedKeys) NativeBridge.nativeOnHardwareKeyEvent(windowId, code, false, 0)
+        }
+        pressedKeys.clear()
+    }
 
     private fun point(x: Float, y: Float, time: Long) {
         NativeBridge.nativeOnPointerEvent(windowId, 0, x, y, 0, false, 0f, 0f, false, false, time)
@@ -116,10 +170,11 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     }
 
     private fun releaseSurface() {
+        LinuxClipboard.focus(this, false)
         removeCallbacks(endResize)
         endResize.run()
         removeCallbacks(resize)
-        gestures.cancel()
+        cancelInput()
         if (ready && NativeBridge.isAttached(this)) {
             hideKeyboard()
             NativeBridge.nativeOnActivityFocusChanged(windowId, false)
@@ -136,7 +191,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) gestures.cancel()
+        if (!hasWindowFocus) cancelInput()
         updateFocus()
     }
 
@@ -144,7 +199,9 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         if (ready && NativeBridge.isAttached(this)) {
             val focused = hasWindowFocus()
             NativeBridge.nativeOnActivityFocusChanged(windowId, focused)
+            LinuxClipboard.focus(this, focused && clipboardSync)
             if (focused) requestFocus()
+            if (focused && touchpad) moveCursor(0f, 0f, android.os.SystemClock.uptimeMillis())
         }
     }
 
@@ -178,24 +235,40 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     fun hideKeyboard() { NativeBridge.imeOutput.hideSoftInput(this) }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean =
+        (touchpad && event.device?.isExternal == true && hardwareKey(event)) || super.dispatchKeyEventPreIme(event)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = hardwareKey(event) || super.dispatchKeyEvent(event)
+
+    private fun hardwareKey(event: KeyEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+            (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD)) return true
         val down = event.action == KeyEvent.ACTION_DOWN
         if (ready && NativeBridge.isAttached(this) && event.keyCode != KeyEvent.KEYCODE_BACK &&
             (down || event.action == KeyEvent.ACTION_UP) &&
             NativeBridge.nativeOnHardwareKeyEvent(windowId, event.keyCode, down, event.repeatCount)
-        ) return true
-        return super.dispatchKeyEvent(event)
+        ) {
+            if (down) pressedKeys.add(event.keyCode) else pressedKeys.remove(event.keyCode)
+            return true
+        }
+        return false
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!ready || !NativeBridge.isAttached(this)) return false
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) lastPress = event.eventTime
+        if (event.isTouchpadScroll()) return fingerScroll(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            requestFocus()
+            if (!touchpad && !event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+                !event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) lastPress = event.eventTime
+        }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return pointer(event)
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) requestFocus()
-        if (gestures.active || (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
+        val pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+        if (gestures.active || pad || (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
                 event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER)) {
-            gestures.handle(event)
+            if ((pad || touchpad) && action == MotionEvent.ACTION_DOWN) moveCursor(0f, 0f, event.eventTime)
+            gestures.handle(event, pad || touchpad)
             return true
         }
         val indices = when (action) {
@@ -216,37 +289,78 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         } else super.onHoverEvent(event)
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean =
-        if (ready && NativeBridge.isAttached(this) && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-            pointer(event)
-        } else super.onGenericMotionEvent(event)
+        when {
+            !ready || !NativeBridge.isAttached(this) -> super.onGenericMotionEvent(event)
+            event.isTouchpadScroll() -> fingerScroll(event)
+            event.isFromSource(InputDevice.SOURCE_MOUSE) -> pointer(event)
+            event.isFromSource(InputDevice.SOURCE_TOUCHPAD) -> {
+                if (event.actionMasked == MotionEvent.ACTION_SCROLL) pointer(event) else onTouchEvent(event)
+            }
+            else -> super.onGenericMotionEvent(event)
+        }
+
+    private fun fingerScroll(event: MotionEvent): Boolean {
+        reportMouse()
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            cursor.hide()
+            point(event.x, event.y, event.eventTime)
+        }
+        val detent = 15f * resources.displayMetrics.density
+        val horizontal = event.totalAxis(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE)
+        val vertical = event.totalAxis(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE)
+        removeCallbacks(scrollEnd)
+        if (horizontal != 0f || vertical != 0f) {
+            scrolling = true
+            NativeBridge.nativeOnPointerEvent(windowId, 2, event.x, event.y, 0, false,
+                -vertical / detent, horizontal / detent, true, false, event.eventTime)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            scrollEnd.run()
+        } else postDelayed(scrollEnd, 160)
+        return true
+    }
 
     private fun pointer(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) return true
-        if (!mouseReported) {
-            NativeBridge.nativeOnMouseAttachedChanged(true)
-            mouseReported = true
+        reportMouse()
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            cursor.hide()
+            point(event.x, event.y, event.eventTime)
         }
-        NativeBridge.nativeOnPointerEvent(windowId, 0, event.x, event.y, 0, false, 0f, 0f, false, false, event.eventTime)
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+                event.device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true ||
+                event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+            if (pad) {
+                scrolling = true
+                removeCallbacks(scrollEnd)
+                postDelayed(scrollEnd, 100)
+            }
             NativeBridge.nativeOnPointerEvent(windowId, 2, event.x, event.y, 0, false,
                 event.getAxisValue(MotionEvent.AXIS_VSCROLL), event.getAxisValue(MotionEvent.AXIS_HSCROLL),
-                false, false, event.eventTime)
+                pad, false, event.eventTime)
             return true
         }
         val next = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> event.buttonState.takeUnless { it == 0 } ?: MotionEvent.BUTTON_PRIMARY
+            MotionEvent.ACTION_BUTTON_PRESS -> buttons or event.actionButton
+            MotionEvent.ACTION_BUTTON_RELEASE -> buttons and event.actionButton.inv()
             MotionEvent.ACTION_CANCEL -> 0
             else -> event.buttonState
         }
+        syncButtons(next, event.eventTime)
+        return true
+    }
+
+    private fun syncButtons(next: Int, time: Long) {
         for (bit in 0..4) {
             val button = 1 shl bit
             if ((buttons xor next) and button != 0) {
-                NativeBridge.nativeOnPointerEvent(windowId, 1, event.x, event.y, button,
-                    next and button != 0, 0f, 0f, false, false, event.eventTime)
+                NativeBridge.nativeOnPointerEvent(windowId, 1, 0f, 0f, button,
+                    next and button != 0, 0f, 0f, false, false, time)
             }
         }
         buttons = next
-        return true
     }
 
     fun updatePointer(shape: String) {
