@@ -1,5 +1,13 @@
 # Mobile Terminal 验证记录
 
+## v1.2.0 正式包
+
+从 [47d48cb](https://github.com/northws/Mobile-Terminal/commit/47d48cba832ab7ebe7c848987ee862bf33090a49) 导出源码，使用下节真机测试包的原生库、终端后端、客体工具和离线模板，干净构建 Android Release。
+
+- `dev.warpterminal.mobile`，versionCode 41，versionName 1.2.0，ARM64，不可调试。APK 1,164,992,513 字节，SHA-256 `0455822cd01f0f5ceec1e2bfd2da9a76c7d89141a27046b165e04f5723b8eca0`。
+- 54 项 Release JVM 测试全部通过。APK v3 签名、16 KiB 对齐、9 个 UML 可执行文件、离线模板摘要和会话工具一致性检查通过。签名证书与 v1.1.1 相同，沿用历史 Android Debug 证书以支持覆盖升级，未更换签名身份。
+- 真机测试使用独立预览包，未覆盖用户正式应用或操作用户盘。旧盘请按[更新会话工具](uml-runtime.md#旧盘更新会话工具)升级。登录测试未使用个人账号，触控板使用真机合成事件。
+
 ## beta 登录跳转与输入
 
 2026-12-26 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17）上安装独立预览包 `dev.warpterminal.mobile.beta.preview`，用包内模板新建隔离 UML 盘。配置为 4 vCPU、2048 MiB、memfd、systemd、原生 Wayland。未覆盖正式应用或挂载其磁盘。
