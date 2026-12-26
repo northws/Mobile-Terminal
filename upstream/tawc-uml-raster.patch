@@ -1,0 +1,207 @@
+--- a/compositor/src/host.rs
++++ b/compositor/src/host.rs
+@@ -42,3 +42,5 @@
+     pub direct: crate::uml_present::direct::Layer,
++    pub buffer_scale: Option<i32>,
++    pub requested_scale: Option<i32>,
+     pub egl_surface: Option<EGLSurface>,
+ 
+@@ -82,3 +84,5 @@
+             direct: Default::default(),
++            buffer_scale: None,
++            requested_scale: None,
+             egl_surface: None,
+             physical_size: Size::from((w, h)),
+@@ -159,5 +161,6 @@
+         activity_id: ActivityId,
+         native_window: usize,    // *mut c_void as usize for Send-safety
+         width: i32,
+         height: i32,
++        buffer_scale: i32,
+     },
+@@ -183,3 +186,4 @@
+     FocusChanged { activity_id: ActivityId, has_focus: bool },
++    BufferScale { activity_id: ActivityId, scale: i32 },
+     /// Runtime output scale change from Settings / test broker.
+     OutputScaleChanged { scale: f64 },
+--- a/compositor/src/lib.rs
++++ b/compositor/src/lib.rs
+@@ -471,5 +471,6 @@
+     surface: jobject,
+     width: i32,
+     height: i32,
++    buffer_scale: i32,
+ ) {
+     cache_jni_globals(&mut env);
+@@ -493,5 +494,6 @@
+         native_window: window_ptr as usize,
+         width: w,
+         height: h,
++        buffer_scale,
+     });
+ }
+@@ -510,4 +512,15 @@
+ }
+ 
++#[unsafe(no_mangle)]
++pub extern "system" fn Java_me_phie_tawc_compositor_NativeBridge_nativeSetBufferScale(
++    mut env: JNIEnv,
++    _class: JClass,
++    activity_id: JString,
++    scale: jint,
++) {
++    let activity_id = jstring_to_id(&mut env, activity_id);
++    host::send_surface_event(SurfaceEvent::BufferScale { activity_id, scale });
++}
++
+ #[unsafe(no_mangle)]
+ pub extern "system" fn Java_me_phie_tawc_compositor_NativeBridge_nativeOnActivitySurfaceDestroyed(
+--- a/compositor/src/compositor.rs
++++ b/compositor/src/compositor.rs
+@@ -557,5 +557,5 @@
+             Some(mode),
+             Some(smithay::utils::Transform::Normal),
+-            Some(self.output_scale.smithay_scale()),
++            Some(self.advertised_scale()),
+             Some((0, 0).into()),
+         );
+@@ -635,5 +635,13 @@
+     pub fn send_surface_scale(&self, surface: &WlSurface) {
+-        let scale = self.output_scale;
++        let host = self.desktop.assigned_host(surface).cloned()
++            .or_else(|| self.desktop.host_for_surface(surface));
++        let limit = host.as_ref().or(self.advertised_output_host.as_ref())
++            .and_then(|id| self.hosts.get(id))
++            .and_then(|host| host.buffer_scale);
++        let scale = match limit {
++            Some(limit) => OutputScale::new(self.output_scale.fractional().min(f64::from(limit))),
++            None => self.output_scale,
++        };
+         compositor::with_states(surface, |data| {
+             compositor::send_surface_state(
+                 surface,
+@@ -648,4 +655,17 @@
+     }
+ 
++    pub fn advertised_scale(&self) -> smithay::output::Scale {
++        let native = self.output_scale.integer_fallback();
++        let max_scale = self.hosts.values().filter(|host| host.egl_surface.is_some())
++            .map(|host| host.buffer_scale.unwrap_or(native)).max().unwrap_or(native);
++        if max_scale >= native {
++            return self.output_scale.smithay_scale();
++        }
++        smithay::output::Scale::Custom {
++            advertised_integer: max_scale,
++            fractional: self.output_scale.fractional(),
++        }
++    }
++
+     pub fn host_logical_size(&self, host_id: &ActivityId) -> Option<(i32, i32)> {
+         self.hosts
+@@ -763,4 +782,12 @@
+     pub fn sync_desktop_hosts(&mut self) {
++        self.sync_buffer_scale();
+         self.desktop
+             .sync_hosts(&self.hosts, &self.output);
++    }
++
++    pub fn sync_buffer_scale(&self) {
++        let scale = self.advertised_scale();
++        if self.output.current_scale().integer_scale() != scale.integer_scale() {
++            self.output.change_current_state(None, None, Some(scale), None);
++        }
+     }
+@@ -1166,4 +1185,5 @@
+         };
+ 
++        self.send_surface_scale(surface.wl_surface());
+         surface.with_pending_state(|state| {
+             state.states.set(
+--- a/compositor/src/event_loop.rs
++++ b/compositor/src/event_loop.rs
+@@ -1274,4 +1274,6 @@
+         if data.needs_render && data.frame_callbacks_pending
+-            && data.frame_clock.resize_until.is_some_and(|until| std::time::Instant::now() < until)
++            && (data.frame_clock.resize_until.is_some_and(|until| std::time::Instant::now() < until)
++                || data.dirty_hosts.iter().any(|id| data.hosts.get(id)
++                    .is_some_and(|host| host.direct.active() && host.foreground)))
+         {
+             let now = monotonic_now().as_nanos() as i64;
+@@ -1408,4 +1410,5 @@
+     if rendered {
++        refresh_buffer_scale(data, &id);
+         data.frame_count += 1;
+         data.last_rendered_toplevels = toplevel_count(data);
+         // Stamped with the last vsync: direct renders (host register and
+@@ -1473,3 +1476,18 @@
++fn refresh_buffer_scale(data: &mut TawcState, id: &ActivityId) {
++    let Some(host) = data.hosts.get(id) else { return; };
++    let limit = host.requested_scale;
++    if host.buffer_scale == limit || !data.launch_host_has_content(id) { return; }
++    let Some(host) = data.hosts.get_mut(id) else { return; };
++    host.buffer_scale = limit;
++    data.sync_buffer_scale();
++    for surface in live_surfaces(data) {
++        if data.desktop.host_for_surface(&surface).as_ref() == Some(id) {
++            data.send_surface_scale(&surface);
++        }
++    }
++    info!("UML-WL raster {:?} layout={:.3}", limit, data.output_scale.fractional());
++}
++
+ fn handle_surface_event(
+     loop_handle: &LoopHandle<'static, TawcState>,
+     data: &mut TawcState,
+@@ -1479,4 +1496,4 @@
+-        SurfaceEvent::Register { activity_id, native_window, width, height } => {
++        SurfaceEvent::Register { activity_id, native_window, width, height, buffer_scale } => {
+             let nw = native_window as *mut c_void;
+             let scale = data.output_scale;
+             // If this Activity already has a host, replace its native_window
+@@ -1499,4 +1501,6 @@
+             if let Some(host) = data.hosts.get_mut(&activity_id) {
+                 host.fullscreen = fullscreen;
+                 host.foreground = foreground;
++                host.requested_scale = (2..scale.integer_fallback()).contains(&buffer_scale)
++                    .then_some(buffer_scale);
+             }
+@@ -1590,4 +1609,10 @@
+         }
++        SurfaceEvent::BufferScale { activity_id, scale } => {
++            let Some(host) = data.hosts.get_mut(&activity_id) else { return; };
++            host.requested_scale = (2..data.output_scale.integer_fallback()).contains(&scale)
++                .then_some(scale);
++            refresh_buffer_scale(data, &activity_id);
++        }
+         SurfaceEvent::OutputScaleChanged { scale } => {
+             apply_output_scale(data, OutputScale::new(scale));
+         }
+@@ -1746,4 +1767,5 @@
+         if resized.is_some_and(|id| id != host_id) { continue; }
++        state.send_surface_scale(toplevel.wl_surface());
+         if state.configure_toplevel_for_host(toplevel, host_id).is_some() {
+             toplevel.send_pending_configure();
+         }
+--- a/compositor/src/render.rs
++++ b/compositor/src/render.rs
+@@ -760,4 +760,13 @@
+     }
++    if !direct {
++        for element in &elements {
++            if let TawcRenderElement::Wayland(surface) = element {
++                crate::uml_present::prepare_sample(
++                    surface.inner.buffer(), &render.renderer,
++                )?;
++            }
++        }
++    }
+     let mut buffer_size = if host.direct.parent_matches(output_size) {
+         Some(output_size)
+     } else {
+--- a/compositor/src/vsync.rs
++++ b/compositor/src/vsync.rs
+@@ -96,3 +96,4 @@
+ fn run(shared: Arc<Shared>, looper_tx: mpsc::Sender<LooperPtr>) {
++    crate::uml_present::direct::register_vsync_thread();
+     // SAFETY: plain NDK calls on this thread.
+     let looper = unsafe { ndk_sys::ALooper_prepare(0) };

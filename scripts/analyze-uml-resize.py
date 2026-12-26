@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 
-def check_geometry(lines):
+def check_geometry(lines, expected_buffer=None):
     view = None
     layers = {}
     layer = None
@@ -36,14 +36,16 @@ def check_geometry(lines):
     direct, visible = layers['direct']
     if parent != view:
         raise ValueError(f'parent buffer {parent} does not match GraphicsView {view}')
-    if any(abs(actual - expected) > 2 for actual, expected in zip(direct, view)):
+    if expected_buffer is not None and direct != tuple(expected_buffer):
+        raise ValueError(f'guest buffer {direct} does not match expected {tuple(expected_buffer)}')
+    if expected_buffer is None and any(abs(actual - expected) > 2 for actual, expected in zip(direct, view)):
         raise ValueError(f'guest buffer {direct} does not match GraphicsView {view}')
     if any(abs(edge - limit) > 2 for edge, limit in zip(visible, clip)):
         raise ValueError(f'direct bounds {visible} do not fill the parent {clip}')
     return f'parent {parent}, direct {direct}, bounds aligned'
 
 
-def measure(lines):
+def read_history(lines, *, scrolling=False):
     history = []
     ready = {}
     for line in lines:
@@ -64,6 +66,9 @@ def measure(lines):
             continue
         else:
             raise ValueError('unexpected latency dump format')
+    if scrolling:
+        first = next((index for index, snapshot in enumerate(history) if snapshot), len(history))
+        history = history[first:]
     if len(history) < 2 or not all(history):
         raise ValueError('need a populated baseline and subsequent snapshots of the same animated layer')
     # SurfaceFlinger can shorten its history at refresh rate changes. Without
@@ -71,6 +76,24 @@ def measure(lines):
     for index, (before, after) in enumerate(zip(history, history[1:]), 1):
         if not before.intersection(after):
             raise ValueError(f'gap before snapshot {index + 1}, increase sampling frequency')
+    return history, ready
+
+
+def measure_scroll(lines):
+    history, _ = read_history(lines, scrolling=True)
+    frames = sorted(set.union(*history))
+    duration = frames[-1] - frames[0]
+    if duration < 1_200_000_000:
+        raise ValueError('insufficient scroll coverage, sample at least 1.2 seconds')
+    intervals = sorted(second - first for first, second in zip(frames, frames[1:]))
+    p95 = intervals[(95 * len(intervals) - 1) // 100]
+    slow = sum(interval > 45_000_000 for interval in intervals)
+    return (f'{len(frames)} frames in {duration/1e9:.3f} s, {len(intervals)*1e9/duration:.2f} FPS, '
+            f'P95 {p95/1e6:.1f} ms, peak {intervals[-1]/1e6:.1f} ms, >45 ms {slow}')
+
+
+def measure(lines):
+    history, ready = read_history(lines)
     start = max(history[0])
     frames = sorted(t for t in set.union(*history) if start <= t <= start + 1_300_000_000)
     if frames[-1] - start < 1_200_000_000:
@@ -86,12 +109,20 @@ def measure(lines):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--geometry', action='store_true', help='check a single full-window Wayland AHB at native scale')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--geometry', action='store_true', help='check a single full-window Wayland AHB at native scale')
+    mode.add_argument('--raster', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'),
+                      help='check the expected guest buffer and full coverage of the Android surface')
+    mode.add_argument('--scroll', action='store_true', help='measure a scroll after clearing the layer history')
     parser.add_argument('dumps', nargs='+', type=Path)
     args = parser.parse_args()
-    analyze = check_geometry if args.geometry else measure
     for dump in args.dumps:
         try:
-            print(dump.name, analyze(dump.read_text().splitlines()))
+            lines = dump.read_text().splitlines()
+            if args.geometry or args.raster:
+                result = check_geometry(lines, args.raster)
+            else:
+                result = measure_scroll(lines) if args.scroll else measure(lines)
+            print(dump.name, result)
         except ValueError as error:
             parser.error(f'{dump.name} {error}')

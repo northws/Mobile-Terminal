@@ -11,7 +11,7 @@ use smithay::reexports::calloop::{
     channel, generic::Generic, Interest, LoopHandle, Mode, PostAction,
 };
 use smithay::reexports::wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+    protocol::wl_buffer::WlBuffer, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 use smithay::utils::{Buffer as BufferCoord, Rectangle, Size};
 use smithay::wayland::compositor::SurfaceData;
@@ -79,6 +79,7 @@ fn released(fd: &OwnedFd) {
     let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
 }
 struct Scanout {
+    received: Instant,
     lease: Option<Arc<Retirement>>,
     buffer: Buffer,
     acquire: Option<OwnedFd>,
@@ -86,6 +87,27 @@ struct Scanout {
     size: Size<i32, BufferCoord>,
     alpha: bool,
 }
+pub fn prepare_sample(buffer: &WlBuffer, renderer: &GlesRenderer) -> Result<(), &'static str> {
+    let Some(image) = buffer.data::<ExternalBufferData>().and_then(|data| data.get::<Scanout>()) else {
+        return Ok(());
+    };
+    if image.lease.as_ref().is_some_and(|lease| lease.sampled.load(Ordering::Acquire)) {
+        return Ok(());
+    }
+    if let Some(fd) = &image.acquire {
+        let ctx = renderer.egl_context();
+        if unsafe { ctx.make_current() }.is_err() || fd.try_clone().ok().and_then(|fence| {
+            EGLFence::import(ctx.display(), fence).and_then(|sync| sync.wait(ctx.display())).ok()
+        }).is_none() {
+            return Err("UML acquire fence failed");
+        }
+    }
+    if let Some(lease) = &image.lease {
+        lease.sampled.store(true, Ordering::Release);
+    }
+    Ok(())
+}
+
 impl ExternalBuffer for Scanout {
     fn dimensions(&self) -> Size<i32, BufferCoord> {
         self.size
@@ -101,19 +123,10 @@ impl ExternalBuffer for Scanout {
     }
     fn import_gles(
         &self,
-        renderer: &mut GlesRenderer,
+        _renderer: &mut GlesRenderer,
         _: Option<&SurfaceData>,
         _: &[Rectangle<i32, BufferCoord>],
     ) -> Option<Result<GlesTexture, ExternalBufferImportError>> {
-        if let Some(fd) = &self.acquire {
-            let ctx = renderer.egl_context();
-            if unsafe { ctx.make_current() }.is_err() || fd.try_clone().ok().and_then(|f| {
-                EGLFence::import(ctx.display(), f).and_then(|f| f.wait(ctx.display())).ok()
-            }).is_none() { return Some(Err("UML acquire fence failed".into())); }
-        }
-        if let Some(lease) = &self.lease {
-            lease.sampled.store(true, Ordering::Release);
-        }
         static IMPORTED: AtomicUsize = AtomicUsize::new(0);
         let n = IMPORTED.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 3 || n % 120 == 0 {
@@ -199,6 +212,7 @@ pub struct Frame {
     pub drawn: std::rc::Rc<std::cell::Cell<bool>>,
 }
 struct Request {
+    received: Instant,
     header: [u32; 4],
     texture_height: u32,
     token: Option<[u32; 4]>,
@@ -275,6 +289,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
     let (release, done) = mpsc::sync_channel(1);
     loop {
         let (metadata, id, fds) = receive_metadata(&mut client)?;
+        let received = Instant::now();
         let mut words: [u32; 4] = metadata[..4].try_into().unwrap();
         let registration = if words[3] > 32 { words[3] & 0x30 } else { 0 };
         words[3] &= !registration;
@@ -333,6 +348,7 @@ fn receive(mut client: UnixStream, send: channel::Sender<Request>) -> std::io::R
         }
         if send
             .send(Request {
+                received,
                 header: words,
                 texture_height,
                 token,
@@ -421,6 +437,7 @@ fn present(state: &mut TawcState, req: &mut Request, retire: &channel::Sender<No
             (
                 Instant::now(),
                 Scanout {
+                    received: req.received,
                     buffer: req.buffer.clone(),
                     acquire,
                     lease: req

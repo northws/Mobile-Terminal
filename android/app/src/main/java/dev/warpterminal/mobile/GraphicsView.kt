@@ -30,6 +30,12 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         }
     }
     private var ready = false
+    var rasterScale = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            if (ready && NativeBridge.isAttached(this)) NativeBridge.nativeSetBufferScale(windowId, value)
+        }
     private var surfaceWidth = 0
     private var surfaceHeight = 0
     private var hasRateVote = false
@@ -157,7 +163,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         } else {
             ready = true
             NativeBridge.attach(this)
-            NativeBridge.nativeRegisterActivitySurface(windowId, holder.surface, width, height)
+            NativeBridge.nativeRegisterActivitySurface(windowId, holder.surface, width, height, rasterScale)
             updateFocus()
         }
     }

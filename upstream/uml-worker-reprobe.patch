@@ -1,0 +1,14 @@
+--- a/arch/um/include/shared/skas/stub-futex.h
++++ b/arch/um/include/shared/skas/stub-futex.h
+@@ -110,7 +110,7 @@
+ 	} else {
+-		int retry = s->streak >= 8 && data->burst_ticks &&
+-			    !__atomic_load_n(&data->burst_holdoff, __ATOMIC_RELAXED);
+-
+-		s->backoff = retry ? 0 : STUB_SPIN_BACKOFF;
++		s->backoff = STUB_SPIN_BACKOFF;
++		if (s->streak >= 2 && data->burst_ticks &&
++		    !__atomic_load_n(&data->burst_holdoff, __ATOMIC_RELAXED))
++			s->backoff = s->streak >= 8 ? 0 : 2;
+ 		s->streak = 0;
+ 	}

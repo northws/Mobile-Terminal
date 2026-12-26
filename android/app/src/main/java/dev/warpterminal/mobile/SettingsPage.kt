@@ -168,7 +168,7 @@ private fun EnvironmentSettings(service: TerminalService, installGraphics: () ->
         val uml = service.uml
         ListItem(headlineContent = { Text(if (uml.running()) "UML 正在运行" else "UML 已关机") },
             supportingContent = { Text("${uml.resources.cpus} 核 · ${uml.resources.memoryMiB} MiB · ${uml.resources.diskGiB} GiB 磁盘") })
-        if (uml.running()) ShutdownAction(shutdownUml)
+        if (uml.running()) ShutdownAction(service, shutdownUml)
     } else {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (service.needsSudo) OutlinedButton(onClick = installSudo, enabled = !service.installingSudo) {
@@ -183,8 +183,21 @@ private fun EnvironmentSettings(service: TerminalService, installGraphics: () ->
 }
 
 @Composable
-private fun ShutdownAction(shutdown: () -> Unit) {
-    OutlinedButton(onClick = shutdown, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Text("正常关闭 UML") }
+private fun ShutdownAction(service: TerminalService, shutdown: () -> Unit) {
+    val state = service.shutdownState
+    val windows = service.graphics.activeCount
+    if (state.pending) {
+        LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        Notice(state.message)
+    } else if (windows > 0) {
+        Notice("还有 $windows 个图形窗口。$UML_CLOSE_WINDOWS")
+    } else if (state != UmlShutdown.IDLE && state != UmlShutdown.WINDOWS) {
+        Notice(state.message, true)
+    }
+    OutlinedButton(onClick = shutdown, enabled = !state.pending && windows == 0,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(if (state.pending) "正在关闭 UML…" else "正常关闭 UML")
+    }
 }
 
 @Composable
@@ -202,7 +215,7 @@ private fun ResourceSettings(service: TerminalService, shutdown: () -> Unit) {
             }
         }
     }
-    if (uml.running()) ShutdownAction(shutdown)
+    if (uml.running()) ShutdownAction(service, shutdown)
 }
 
 @Composable
@@ -216,7 +229,7 @@ private fun PortSettings(service: TerminalService, shutdown: () -> Unit) {
     Notice("本机应用可通过 127.0.0.1 访问映射端口。请让 Debian 服务监听 10.0.2.15 或 0.0.0.0。")
     if (uml.running()) {
         Notice("关闭 UML 后可修改规则，下次启动时生效。")
-        ShutdownAction(shutdown)
+        ShutdownAction(service, shutdown)
     }
     ports.forEach { port ->
         val bound = uml.boundPorts
@@ -303,7 +316,7 @@ private fun DisplaySettings(service: TerminalService, shutdown: () -> Unit) {
             uml::setVulkanWhileStopped)
         if (uml.running()) {
             Notice("关闭 UML 后可更改显示协议与加速设置。")
-            ShutdownAction(shutdown)
+            ShutdownAction(service, shutdown)
         }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
         SwitchSetting("UML 前台常亮", uml.keepScreenOn, change = uml::changeKeepScreenOn)

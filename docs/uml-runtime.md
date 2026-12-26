@@ -105,6 +105,12 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 正常关闭 UML 并重新启动。打开一个图形应用后，在 Bash 中执行 `xdg-open https://example.com/`。再次点击「Bash」，执行 `tty` 应看到独立的 `/dev/pts/*`。无需删除 ext4 盘。
 
+## 自由窗口和正常关机
+
+高密度设备的 UML 原生 Wayland 自由窗口会按窗口限制客户端的缓冲区比例。Android 仍按实际密度换算逻辑大小、输入坐标和弹窗位置。悬浮菜单中的「使用原始清晰度」和「恢复自适应清晰度」只影响当前窗口。最大化、占满一边的分屏和 X11 保留原有比例。自适应在部分屏幕上会稍微降低文字锐度。客户端如果只读取全局输出比例，多个窗口同时显示时会采用其中最高的需求。
+
+关机前先保存所有会话的工作并关闭图形窗口。隐藏窗口或打开程序坞会保留应用。设置页显示还需关闭的窗口数，通知栏也可发起正常关机。启动后如果 45 秒内客体还没取走关机标记，Android 会尝试撤回并提示重试。客体接收后，UML 仍要关闭服务和文件系统。超过 120 秒会提示检查控制台，不强制终止进程。等到显示「UML 已关机」再覆盖安装或操作磁盘。
+
 ## 程序坞和独立窗口
 
 首次启动客体后，`uml-desktop` 以 `desktop` 身份通过 GIO 枚举 XDG 应用目录，包括 `/usr/share/applications`、`/usr/local/share/applications` 和 `~/.local/share/applications`。隐藏、仅终端运行或缺少启动命令的条目不会显示。支持绝对图标路径、hicolor、Adwaita 和 pixmaps 下的 PNG、SVG、XPM。扫描过程不执行启动命令。更新事件合并约 1.2 秒，应用目录另有 3 秒轮询。Android 在程序坞中每 1.5 秒检查一次原子替换的 `apps.json`。最多显示 512 条，每个图标转为不超过 128×128 的 PNG，图标编码总量限制为 6 MiB。Chromium 和 Mousepad 复用内置入口。

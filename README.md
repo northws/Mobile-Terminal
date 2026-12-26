@@ -78,6 +78,8 @@ UML 原生 Wayland 现在支持 Qt 5 的 `text-input-v2`。打开 Konsole，点�
 
 ## 桌面 GPU 兼容性
 
+在高密度平板的 UML 原生 Wayland 自由窗口中，应用默认使用自适应清晰度。悬浮菜单的「使用原始清晰度」可恢复当前窗口的原始缓冲区比例。最大化、分屏和 X11 沿用原有比例。详见[自由窗口和正常关机](docs/uml-runtime.md#自由窗口和正常关机)。
+
 在 UML 原生 Wayland 下，从程序坞启动新安装的普通桌面应用会按需启动 VirGL。启动器可识别带标准资源目录的 ARM64 Electron 包。荣耀 MagicPad3 Pro 上的原版 VS Code 1.151.0 已通过窗口直显测试，Electron 45.7.0 探针通过 WebGL 1/2 像素校验。第三方应用仍受自身启动器、沙箱和运行库限制。
 
 **在程序坞长按图形应用图标即可选择渲染方式**。短按仍然启动应用。已有应用和新安装的应用都支持单独记住选择，完整退出该应用后再打开即可生效。选择「默认」恢复原启动规则。UML 下的普通图形应用可选择 VirGL、Zink（系统 Vulkan 或 Turnip）和软件渲染。Chromium 的两个入口分别保存设置。Zink 和 ANGLE Vulkan 需要在 UML 关机后进入「设置 → 图形与显示」，选择 Wayland 并启用「客体 Vulkan ICD」。此前创建的磁盘需要[更新 Wayland 和 GPU 工具并重启 UML](docs/uml-runtime.md#旧盘启用原生-wayland)。

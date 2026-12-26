@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -28,6 +29,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -87,6 +89,10 @@ class TerminalService : Service() {
         private set
     internal var umlNotice by mutableStateOf<String?>(null)
         private set
+    internal var shutdownState by mutableStateOf(UmlShutdown.IDLE)
+        private set
+    private var shutdownConsole: TerminalTab? = null
+    private var shutdownWatcher: Job? = null
     internal val tabs = mutableStateListOf<TerminalTab>()
     internal val terminalAppTabs = mutableStateListOf<TerminalAppTab>()
     internal val graphics by lazy {
@@ -317,7 +323,7 @@ class TerminalService : Service() {
     }
 
     private fun requestUml(action: UmlAction, desktopKey: String? = null) {
-        if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready) return
+        if (backendChoice != LinuxBackendChoice.UML || installation != Installation.Ready || shutdownState.pending) return
         val window = action != UmlAction.DOCKER
         val native = uml.nativeWayland && window
         val rendering = if (action.dockModes.isEmpty()) DockRendering.DEFAULT
@@ -401,7 +407,7 @@ class TerminalService : Service() {
                     }
                     if (action == UmlAction.VIRGL) return@launch
                 }
-                if (tabs.none { it.id == id && !it.exited }) return@launch
+                if (shutdownState.pending || tabs.none { it.id == id && !it.exited }) return@launch
                 withContext(Dispatchers.IO) { uml.request(action, desktopKey, session, rendering) }
                 if (action == UmlAction.DOCKER) umlNotice = "已请求启动 Docker，请在控制台查看结果。"
             } catch (cancel: CancellationException) {
@@ -426,27 +432,44 @@ class TerminalService : Service() {
     }
 
     private fun shutdownUml() {
-        if (backendChoice != LinuxBackendChoice.UML || !uml.running()) return
+        if (!umlRunning || shutdownState.pending) return
         if (graphics.activeCount > 0) {
-            umlNotice = "请先保存文件并关闭图形窗口，再正常关机。"
+            pendingBackend = null
+            Toast.makeText(this, UML_CLOSE_WINDOWS, Toast.LENGTH_LONG).show()
             return
         }
-        val id = tabs.firstOrNull { it.mainConsole && !it.exited }?.id ?: return
-        scope.launch {
+        val console = tabs.firstOrNull { it.mainConsole && !it.exited } ?: run {
+            shutdownFailed(UmlShutdown.UNAVAILABLE)
+            return
+        }
+        shutdownConsole = console
+        shutdownState = UmlShutdown.REQUESTING
+        updateNotification()
+        shutdownWatcher = scope.launch {
             try {
-                val session = awaitGuest(id) ?: return@launch
-                check(graphics.activeCount == 0)
-                withContext(Dispatchers.IO) { uml.request(UmlAction.SHUTDOWN, session = session) }
+                val session = awaitGuest(console.id) ?: throw IOException()
+                if (graphics.activeCount > 0) return@launch shutdownFailed(UmlShutdown.WINDOWS)
+                val accepted = withContext(Dispatchers.IO) { uml.requestShutdown(session) }
+                if (shutdownConsole !== console) return@launch
+                if (!accepted) return@launch shutdownFailed(UmlShutdown.NOT_RECEIVED)
+                shutdownState = UmlShutdown.STOPPING
+                updateNotification()
+                delay(120_000)
+                if (shutdownConsole === console) shutdownFailed(UmlShutdown.TIMEOUT)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                if (tabs.any { it.id == id && !it.exited }) {
-                    pendingBackend = null
-                    umlNotice = "无法发送 UML 关机请求"
-                }
+                if (shutdownConsole === console) shutdownFailed(UmlShutdown.UNAVAILABLE)
             }
-            updateNotification()
         }
+    }
+
+    private fun shutdownFailed(reason: UmlShutdown) {
+        shutdownConsole = null
+        pendingBackend = null
+        shutdownState = reason
+        Toast.makeText(this, reason.message, Toast.LENGTH_LONG).show()
+        if (umlRunning) updateNotification()
     }
 
     internal fun launchGraphics(app: LinuxApp, chromiumCompatibility: Boolean, rendering: ChromiumRendering,
@@ -457,7 +480,7 @@ class TerminalService : Service() {
     }
 
     internal fun addTab(app: TerminalApp? = null, directory: String = DEBIAN_HOME): Int? {
-        if (backendChoice == null || pendingBackend != null || installation != Installation.Ready) return null
+        if (backendChoice == null || pendingBackend != null || shutdownState.pending || installation != Installation.Ready) return null
         val extraShell = backendChoice == LinuxBackendChoice.UML && uml.running()
         if (extraShell && (app != null || tabs.none { it.mainConsole && !it.exited })) return null
         if (backendChoice == LinuxBackendChoice.UML && !extraShell) {
@@ -466,6 +489,7 @@ class TerminalService : Service() {
             restoreSelection()
             if (tabs.size >= MAX_TABS) return null
             try {
+                shutdownState = UmlShutdown.IDLE
                 uml.beginSession()
             } catch (error: Exception) {
                 umlNotice = error.localizedMessage ?: "无法准备 UML 控制台"
@@ -656,6 +680,14 @@ class TerminalService : Service() {
 
     private fun sessionEnded() {
         backendSwitchError = null
+        shutdownConsole?.takeIf { it.exited }?.let { console ->
+            shutdownWatcher?.cancel()
+            shutdownWatcher = null
+            shutdownConsole = null
+            shutdownState = UmlShutdown.IDLE
+            val message = if (console.error == null) "UML 已关机" else "UML 异常退出，请检查控制台"
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
         retiring.removeAll { it.exited }
         if (tabs.removeAll { it.rawConsole && it.exited && it.error == null }) restoreSelection()
         finishSwitchIfIdle()
@@ -688,12 +720,13 @@ class TerminalService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(when {
+                umlRunning && shutdownState.pending -> shutdownState.message
                 umlRunning -> "UML Linux 客体运行中 · $active 个会话"
                 active == 0 -> "正在准备 Linux 环境"
                 else -> "$active 个本地 Linux 会话"
             })
             .setContentIntent(reopen)
-            .apply { if (umlRunning) addAction(android.R.drawable.ic_lock_power_off, "正常关机", shutdown) }
+            .apply { if (umlRunning && !shutdownState.pending) addAction(android.R.drawable.ic_lock_power_off, "正常关机", shutdown) }
             .setOngoing(true)
             .build()
     }
