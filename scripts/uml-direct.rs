@@ -7,6 +7,7 @@ use smithay::utils::{Buffer, Physical, Rectangle, Size};
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 type Ptr = *mut c_void;
@@ -37,18 +38,33 @@ extern "C" {
     fn ASurfaceTransaction_reparent(tx: Ptr, layer: Ptr, parent: Ptr);
     fn ASurfaceTransaction_apply(tx: Ptr);
     fn ASurfaceTransaction_setOnComplete(tx: Ptr, context: Ptr, callback: unsafe extern "C" fn(Ptr, Ptr));
+    fn ASurfaceTransactionStats_getLatchTime(stats: Ptr) -> i64;
 }
 // Completion latency includes callback dispatch. Never use the timing
 // callback for buffer retirement, which remains release-fence driven.
-unsafe extern "C" fn on_present(context: Ptr, _stats: Ptr) {
-    let start = Box::from_raw(context.cast::<Instant>());
-    let us = start.elapsed().as_micros();
-    static WINDOW: std::sync::Mutex<Vec<u128>> = std::sync::Mutex::new(Vec::new());
+struct Timing {
+    submitted: Instant,
+    monotonic: i64,
+    queued_us: u64,
+    pending: bool,
+}
+
+unsafe extern "C" fn on_present(context: Ptr, stats: Ptr) {
+    let timing = Box::from_raw(context.cast::<Timing>());
+    let complete = timing.submitted.elapsed().as_micros() as u64;
+    let latch = ASurfaceTransactionStats_getLatchTime(stats);
+    if latch < timing.monotonic { return; }
+    static WINDOW: std::sync::Mutex<Vec<[u64; 4]>> = std::sync::Mutex::new(Vec::new());
     if let Ok(mut samples) = WINDOW.lock() {
-        samples.push(us);
+        samples.push([timing.queued_us, ((latch - timing.monotonic) / 1000) as u64, complete, timing.pending as u64]);
         if samples.len() == 120 {
-            samples.sort_unstable();
-            log::info!("UML-WL p95_us n=120 complete={}", samples[113]);
+            let pending: u64 = samples.iter().map(|sample| sample[3]).sum();
+            let mut p95 = [0; 3];
+            for (field, value) in p95.iter_mut().enumerate() {
+                samples.select_nth_unstable_by_key(113, |sample| sample[field]);
+                *value = samples[113][field];
+            }
+            log::info!("UML-WL p95_us n=120 complete={} queue={} latch={} pending={}", p95[2], p95[0], p95[1], pending);
             samples.clear();
         }
     }
@@ -86,6 +102,10 @@ pub struct Layer {
     background_only: bool,
 }
 impl Layer {
+    pub fn active(&self) -> bool {
+        !self.surface.is_null()
+    }
+
     pub fn present(
         &mut self,
         window: Ptr,
@@ -167,7 +187,20 @@ impl Layer {
             );
             static MEASURE: OnceLock<bool> = OnceLock::new();
             if *MEASURE.get_or_init(|| std::env::var("UML_PRESENT_STATS").as_deref() == Ok("1")) {
-                ASurfaceTransaction_setOnComplete(tx, Box::into_raw(Box::new(Instant::now())).cast(), on_present);
+                let pending = image.acquire.as_ref().is_some_and(|fence| {
+                    use std::os::fd::AsRawFd;
+                    let mut status = libc::pollfd { fd: fence.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                    libc::poll(&mut status, 1, 0) == 0
+                });
+                let mut now = std::mem::zeroed();
+                libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
+                let timing = Timing {
+                    submitted: Instant::now(),
+                    monotonic: now.tv_sec * 1_000_000_000 + now.tv_nsec,
+                    queued_us: image.received.elapsed().as_micros() as u64,
+                    pending,
+                };
+                ASurfaceTransaction_setOnComplete(tx, Box::into_raw(Box::new(timing)).cast(), on_present);
             }
             ASurfaceTransaction_apply(tx);
             ASurfaceTransaction_delete(tx);
@@ -216,6 +249,12 @@ impl Drop for Layer {
 }
 
 // Load optional NDK symbols at runtime so the same library runs on API 29.
+static VSYNC_TID: AtomicI32 = AtomicI32::new(0);
+
+pub fn register_vsync_thread() {
+    VSYNC_TID.store(unsafe { libc::gettid() }, Ordering::Release);
+}
+
 struct Hint {
     session: Ptr,
     target: i64,
@@ -245,7 +284,14 @@ impl Hint {
             .ok()?;
         let close = *lib.get(b"APerformanceHint_closeSession\0").ok()?;
         let target = 8_333_333;
-        let session = create(manager, &libc::gettid(), 1, target);
+        let threads = [libc::gettid(), VSYNC_TID.load(Ordering::Acquire)];
+        let mut session = std::ptr::null_mut();
+        if threads[1] > 0 {
+            session = create(manager, threads.as_ptr(), 2, target);
+        }
+        if session.is_null() {
+            session = create(manager, threads.as_ptr(), 1, target);
+        }
         if session.is_null() {
             log::warn!("UML-WL ADPF session unavailable");
             return None;
@@ -272,7 +318,7 @@ pub fn with_hint<T>(period: Duration, render: impl FnOnce() -> T) -> T {
         let Some(h) = opt.as_mut() else {
             return render();
         };
-        let target = (period.as_nanos() as i64 / 2).clamp(2_000_000, 16_666_667);
+        let target = (period.as_nanos() as i64 / 4).clamp(2_000_000, 8_333_333);
         if target != h.target && unsafe { (h.update)(h.session, target) } == 0 {
             h.target = target;
         }

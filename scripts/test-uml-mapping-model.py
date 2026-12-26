@@ -31,7 +31,8 @@ def prepare(kernel, directory):
     extract('arch/um/include/shared/skas/mm_id.h', [
         define('STUB_MAX_RANGES'), r'^struct stub_range \{.*?^\};', r'^struct stub_ranges \{.*?^\};',
     ])
-    extract('arch/um/include/shared/skas/stub-data.h', [r'^struct stub_spin_state \{.*?^\};'])
+    extract('arch/um/include/shared/skas/mm_id.h', [r'^struct stub_spin_state \{.*?^\};'])
+    extract('arch/um/kernel/skas/mmu.c', [r'^struct um_grant \{.*?^\} ____cacheline_aligned_in_smp;'])
     (directory / 'extracted-types.h').write_text('\n\n'.join(parts) + '\n', encoding='utf-8')
     parts.clear()
     extract('arch/um/include/asm/page.h', [define('pte_copy'), define('pte_set_bits')])
@@ -47,9 +48,12 @@ def prepare(kernel, directory):
         define('UM_PREFAULT_LEVEL_MAX'), define('UM_WRITE_INITIAL'), define('UM_WRITE_WINDOW'),
         r'^static unsigned long um_prefault_bytes __read_mostly =\n[^;]*;',
         r'^static unsigned long um_write_prefault_bytes __read_mostly =\n[^;]*;',
+        r'^static bool um_adaptive_write __ro_after_init = [^;]*;',
         function('um_write_prefault'), function('um_prefault_around'),
     ])
-    extract('arch/um/kernel/skas/mmu.c', [function('worker_spin_after_stop')])
+    parts.append('static void grant_spin(struct stub_data *data, struct um_grant *grant, struct mm_context *ctx)\n{')
+    extract('arch/um/kernel/skas/mmu.c', [r'^\t\tif \(data->burst_ticks && grant->stop != .*?^\t\t\}(?=\n\t\tif \(unlikely)'])
+    parts.append('}')
     extract('arch/um/include/shared/skas/stub-futex.h', [
         define('STUB_SPIN_STREAK_MAX'), define('STUB_SPIN_BACKOFF'),
         function('stub_futex_spin_budget'), function('stub_futex_spin_result'),

@@ -31,6 +31,7 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 
 - `uml-ram-backing.patch` 在 `uml-runtime-perf.patch` 后应用。Android 的普通文件后备在反复跨页写入时会引发回写和重复写缺页。补丁只替换 UML 主物理内存的后备，检查内存预算、共享可执行映射及 `MADV_REMOVE` 清零，保留文件回退。见[策略及复测](../docs/uml-memory.md)。
 - `uml-ram-exec.patch` 接在 `uml-ram-backing.patch` 后，便于已有 11 个补丁的内核树增量升级。创建内存后备时显式请求 `MFD_EXEC`，只有参数不受支持时才按旧参数重试。权限拒绝沿用文件回退。
+- `uml-worker-reprobe.patch` 接在 `uml-ram-exec.patch` 后。启用突发自旋的工作线程连续命中 2–7 次再失手时，休眠两轮后重新探测。连续命中至少 8 次时保留立即重试，冷启动、显式覆盖及撤销抑制期仍退避 16 轮。用 `scripts/test-uml-mapping-model.py` 从已打补丁的内核提取实际逻辑做两种页大小的回归。
 
 - `tawc-text-input-v2.patch` 注册 v2 管理器，`scripts/text-input-v2.rs` 复用 TAWC 的 Android 输入法桥接。QtWayland 5.15.8 只绑定 v2。合成器按焦点和 surface 选择资源，v3 已启用时优先用 v3。`scripts/build-graphics` 校验协议原文并在锁定的 Cargo 依赖下编译。真机回归覆盖 Konsole、KDE 系统设置和 GTK Mousepad，见[验证记录](../docs/verification.md)。
 - `mesa-demos-close.patch` 为单窗口客户端 `glxgears` 和 `es2gears_x11` 注册 X11 `WM_DELETE_WINDOW`，收到请求后分别走原有 EXIT 和 Esc 清理路径。原版退出时可能出现 XPutImage 对已销毁窗口返回 BadDrawable，或 EGL 循环留在后台。补丁只用于启动器的私有示例。回归时通过 TAWC 窗口菜单关闭，检查进程退出码和渲染器子进程。
@@ -39,6 +40,7 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `uml-vgem-syncobj.patch` 在同一份 GPL-2.0-only UML 内核的 VGEM 驱动中启用 DRM syncobj 和时间线标志。`scripts/build-uml` 对 4 KiB 和 16 KiB 配置检查 DRM、VGEM、DMA、I/O 和 udmabuf。普通用户运行 `scripts/test-uml-drm.c` 检查同步文件与客体内 DMA-BUF 往返，见[驱动兼容性验证](../docs/uml-cts.md#桌面-opengl-和-gles)。Zink 来自已有 Debian `libgl1-mesa-dri`。Piglit、CTS、VS Code 仅用于测试，不随 APK 分发。
 - `mesa-uml-present.patch` 在上一个 Mesa 补丁之后应用。给 Xlib 和私有 swrast loader 增加 XID 查询，补上无 DRI3 构建保护，让 ANGLE 在 Xwayland 选择 32 位 RGBA visual。通过 vtest 版本回显启用完整帧提交，保留局部更新与显式读回。`scripts/build-uml-glx` 分开构建静态 GLAPI 的 Xlib 和共享 GLAPI 的 EGL/GLES。用 `uml-gpu-bench`、WebGL 1/2 双帧和 Electron 合成状态复测。
 - `tawc-resize-surface.patch` 在直显和输入法补丁之后应用。Android EGL 可能在首次交换后才返回新尺寸，合成器仅在新尺寸就绪时补画一次父层。稳定直显不额外交换，合成路径复用同一组窗口元素。用 `scripts/analyze-uml-resize.py --geometry` 检查最大化和还原后的静止画面。
+- `tawc-uml-raster.patch` 最后应用。宿主注册时记录缓冲区比例，等主窗口提交首帧后再通知客户端切换，保留原始布局密度。直显把 acquire fence 交给 SurfaceFlinger，走 GLES 时再由合成器等待。验证时从锁定提交反复应用补丁，检查冷启动、清晰度切换、弹窗和内容层滚动。
 - `mesa-uml-resize.patch` 在私有 Mesa Wayland、ANGLE 和 vtest 补丁后应用。swrast 没有普通 DRI2 的 flush 扩展，使用可选的 `UML_RESIZE` 接口通知 Gallium 重新校验绘制目标。尺寸改变时只撤销未提交的后缓冲预留，已提交的帧仍等待 Wayland 释放。测试覆盖 Chromium GPU 首次缩放及还原。
 - `mesa-uml-wayland.patch` 扩展 vtest 与 EGL swrast 的完整帧提交，导出后更换渲染目标。`mesa-uml-angle.patch` 随后应用，在 GPU 浏览器进程内兼容 ANGLE 的平台选择，并为实际 `wl_egl_window` 建立独立事件队列。通过 EGL 色块、`chrome://gpu` 和 Electron 的 WebGL 1/2 验证。
 - `virgl-uml-pool.patch` 在 `virgl-uml-scanout.patch` 后应用。VirGL 为 Wayland 导出 EGL 原生 fence，保留 AHB 与 EGLImage，等资源销毁和 TAWC 消费完成后再复用。`uml-send-frame.c` 让 VirGL 和 Vulkan 共用 Android 私有套接字。以 `--fuzz=0` 回放，在真机用 `uml-gpu-bench`、`uml-gpu-bench --turnip` 和 `uml-gpu-bench --vulkan` 检查直显、回退及后台重绑。Turnip 复用已锁定的驱动，不修改私有 gralloc 支持。

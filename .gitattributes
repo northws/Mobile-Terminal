@@ -21,6 +21,7 @@ upstream/uml-memory.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/uml-runtime-perf.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/uml-ram-backing.patch whitespace=-space-before-tab,-blank-at-eol
 upstream/uml-ram-exec.patch whitespace=-space-before-tab,-blank-at-eol
+upstream/uml-worker-reprobe.patch whitespace=-space-before-tab
 upstream/umnetx-perf.patch whitespace=-space-before-tab,-blank-at-eol
 graphics/*.html text eol=lf
 graphics/*.js text eol=lf
@@ -30,5 +31,6 @@ upstream/uml-debs.sha256 text eol=lf
 upstream/uml-gpu-debs.sha256 text eol=lf
 upstream/tawc-text-input-v2.patch whitespace=-blank-at-eol
 upstream/tawc-resize-surface.patch whitespace=-blank-at-eol
+upstream/tawc-uml-raster.patch whitespace=-blank-at-eol
 upstream/text-input-unstable-v2.xml text eol=lf whitespace=-blank-at-eol
 upstream/text-input-v2-LICENSE.txt text eol=lf

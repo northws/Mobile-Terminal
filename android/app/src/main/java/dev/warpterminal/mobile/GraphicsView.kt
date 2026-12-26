@@ -12,7 +12,9 @@ import android.view.inputmethod.InputConnection
 import me.phie.tawc.compositor.NativeBridge
 import me.phie.tawc.compositor.TawcInputConnection
 
-internal class GraphicsView(context: Context, val windowId: String, private val detached: Boolean) : SurfaceView(context), SurfaceHolder.Callback {
+internal class GraphicsView(context: Context, val windowId: String, private val detached: Boolean,
+    waylandWindow: android.view.Window? = null) : SurfaceView(context), SurfaceHolder.Callback {
+    private val refresh = waylandWindow?.let { UmlRefresh(this, it) }
     var automaticIme = false
     var clipboardSync = true
         set(value) {
@@ -30,6 +32,12 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         }
     }
     private var ready = false
+    var rasterScale = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            if (ready && NativeBridge.isAttached(this)) NativeBridge.nativeSetBufferScale(windowId, value)
+        }
     private var surfaceWidth = 0
     private var surfaceHeight = 0
     private var hasRateVote = false
@@ -142,7 +150,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
             // a second vsync before the client can start its first redraw.
             if (detached) {
                 post(resize)
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                if (refresh == null && android.os.Build.VERSION.SDK_INT >= 30) {
                     removeCallbacks(endResize)
                     if (!hasRateVote) {
                         val peak = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
@@ -157,7 +165,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         } else {
             ready = true
             NativeBridge.attach(this)
-            NativeBridge.nativeRegisterActivitySurface(windowId, holder.surface, width, height)
+            NativeBridge.nativeRegisterActivitySurface(windowId, holder.surface, width, height, rasterScale)
             updateFocus()
         }
     }
@@ -170,6 +178,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     }
 
     private fun releaseSurface() {
+        refresh?.stop()
         LinuxClipboard.focus(this, false)
         removeCallbacks(endResize)
         endResize.run()
@@ -198,6 +207,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private fun updateFocus() {
         if (ready && NativeBridge.isAttached(this)) {
             val focused = hasWindowFocus()
+            if (focused) refresh?.start() else refresh?.stop()
             NativeBridge.nativeOnActivityFocusChanged(windowId, focused)
             LinuxClipboard.focus(this, focused && clipboardSync)
             if (focused) requestFocus()

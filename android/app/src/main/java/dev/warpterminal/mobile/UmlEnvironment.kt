@@ -360,10 +360,16 @@ internal class UmlEnvironment(private val context: Context, internal val videoPl
         rendering: DockRendering = DockRendering.DEFAULT) {
         check(session != null && guest === session && session.isAlive) { "UML 客体尚未启动" }
         val marker = action.launchMarker(desktopKey, rendering)
-        if (File(control, marker).createNewFile()) {
+        if (File(control, marker).createNewFile() || action == UmlAction.SHUTDOWN) {
             if (BuildConfig.DEBUG) android.util.Log.d("UmlLaunch", "requested")
             wake?.signal()
         }
+    }
+
+    suspend fun requestShutdown(session: Process): Boolean {
+        request(UmlAction.SHUTDOWN, session = session)
+        val marker = File(control, UmlAction.SHUTDOWN.launchMarker(null, DockRendering.DEFAULT))
+        return awaitShutdownRequest(marker, this) { liveGuest() === session }
     }
 
     // Only an explicit Wayland launch exposes the compositor to this guest.

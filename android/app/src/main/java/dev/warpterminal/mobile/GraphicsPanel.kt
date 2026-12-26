@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -28,6 +30,15 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
     activate: (Int) -> Unit) {
     val appearance = LocalAppearance.current
     val touchpad = tab.touchpadOverride ?: appearance.touchpad
+    val wayland = service.backendChoice == LinuxBackendChoice.UML && service.uml.nativeWayland
+    val activity = LocalActivity.current
+    val configuration = LocalConfiguration.current
+    val raster = if (wayland && activity != null && android.os.Build.VERSION.SDK_INT >= 30) {
+        val bounds = activity.windowManager.currentWindowMetrics.bounds
+        val maximum = activity.windowManager.maximumWindowMetrics.bounds
+        umlRasterScale(configuration.densityDpi / 160f, activity.isInMultiWindowMode,
+            bounds.width(), bounds.height(), maximum.width(), maximum.height())
+    } else 0
     var view by remember { mutableStateOf<GraphicsView?>(null) }
     Box(modifier.fillMaxWidth()) {
         val error = tab.error
@@ -39,11 +50,15 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             else -> AndroidView(
-                factory = { context -> GraphicsView(context, tab.windowId, actions.detached).also { view = it } },
+                factory = { context ->
+                    GraphicsView(context, tab.windowId, actions.detached,
+                        if (wayland) activity?.window else null).also { view = it }
+                },
                 modifier = Modifier.fillMaxSize(), update = {
                     it.automaticIme = appearance.automaticIme
                     it.clipboardSync = appearance.clipboardSync
                     it.touchpad = touchpad
+                    it.rasterScale = if (tab.nativeResolution) 0 else raster
                 }, onRelease = { view = null },
             )
         }
@@ -62,6 +77,9 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                     onClick = { dismiss(); view?.showKeyboard() })
                 DropdownMenuItem(text = { Text(if (touchpad) "切换到直接触控" else "切换到触控板模式") },
                     enabled = view != null, onClick = { tab.touchpadOverride = !touchpad; dismiss() })
+                if (raster != 0) DropdownMenuItem(
+                    text = { Text(if (tab.nativeResolution) "恢复自适应清晰度" else "使用原始清晰度") },
+                    enabled = view != null, onClick = { tab.nativeResolution = !tab.nativeResolution; dismiss() })
                 DropdownMenuItem(text = { Text("打开程序坞") }, onClick = { dismiss(); actions.dock() })
                 DropdownMenuItem(text = { Text("切换会话") }, enabled = service.labels().size > 1,
                     onClick = { switcher = true })

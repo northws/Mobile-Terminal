@@ -62,6 +62,7 @@ internal class GraphicsTab(val id: Int, val windowId: String, name: String, wait
     var timeout: Job? = null
     var controlsHidden by mutableStateOf(false)
     var touchpadOverride by mutableStateOf<Boolean?>(null)
+    var nativeResolution by mutableStateOf(false)
     var controlsAtStart by mutableStateOf(false)
     var controlsHeight by mutableStateOf(1f)
 }
@@ -159,7 +160,7 @@ internal class GraphicsSessions(
             directory(File(runtime, ".X11-unix"))
             Os.chmod(share.path, OsConstants.S_IRWXU)
             val environments = mapOf(
-                "UML_PRESENT_STATS" to if (BuildConfig.DEBUG) "1" else "0",
+                "UML_PRESENT_STATS" to if (BuildConfig.DEBUG || android.util.Log.isLoggable("UmlFrame", android.util.Log.DEBUG)) "1" else "0",
                 "TAWC_APP_DATA_DIR" to context.applicationInfo.dataDir,
                 "TAWC_APP_FILES_DIR" to context.filesDir.path,
                 "TAWC_APP_SHARE_DIR" to share.path,
@@ -354,7 +355,7 @@ internal class GraphicsSessions(
                     }
                 }
             }, worker)
-            NativeBridge.nativeRegisterActivitySurface(id, reader.surface, reader.width, reader.height)
+            NativeBridge.nativeRegisterActivitySurface(id, reader.surface, reader.width, reader.height, 0)
             NativeBridge.nativeOnActivityFocusChanged(id, true)
             val before = withContext(Dispatchers.IO) { hardwareImports() }
             val workspace = withContext(Dispatchers.IO) { linux.probeDirectory().also { directory = it } }

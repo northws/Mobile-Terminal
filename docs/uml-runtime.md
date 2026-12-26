@@ -105,6 +105,14 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 正常关闭 UML 并重新启动。打开一个图形应用后，在 Bash 中执行 `xdg-open https://example.com/`。再次点击「Bash」，执行 `tty` 应看到独立的 `/dev/pts/*`。无需删除 ext4 盘。
 
+## 自由窗口和正常关机
+
+UML 原生 Wayland 图形窗口在获得焦点后，向 Android 请求同分辨率下最高 120 Hz 的刷新模式。只有 90 Hz 和 60 Hz 时优先请求 90 Hz，只有 60 Hz 时沿用系统选择。窗口失焦或销毁时撤回请求。Wayland 输出、合成周期和性能提示跟随 Android 实际分配给应用的刷新率。系统可能限制高刷，应用本身也可能来不及每个刷新周期提交新帧。静止窗口不主动重复绘制。
+
+高密度设备的 UML 原生 Wayland 自由窗口会按窗口限制客户端的缓冲区比例。Android 仍按实际密度换算逻辑大小、输入坐标和弹窗位置。悬浮菜单中的「使用原始清晰度」和「恢复自适应清晰度」只影响当前窗口。最大化、占满一边的分屏和 X11 保留原有比例。自适应在部分屏幕上会稍微降低文字锐度。客户端如果只读取全局输出比例，多个窗口同时显示时会采用其中最高的需求。
+
+关机前先保存所有会话的工作并关闭图形窗口。隐藏窗口或打开程序坞会保留应用。设置页显示还需关闭的窗口数，通知栏也可发起正常关机。启动后如果 45 秒内客体还没取走关机标记，Android 会尝试撤回并提示重试。客体接收后，UML 仍要关闭服务和文件系统。超过 120 秒会提示检查控制台，不强制终止进程。等到显示「UML 已关机」再覆盖安装或操作磁盘。
+
 ## 程序坞和独立窗口
 
 首次启动客体后，`uml-desktop` 以 `desktop` 身份通过 GIO 枚举 XDG 应用目录，包括 `/usr/share/applications`、`/usr/local/share/applications` 和 `~/.local/share/applications`。隐藏、仅终端运行或缺少启动命令的条目不会显示。支持绝对图标路径、hicolor、Adwaita 和 pixmaps 下的 PNG、SVG、XPM。扫描过程不执行启动命令。更新事件合并约 1.2 秒，应用目录另有 3 秒轮询。Android 在程序坞中每 1.5 秒检查一次原子替换的 `apps.json`。最多显示 512 条，每个图标转为不超过 128×128 的 PNG，图标编码总量限制为 6 MiB。Chromium 和 Mousepad 复用内置入口。
@@ -266,7 +274,7 @@ uml-gpu-bench
 
 `upstream/tawc-uml-direct.patch` 把图层与各自的 ANativeWindow 绑定。API 36 起，单个完整、无旋转、无调试着色的 Wayland AHB 使用 `ASurfaceTransaction_setBufferWithRelease`，沿用窗口的缩放和位置。父层只在路径切换或尺寸变化时刷新背景。多元素、对话框、裁剪或低版本回到 EGL。每次提交独占一份引用。Binder 回调只转交 release fence，事件循环等它可读，Smithay 与显示层都释放后再等待 EGL 采样完成。失败时放弃该次复用。提交仍需一次同步导入确认，EGLImage 缓存仍用于回退。
 
-合成线程动态加载 Android ADPF，目标为刷新周期的一半，限制在 2 至 16.67 ms，报告 `render_frame` 的实际墙钟耗时。独立窗口改变尺寸时临时请求最高 120 Hz，最后一次变动后 1.4 秒撤销。系统可以忽略请求。该会话不覆盖 UML 中的浏览器脚本线程。
+合成线程动态加载 Android ADPF，目标为刷新周期的四分之一，限制在 2 至 8.33 ms，报告 `render_frame` 的实际墙钟耗时。原生 Wayland 窗口按 Android 实际刷新率更新目标，60 Hz 时约为 4.17 ms，120 Hz 时约为 2.08 ms。其他后端的独立窗口仅在改变尺寸时临时请求最高 120 Hz，最后一次变动后 1.4 秒撤销。该会话不覆盖 UML 中的浏览器脚本线程。
 
 ### 旧盘启用原生 Wayland
 

@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef unsigned int spinlock_t;
+#define ____cacheline_aligned_in_smp
 #include "extracted-types.h"
 
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
@@ -37,7 +39,7 @@ typedef struct { unsigned long pte; } pte_t;
 #define pte_val(entry) ((entry).pte)
 #define __pte(value) ((pte_t){ .pte = (value) })
 
-struct stub_pool { struct stub_ranges dirty; };
+struct stub_pool { struct stub_ranges dirty; unsigned int count; struct um_grant *grants; };
 struct mm_id { struct stub_pool *pool; };
 struct mm_context {
     struct mm_id id;
@@ -75,6 +77,10 @@ static void os_wait_stub_stop(const unsigned long *done, unsigned long stop)
 {
     check(*done == stop, "unexpected host stop wait in single-threaded model");
 }
+static void os_complete_stub_stop(const unsigned long *done)
+{
+    check(*done != 0, "stop must be published before completion");
+}
 static void uml_parallel_stat(unsigned int event, unsigned int value)
 {
     if (event == UML_PARALLEL_MAP_SET_PTES) {
@@ -86,6 +92,7 @@ static void uml_parallel_stat(unsigned int event, unsigned int value)
 #include "extracted.h"
 
 #define __read_mostly
+#define __ro_after_init
 #ifndef __always_inline
 #define __always_inline inline
 #endif
@@ -109,12 +116,12 @@ struct thread_struct {
     unsigned long prefault_next;
     unsigned int prefault_level;
     uint8_t write_span, write_proven, write_hint;
+    bool write_short;
 };
 struct task_struct { struct thread_struct thread; };
 struct vm_area_struct { unsigned long vm_start, vm_end; bool anonymous, userfault; };
 struct stub_data {
     unsigned int spin_ticks, burst_ticks, burst_holdoff;
-    unsigned long burst_stop;
 };
 
 static struct task_struct model_task;
@@ -513,23 +520,27 @@ static void adaptive_prefault(void)
     for (unsigned int span = 0; span <= 128; span++) {
         for (unsigned int hint = 0; hint <= 128; hint++) {
             *thread = (struct thread_struct){.write_span = span, .write_hint = hint, .write_proven = 77};
-            unsigned int extra = um_write_prefault(thread, true);
+            unsigned int extra = um_write_prefault(thread, true, thread->prefault_next);
             check(extra < 64 && (!span ? !extra : thread->write_proven == span), "bounded write prefetch with any reachable span and hint");
         }
     }
 }
 
-static void check_spin_backoff(struct stub_spin_state *state, const struct stub_data *worker)
+static void check_spin_backoff(struct stub_spin_state *state, const struct stub_data *worker,
+                               unsigned int budget)
 {
-    check(!state->streak && state->backoff == 16, "miss resets the spin streak for 16 waits");
-    for (unsigned int waited = 0; waited < 16; waited++)
-        check(stub_futex_spin_budget(state, worker) == 0 && state->backoff == 15 - waited, "exactly 16 waits park");
+    check(!state->streak && state->backoff == budget, "miss resets the spin streak with bounded backoff");
+    for (unsigned int waited = 0; waited < budget; waited++)
+        check(stub_futex_spin_budget(state, worker) == 0 && state->backoff == budget - waited - 1,
+              "reprobe waits honor the adaptive backoff");
     check(stub_futex_spin_budget(state, worker) == worker->spin_ticks, "reprobe uses the normal budget");
 }
 
 static void adaptive_spin(void)
 {
     struct stub_data worker = {.spin_ticks = 10, .burst_ticks = 32};
+    struct um_grant grant = {};
+    struct mm_context context = {.stop_seq = 1};
     const struct stub_data disabled = {.burst_ticks = 32};
     const struct stub_data override = {.spin_ticks = 3};
     struct stub_spin_state state = {};
@@ -539,27 +550,30 @@ static void adaptive_spin(void)
     check(stub_futex_spin_budget(&state, &worker) == 10, "one hit keeps the normal budget");
     stub_futex_spin_result(&state, 1, &worker);
     check(stub_futex_spin_budget(&state, &worker) == 32, "two hits allow the worker burst");
-    worker_spin_after_stop(&worker, 1);
-    for (unsigned int grant = 0; grant < 32; grant++) {
+    grant_spin(&worker, &grant, &context);
+    for (unsigned int quiet = 0; quiet < 32; quiet++) {
         check(stub_futex_spin_budget(&state, &worker) == 10, "recent revocation suppresses burst");
-        worker_spin_after_stop(&worker, 1);
+        grant_spin(&worker, &grant, &context);
     }
     check(stub_futex_spin_budget(&state, &worker) == 32, "quiet grants restore burst");
-    worker_spin_after_stop(&worker, 2);
-    worker_spin_after_stop(&worker, 2);
-    worker_spin_after_stop(&worker, 3);
-    check(worker.burst_holdoff == 32, "another stop renews holdoff");
-    worker.burst_holdoff = 0;
+    context.stop_seq++;
+    grant_spin(&worker, &grant, &context);
+    grant_spin(&worker, &grant, &context);
+    context.stop_seq++;
+    grant_spin(&worker, &grant, &context);
+    check(grant.holdoff == 32 && worker.burst_holdoff, "another stop renews holdoff");
+    for (unsigned int quiet = 0; quiet < 32; quiet++)
+        grant_spin(&worker, &grant, &context);
     for (unsigned int hit = 0; hit < 32; hit++)
         stub_futex_spin_result(&state, 1, &worker);
     check(state.streak == 16 && stub_futex_spin_budget(&state, &worker) == 32, "spin streak saturates");
     check(stub_futex_spin_budget(&state, &override) == 3, "explicit budget disables the burst");
     check(stub_futex_spin_budget(&state, &disabled) == 0, "zero budget overrides a burst");
 
-    state = (struct stub_spin_state){.streak = 7};
+    state = (struct stub_spin_state){.streak = 1};
     stub_futex_spin_result(&state, 0, &worker);
     check(stub_futex_spin_budget(&state, &disabled) == 0 && state.backoff == 16, "disabled budget leaves backoff unchanged");
-    check_spin_backoff(&state, &worker);
+    check_spin_backoff(&state, &worker, 16);
 
     state = (struct stub_spin_state){.streak = 7};
     stub_futex_spin_result(&state, 1, &worker);
@@ -568,21 +582,30 @@ static void adaptive_spin(void)
     check(!state.streak && !state.backoff, "eight hits permit an immediate reprobe after a miss");
     check(stub_futex_spin_budget(&state, &worker) == 10, "immediate reprobe uses the normal budget");
     stub_futex_spin_result(&state, 0, &worker);
-    check_spin_backoff(&state, &worker);
+    check_spin_backoff(&state, &worker, 16);
     stub_futex_spin_result(&state, 1, &worker);
     check(stub_futex_spin_budget(&state, &worker) == 10, "burst requires a new streak after a miss");
     stub_futex_spin_result(&state, 1, &worker);
     check(stub_futex_spin_budget(&state, &worker) == 32, "two new hits restore the burst");
 
     state = (struct stub_spin_state){.streak = 8};
-    worker_spin_after_stop(&worker, 4);
-    check(worker.burst_holdoff == 32 && stub_futex_spin_budget(&state, &worker) == 10, "revocation holds off a burst");
+    context.stop_seq++;
+    grant_spin(&worker, &grant, &context);
+    check(grant.holdoff == 32 && stub_futex_spin_budget(&state, &worker) == 10, "revocation holds off a burst");
     stub_futex_spin_result(&state, 0, &worker);
-    check_spin_backoff(&state, &worker);
+    check_spin_backoff(&state, &worker, 16);
 
     state = (struct stub_spin_state){.streak = 8};
     stub_futex_spin_result(&state, 0, &override);
-    check_spin_backoff(&state, &override);
+    check_spin_backoff(&state, &override, 16);
+
+    for (unsigned int quiet = 0; quiet < 32; quiet++)
+        grant_spin(&worker, &grant, &context);
+    for (unsigned int streak = 2; streak < 8; streak++) {
+        state = (struct stub_spin_state){.streak = streak};
+        stub_futex_spin_result(&state, 0, &worker);
+        check_spin_backoff(&state, &worker, 2);
+    }
 }
 
 static void adaptive_idle(void)
