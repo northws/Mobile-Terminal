@@ -13,6 +13,8 @@ internal class GraphicsTouch(
     private val point: Point,
     private val axis: Axis,
     private val contextClick: Point,
+    private val relativeMove: Point = Point { _, _, _ -> },
+    private val relativeButton: (Int, Boolean, Long) -> Unit = { _, _, _ -> },
 ) {
     fun interface Touch { operator fun invoke(action: Int, id: Int, x: Float, y: Float, time: Long) }
     fun interface Point { operator fun invoke(x: Float, y: Float, time: Long) }
@@ -32,39 +34,68 @@ internal class GraphicsTouch(
     private var centerY = 0f
     private var span = 0f
     private var pairTap = false
+    private var relative = false
+    private var lastTap = -1000L
+    private var held = false
+    private var moved = false
+    private val doubleSlop = ViewConfiguration.get(view.context).scaledDoubleTapSlop
+    private fun click(button: Int, time: Long) {
+        relativeButton(button, true, time)
+        relativeButton(button, false, time)
+    }
+
+    private fun rightClick(x: Float, y: Float, time: Long) {
+        if (relative) click(MotionEvent.BUTTON_SECONDARY, time) else contextClick(x, y, time)
+    }
+
     private val longPress = Runnable {
         if (mode == Mode.TAP) {
             mode = Mode.CONSUMED
-            contextClick(downX, downY, SystemClock.uptimeMillis())
+            rightClick(downX, downY, SystemClock.uptimeMillis())
         }
     }
 
     fun cancel(time: Long = SystemClock.uptimeMillis()) {
         view.removeCallbacks(longPress)
         if (mode == Mode.SCROLL) axis(0f, 0f, true, time)
-        if (mode == Mode.DRAG) touch(MotionEvent.ACTION_UP, first, downX, downY, time)
+        if (held) relativeButton(MotionEvent.BUTTON_PRIMARY, false, time)
+        if (!relative && mode == Mode.DRAG) touch(MotionEvent.ACTION_UP, first, downX, downY, time)
+        held = false
+        lastTap = -1000L
         mode = Mode.IDLE
     }
 
-    fun handle(e: MotionEvent) {
+    fun handle(e: MotionEvent, touchpad: Boolean = false) {
         val time = e.eventTime
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                val secondTap = touchpad && time - lastTap in 0..ViewConfiguration.getDoubleTapTimeout().toLong() &&
+                    hypot(e.x - downX, e.y - downY) <= doubleSlop
                 cancel(time)
+                relative = touchpad
+                moved = false
                 first = e.getPointerId(0)
                 downTime = time
                 downX = e.x
                 downY = e.y
-                mode = Mode.TAP
-                view.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                if (secondTap) {
+                    held = true
+                    mode = Mode.DRAG
+                    relativeButton(MotionEvent.BUTTON_PRIMARY, true, time)
+                } else {
+                    mode = Mode.TAP
+                    view.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 view.removeCallbacks(longPress)
-                if (mode == Mode.TAP && e.pointerCount == 2) {
+                if ((mode == Mode.TAP || relative && mode == Mode.DRAG && !moved) && e.pointerCount == 2) {
+                    if (held) relativeButton(MotionEvent.BUTTON_PRIMARY, false, time)
+                    held = false
                     centerX = (e.x + e.getX(1)) / 2
                     centerY = (e.y + e.getY(1)) / 2
                     span = hypot(e.x - e.getX(1), e.y - e.getY(1))
-                    pairTap = true
+                    pairTap = !moved
                     mode = Mode.PAIR
                 } else if (mode == Mode.PAIR || mode == Mode.SCROLL) {
                     cancel(time)
@@ -80,7 +111,7 @@ internal class GraphicsTouch(
                     val dy = y - centerY
                     if (kotlin.math.abs(hypot(e.x - e.getX(1), e.y - e.getY(1)) - span) > slop) pairTap = false
                     if (mode == Mode.PAIR && hypot(dx, dy) <= slop) return
-                    if (mode == Mode.PAIR) point(centerX, centerY, time)
+                    if (mode == Mode.PAIR && !relative) point(centerX, centerY, time)
                     mode = Mode.SCROLL
                     // Follow the fingers. The JNI bridge flips the vertical axis.
                     axis(dy / detent, -dx / detent, false, time)
@@ -94,25 +125,37 @@ internal class GraphicsTouch(
                     if (mode == Mode.TAP) {
                         if (hypot(x - downX, y - downY) <= slop) return
                         view.removeCallbacks(longPress)
-                        touch(MotionEvent.ACTION_DOWN, first, downX, downY, downTime)
+                        if (!relative) touch(MotionEvent.ACTION_DOWN, first, downX, downY, downTime)
                         mode = Mode.DRAG
                     }
-                    touch(MotionEvent.ACTION_MOVE, first, x, y, time)
+                    if (relative) {
+                        relativeMove(x - downX, y - downY, time)
+                        moved = true
+                        downX = x
+                        downY = y
+                    } else touch(MotionEvent.ACTION_MOVE, first, x, y, time)
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 view.removeCallbacks(longPress)
                 when (mode) {
                     Mode.TAP -> {
-                        touch(MotionEvent.ACTION_DOWN, first, downX, downY, downTime)
-                        touch(MotionEvent.ACTION_UP, first, e.x, e.y, time)
+                        if (relative) {
+                            click(MotionEvent.BUTTON_PRIMARY, time)
+                            lastTap = time
+                        } else {
+                            touch(MotionEvent.ACTION_DOWN, first, downX, downY, downTime)
+                            touch(MotionEvent.ACTION_UP, first, e.x, e.y, time)
+                        }
                     }
                     Mode.DRAG -> {
                         if (e.getPointerId(e.actionIndex) != first) return
-                        touch(MotionEvent.ACTION_UP, first, e.getX(e.actionIndex), e.getY(e.actionIndex), time)
+                        if (held) relativeButton(MotionEvent.BUTTON_PRIMARY, false, time)
+                        held = false
+                        if (!relative) touch(MotionEvent.ACTION_UP, first, e.getX(e.actionIndex), e.getY(e.actionIndex), time)
                     }
                     Mode.PAIR -> if (pairTap && time - downTime <= ViewConfiguration.getDoubleTapTimeout()) {
-                        contextClick(centerX, centerY, time)
+                        rightClick(centerX, centerY, time)
                     }
                     Mode.SCROLL -> axis(0f, 0f, true, time)
                     else -> Unit

@@ -278,7 +278,7 @@ class TerminalService : Service() {
         val target = pendingBackend ?: return
         if (uml.running() || tabs.any { !it.exited } || retiring.any { !it.exited } || graphics.activeCount > 0) return
         pendingBackend = null
-        if (tabs.any { it.rawConsole && it.error != null }) {
+        if (tabs.any { it.mainConsole && it.error != null }) {
             backendSwitchError = "UML 异常退出，请查看控制台后再切换。"
             return
         }
@@ -327,7 +327,7 @@ class TerminalService : Service() {
                 else "请开启客体 Vulkan ICD，或长按图标选择其他渲染方式。"
             return
         }
-        val id = addTab() ?: return
+        val id = tabs.firstOrNull { it.mainConsole && !it.exited }?.id ?: addTab() ?: return
         scope.launch {
             try {
                 if (window) {
@@ -393,6 +393,9 @@ class TerminalService : Service() {
                         } else {
                             umlNotice = "旧版 GPU 工具可能导致窗口缩放后画面不全。点击「VirGL 加速」获取离线升级包。"
                         }
+                    } else if (action == UmlAction.VIRGL && !withContext(Dispatchers.IO) { uml.hasSessionTools() }) {
+                        uml.offerSessionTools()
+                        umlNotice = "已提供新版 Wayland 工具。请离线更新启动脚本和工具，启用多 Bash 和浏览器跳转。"
                     } else if (action == UmlAction.VIRGL) {
                         umlNotice = "VirGL 已启动"
                     }
@@ -428,7 +431,7 @@ class TerminalService : Service() {
             umlNotice = "请先保存文件并关闭图形窗口，再正常关机。"
             return
         }
-        val id = tabs.firstOrNull { it.rawConsole && !it.exited }?.id ?: return
+        val id = tabs.firstOrNull { it.mainConsole && !it.exited }?.id ?: return
         scope.launch {
             try {
                 val session = awaitGuest(id) ?: return@launch
@@ -455,30 +458,33 @@ class TerminalService : Service() {
 
     internal fun addTab(app: TerminalApp? = null, directory: String = DEBIAN_HOME): Int? {
         if (backendChoice == null || pendingBackend != null || installation != Installation.Ready) return null
-        if (backendChoice == LinuxBackendChoice.UML) {
+        val extraShell = backendChoice == LinuxBackendChoice.UML && uml.running()
+        if (extraShell && (app != null || tabs.none { it.mainConsole && !it.exited })) return null
+        if (backendChoice == LinuxBackendChoice.UML && !extraShell) {
             if (app != null) return null
-            tabs.firstOrNull { it.rawConsole && !it.exited && !it.isClosing }?.let { existing ->
-                selectTab(existing.id)
-                return existing.id
-            }
-            if (uml.running()) return null
+            tabs.removeAll { it.rawConsole && it.exited }
+            restoreSelection()
+            if (tabs.size >= MAX_TABS) return null
             try {
                 uml.beginSession()
             } catch (error: Exception) {
                 umlNotice = error.localizedMessage ?: "无法准备 UML 控制台"
                 return null
             }
-            tabs.removeAll { it.rawConsole && it.exited }
-            restoreSelection()
         }
         if (tabs.size >= MAX_TABS) return null
         upgradeSudoIfOnline()
-        val tab = TerminalTab(nextId++, runtime, scope, app, ::terminalAppChanged, directory, ::sessionEnded)
+        val tab = TerminalTab(nextId++, runtime, scope, app, ::terminalAppChanged, directory, extraShell, ::sessionEnded)
         tabs.add(tab)
         selectTab(tab.id)
         interrupted = false
         recordActive()
-        val earlyShell = backendChoice == LinuxBackendChoice.TAWCROOT && app == null && graphics.displayReady
+        if (tab.rawConsole) {
+            tab.start()
+            updateNotification()
+            return tab.id
+        }
+        val earlyShell = app == null && graphics.displayReady
         if (earlyShell) tab.start()
         scope.launch {
             if (backendChoice == LinuxBackendChoice.TAWCROOT) {
@@ -506,7 +512,7 @@ class TerminalService : Service() {
     }
 
     internal fun closeTab(tab: TerminalTab) {
-        if (tab.rawConsole && uml.running()) {
+        if (tab.mainConsole && uml.running()) {
             selected = 0
             dockOpen = true
             settingsOpen = false
@@ -732,10 +738,14 @@ internal class TerminalTab(
     val app: TerminalApp? = null,
     private val onTerminalAppChanged: (TerminalTab, Boolean) -> Unit = { _, _ -> },
     private val startDirectory: String = DEBIAN_HOME,
+    private val extraShell: Boolean = false,
     private val onExit: () -> Unit,
 ) {
     val rawConsole get() = runtime is UmlEnvironment
-    val title = if (rawConsole) "UML Debian" else "${app?.name ?: "Bash"} $id"
+    val mainConsole get() = rawConsole && !extraShell
+    val title = if (mainConsole) "UML Debian" else "${app?.name ?: "Bash"} $id"
+    private var shellJob: kotlinx.coroutines.Job? = null
+    @Volatile private var socket: android.net.LocalSocket? = null
     var showingStartupApp by mutableStateOf(app != null)
         private set
     private val requests = TerminalWriter()
@@ -759,7 +769,7 @@ internal class TerminalTab(
         private set
     var statusLine by mutableStateOf<String?>(null)
         private set
-    val running get() = if (rawConsole) !closing && !exited && process?.isAlive == true
+    val running get() = if (rawConsole) !closing && !exited && (socket != null || process?.isAlive == true)
         else !ready && !closing && !exited && blocks.lastOrNull()?.let { it.code == null } == true
     var directory by mutableStateOf(DEBIAN_HOME)
         private set
@@ -779,7 +789,10 @@ internal class TerminalTab(
             pasteBuffer?.write(data, offset, count) ?: input(data.copyOfRange(offset, offset + count))
         }
         override fun titleChanged(oldTitle: String?, newTitle: String?) = Unit
-        override fun onCopyTextToClipboard(text: String?) = Unit
+        override fun onCopyTextToClipboard(text: String?) {
+            val grid = grids.firstOrNull { it.hasWindowFocus() && it.hasFocus() } ?: return
+            if (text != null && grid.clipboardSync) LinuxClipboard.copy(grid, text)
+        }
         override fun onPasteTextFromClipboard() = Unit
         override fun onBell() = Unit
         override fun onColorsChanged() = Unit
@@ -787,10 +800,28 @@ internal class TerminalTab(
     val emulator = TerminalEmulator(output, 80, 24, 8, 16, 2000, TerminalClient)
 
     fun start() {
-        scope.launch {
+        val job = scope.launch {
             var writer: kotlinx.coroutines.Job? = null
             var timeout: kotlinx.coroutines.Job? = null
             try {
+                if (extraShell && runtime is UmlEnvironment) {
+                    runtime.openShell { peer ->
+                        socket = peer
+                        try {
+                            writer = launch(Dispatchers.IO) {
+                                try {
+                                    DataOutputStream(peer.outputStream.buffered(16384)).use { requests.writeTo(it, true) }
+                                } catch (_: IOException) {
+                                    runCatching { peer.shutdownInput() }
+                                }
+                            }
+                            streamOutput(peer.inputStream) { peer.shutdownInput() }
+                        } finally {
+                            socket = null
+                        }
+                    }
+                    return@launch
+                }
                 val running = withContext(Dispatchers.IO) {
                     runtime.prepareRunner()
                     runtime.spawn(startDirectory).also { process = it }
@@ -814,7 +845,7 @@ internal class TerminalTab(
                     }
                 }
                 withContext(Dispatchers.IO) {
-                    streamOutput(running)
+                    streamOutput(running.inputStream) { running.destroy() }
                     val code = if (running.waitFor(1, TimeUnit.SECONDS)) running.exitValue() else 1
                     if (code != 0 && !closing) throw IOException("Linux 终端退出（$code）")
                 }
@@ -827,7 +858,7 @@ internal class TerminalTab(
                 writer?.cancel()
                 timeout?.cancel()
                 terminate()
-                if (runtime is UmlEnvironment) runtime.guestExited(process)
+                if (!extraShell && runtime is UmlEnvironment) runtime.guestExited(process)
                 exited = true
                 ready = false
                 replyDraft = ""
@@ -838,15 +869,16 @@ internal class TerminalTab(
                 onExit()
             }
         }
+        if (extraShell) shellJob = job
     }
 
-    private suspend fun streamOutput(running: Process) = coroutineScope {
+    private suspend fun streamOutput(input: java.io.InputStream, stop: () -> Unit) = coroutineScope {
         val batches = Channel<List<BackendEvent>>(4)
         val reader = launch(Dispatchers.IO) {
             try {
                 if (rawConsole) {
                     withContext(Dispatchers.Main.immediate) { ready = true }
-                    running.inputStream.use { source ->
+                    input.use { source ->
                         val buffer = ByteArray(32768)
                         while (true) {
                             val count = source.read(buffer)
@@ -855,7 +887,7 @@ internal class TerminalTab(
                         }
                     }
                 } else {
-                    DataInputStream(running.inputStream).use { source ->
+                    DataInputStream(input).use { source ->
                         val hello = source.readFrame()
                         if (hello?.kind != JSON_FRAME || hello.json().optString("type") != "hello" ||
                             hello.json().optInt("version") != PROTOCOL_VERSION
@@ -894,8 +926,8 @@ internal class TerminalTab(
             }
         } catch (failure: Throwable) {
             if (reader.isActive) {
-                running.destroy()
-                runCatching { running.inputStream.close() }
+                runCatching { stop() }
+                runCatching { input.close() }
             }
             throw failure
         } finally {
@@ -1023,6 +1055,10 @@ internal class TerminalTab(
     fun close() {
         if (closing || exited) return
         closing = true
+        if (extraShell) {
+            terminate()
+            return
+        }
         send(json("close"))
         requests.close()
         scope.launch {
@@ -1033,6 +1069,9 @@ internal class TerminalTab(
 
     fun terminate() {
         requests.cancel()
+        runCatching { socket?.shutdownInput() }
+        runCatching { socket?.shutdownOutput() }
+        if (!exited && closing) shellJob?.cancel()
         process?.destroy()
     }
 

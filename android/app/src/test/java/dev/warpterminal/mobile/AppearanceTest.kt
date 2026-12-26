@@ -18,6 +18,8 @@ class AppearanceTest {
     }
 
     @Test fun oldPalettesAndInputSettings() {
+        assertEquals(Appearance(clipboardSync = false, touchpad = true),
+            Appearance.restore(null, null, clipboardSync = false, touchpad = true))
         assertEquals(Palette.Sky, Appearance().palette)
         assertEquals(Palette.Ocean, Appearance.restore("Mint", "Standard").palette)
         assertEquals(Appearance(Palette.Sky, TerminalSize.Large, true, false, true),

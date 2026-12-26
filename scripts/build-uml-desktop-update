@@ -14,7 +14,7 @@ for package in sudo python3 python3-minimal python3.11 python3.11-minimal libpyt
     echo "$digest  debs/$name" >>"$stage/packages.sha256"
 done
 (cd "$stage" && sha256sum --quiet -c packages.sha256)
-install -m755 "$root/scripts/"{uml-desktop,uml-guest-init.sh,uml-verify.sh,uml-docker-start.sh,uml-update-desktop.sh} "$stage/"
+install -m755 "$root/scripts/"{uml-desktop,uml-guest-init.sh,uml-verify.sh,uml-docker-start.sh,uml-update-desktop.sh,uml-shell,uml-browser} "$stage/"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --mode='u+rwX,go+rX,go-w' -cf "$archive.next" -C "$stage" .
 mv "$archive.next" "$archive"
 (cd "$out" && sha256sum desktop-guest.tar | tee desktop-guest.tar.sha256)

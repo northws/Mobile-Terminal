@@ -68,10 +68,12 @@ replacements = (
         const bool wayland = dst_ip == g_gw_ip && dport == 4051;
         const bool media = dst_ip == g_gw_ip && dport == 4052;
         const bool wake = dst_ip == g_gw_ip && dport == 4053;
-        const bool local = x11 || virgl || wayland || media || wake;
+        const bool shell = dst_ip == g_gw_ip && dport == 4054;
+        const bool local = x11 || virgl || wayland || media || wake || shell;
         struct sockaddr_un display = {};
         if (local) {
-            const char *path = getenv(wake ? "UMNETX_WAKE_PATH" :
+            const char *path = getenv(shell ? "UMNETX_SHELL_PATH" :
+                                      wake ? "UMNETX_WAKE_PATH" :
                                       media ? "UMNETX_MEDIA_PATH" :
                                       wayland ? "UMNETX_WAYLAND_PATH" :
                                       virgl ? "UMNETX_VIRGL_PATH" : "UMNETX_X11_PATH");

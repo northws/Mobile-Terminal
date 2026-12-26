@@ -222,7 +222,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.
             to.sin_port = htons({resolver.getsockname()[1]});
         }}"""))
     subprocess.run(['g++', '-std=c++17', '-O2', source, '-o', binary], check=True)
-    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH'), (4051, 'UMNETX_WAYLAND_PATH'), (4052, 'UMNETX_MEDIA_PATH'), (4053, 'UMNETX_WAKE_PATH')]:
+    for port, route in [(6000, 'UMNETX_X11_PATH'), (4050, 'UMNETX_VIRGL_PATH'), (4051, 'UMNETX_WAYLAND_PATH'), (4052, 'UMNETX_MEDIA_PATH'), (4053, 'UMNETX_WAKE_PATH'), (4054, 'UMNETX_SHELL_PATH')]:
         path = str(Path(tmp) / f'bess{port}')
         display = str(Path(tmp) / f'socket{port}')
         with socket.socket(socket.AF_UNIX) as listener:

@@ -128,7 +128,8 @@ abstract class SessionActivity : ComponentActivity() {
             val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
             fun readAppearance() = Appearance.restore(prefs.getString("palette", null), prefs.getString("size", null),
                 prefs.getBoolean("compactDock", false), prefs.getBoolean("shortcutKeys", true),
-                prefs.getBoolean("automaticIme", false))
+                prefs.getBoolean("automaticIme", false), prefs.getBoolean("clipboardSync", true),
+                prefs.getBoolean("touchpad", false))
             var appearance by remember { mutableStateOf(readAppearance()) }
             DisposableEffect(prefs) {
                 val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -168,7 +169,8 @@ abstract class SessionActivity : ComponentActivity() {
                                 appearance = next
                                 prefs.edit().putString("palette", next.palette.name).putString("size", next.size.name)
                                     .putBoolean("compactDock", next.compactDock).putBoolean("shortcutKeys", next.shortcutKeys)
-                                    .putBoolean("automaticIme", next.automaticIme).remove("transparency").apply()
+                                    .putBoolean("automaticIme", next.automaticIme).putBoolean("clipboardSync", next.clipboardSync)
+                                    .putBoolean("touchpad", next.touchpad).remove("transparency").apply()
                             })
                         }
                     }
@@ -355,7 +357,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                     if (service.interrupted) Text("上次会话已结束", Modifier.padding(horizontal = 16.dp))
                     service.sudoInstallError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
                     Dock(apps, scanError, { refresh++ }, graphics, if (tawcBackend) null else service.uml,
-                        service.tabs.size < TerminalService.MAX_TABS || service.backendChoice == LinuxBackendChoice.UML,
+                        service.tabs.size < TerminalService.MAX_TABS,
                         builtin = { item ->
                             when (item) {
                                 Builtin.Bash -> start(Intent(TerminalService.ADD_TAB))
@@ -444,7 +446,7 @@ internal fun HostedTab(service: TerminalService, id: Int, modifier: Modifier, sh
     when {
         terminal?.showingStartupApp == true -> TerminalAppPanel(terminal.title, terminal, modifier,
             showToolbar, windowMenu, closesSession = true) { service.closeTab(terminal) }
-        terminal?.rawConsole == true -> TerminalAppPanel("UML Debian 控制台", terminal, modifier,
+        terminal?.rawConsole == true -> TerminalAppPanel(if (terminal.mainConsole) "UML Debian 控制台" else terminal.title, terminal, modifier,
             showToolbar, windowMenu, closesSession = true) { service.closeTab(terminal) }
         terminal != null -> SessionPanel(terminal, modifier, showToolbar, windowMenu,
             appActive = terminal.alternate || service.terminalAppTabs.any { it.session == terminal },
@@ -519,8 +521,8 @@ private fun TerminalAppPanel(
     var confirmClose by rememberSaveable { mutableStateOf(false) }
     Column(modifier.fillMaxWidth()) {
         if (showToolbar) AppTabToolbar(title, view != null, keyboard = { view?.showKeyboard() }, close = {
-            if (closesSession && tab.running && !tab.rawConsole) confirmClose = true else close()
-        }, windowMenu = windowMenu, closeLabel = if (tab.rawConsole && !tab.exited) "隐藏控制台" else "关闭标签")
+            if (closesSession && tab.running && !tab.mainConsole) confirmClose = true else close()
+        }, windowMenu = windowMenu, closeLabel = if (tab.mainConsole && !tab.exited) "隐藏控制台" else "关闭标签")
         tab.inputWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (tab.rawConsole) tab.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         TerminalSurface(tab, Modifier.weight(1f)) { view = it }
@@ -528,13 +530,13 @@ private fun TerminalAppPanel(
     if (confirmClose) {
         AlertDialog(
             onDismissRequest = { confirmClose = false },
-            title = { Text(if (tab.rawConsole) "正常关闭 UML 客体？" else "关闭终端应用？") },
+            title = { Text(if (tab.rawConsole) "关闭此 Bash 会话？" else "关闭终端应用？") },
             text = {
-                Text(if (tab.rawConsole) "系统将向 Debian 发送正常关机请求，Docker 服务也会一并停止。"
+                Text(if (tab.rawConsole) "此终端中的程序将结束，其他 Bash 和 UML 继续运行。"
                     else "如有未保存的更改，请先在应用内保存。关闭标签将结束此会话。")
             },
             confirmButton = {
-                TextButton(onClick = close) { Text(if (tab.rawConsole) "正常关机" else "关闭标签") }
+                TextButton(onClick = close) { Text("关闭标签") }
             },
             dismissButton = { TextButton(onClick = { confirmClose = false }) { Text("取消") } },
         )
@@ -546,10 +548,11 @@ private fun TerminalSurface(tab: TerminalTab, modifier: Modifier, onView: (Termi
     val clipboard = LocalClipboardManager.current
     val fontPx = gridFontPixels()
     val light = LocalAppearance.current.palette == Palette.Sky
+    val sync = LocalAppearance.current.clipboardSync
     Column(modifier.fillMaxWidth()) {
         AndroidView(
             factory = { context -> TerminalGrid(context, tab, fontPx).also(onView) },
-            update = { it.lightSurface = light; it.setFontPixels(fontPx) },
+            update = { it.lightSurface = light; it.clipboardSync = sync; it.setFontPixels(fontPx) },
             modifier = Modifier.fillMaxWidth().weight(1f),
             onRelease = { onView(null) },
         )
@@ -564,6 +567,7 @@ private fun TerminalSurface(tab: TerminalTab, modifier: Modifier, onView: (Termi
             Shortcut("↓", KeyEvent.KEYCODE_DPAD_DOWN, tab)
             Shortcut("→", KeyEvent.KEYCODE_DPAD_RIGHT, tab)
             TextButton(onClick = { clipboard.getText()?.text?.let(tab::paste) }) { Text("粘贴") }
+            TextButton(onClick = { tab.grids.firstOrNull { it.hasWindowFocus() }?.copyVisible() }) { Text("复制可见文本") }
         }
     }
 }

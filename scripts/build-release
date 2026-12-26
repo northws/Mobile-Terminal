@@ -13,6 +13,9 @@ fi
     sha256sum -c rootfs.sha256
     # Refuse a cached disk staged before the current guest boot or launcher changes.
     tar -xOf wayland-guest.tar ./umarm-init | cmp - "$root/scripts/uml-guest-init.sh"
+    for tool in uml-browser uml-shell uml-wayland; do
+        tar -xOf wayland-guest.tar "./$tool" | cmp - "$root/scripts/$tool"
+    done
     tar -xOf virgl-guest.tar ./uml-gpu | cmp - "$root/scripts/uml-gpu"
     tar -xOf virgl-guest.tar ./uml-desktop | cmp - "$root/scripts/uml-desktop"
     tar -xOf virgl-guest.tar ./uml-jobs | cmp - "$root/scripts/uml-jobs"

@@ -14,13 +14,16 @@ internal data class Appearance(
     val compactDock: Boolean = false,
     val shortcutKeys: Boolean = true,
     val automaticIme: Boolean = false,
+    val clipboardSync: Boolean = true,
+    val touchpad: Boolean = false,
 ) {
     companion object {
         fun restore(palette: String?, size: String?, compactDock: Boolean = false,
-            shortcutKeys: Boolean = true, automaticIme: Boolean = false) = Appearance(
+            shortcutKeys: Boolean = true, automaticIme: Boolean = false,
+            clipboardSync: Boolean = true, touchpad: Boolean = false) = Appearance(
             if (palette == "Ocean" || palette == "Mint") Palette.Ocean else Palette.Sky,
             TerminalSize.entries.find { it.name == size } ?: TerminalSize.Standard,
-            compactDock, shortcutKeys, automaticIme,
+            compactDock, shortcutKeys, automaticIme, clipboardSync, touchpad,
         )
     }
 }

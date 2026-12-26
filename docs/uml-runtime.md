@@ -4,7 +4,7 @@
 
 ## systemd 与 Flatpak
 
-beta 的新镜像由 `/umarm-init` 准备基础挂载，在 `/run/systemd/system` 写入临时的 `mobile-terminal.service`，再由 systemd 接管 PID 1。该服务启动系统 D-Bus、logind 和 UID 1000 的用户管理器。控制台仍以 desktop 登录，使用 `/run/user/1000/bus`。Docker 保持按需启动。输入 `exit` 或点「正常关闭 UML」会先停止 Docker，随后由 systemd 处理关机。
+beta 的新镜像由 `/umarm-init` 准备基础挂载，在 `/run/systemd/system` 写入临时的 `mobile-terminal.service`，再由 systemd 接管 PID 1。该服务启动系统 D-Bus、logind 和 UID 1000 的用户管理器。控制台仍以 desktop 登录，使用 `/run/user/1000/bus`。Docker 保持按需启动。点「正常关闭 UML」会先停止 Docker，随后由 systemd 处理关机。主控制台输入 `exit` 时，如果其他 Bash 仍在运行，控制台重新登录，否则正常关机。
 
 在「资源与磁盘」关闭 systemd 后，下次启动使用原有精简模式。旧磁盘缺少总线组件时也会回退。更新 APK 不会覆盖已有磁盘。升级前请备份，先按[旧盘启用原生 Wayland](#旧盘启用原生-wayland)更新启动脚本，并在 Debian 12 的客体中安装以下依赖。已自行配置启动流程的磁盘应先核对本地改动。
 
@@ -62,6 +62,48 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 - 选择其他环境时，先保存并关闭图形窗口、结束活动终端程序。确认后应用关闭空闲的 tawcroot 会话或请求 UML 关机，等原环境退出后才写入新默认值。切换时两份 Debian 和主目录均保留。
 
 已有盘升级时请先正常关机并备份。APK 更新会更新宿主的 umnetx，客体内的 `/umarm-init` 和 `mobile-terminal-verify` 随初始磁盘安装。不要在客体运行中直接替换 PID 1 正在读取的脚本。旧 inode 可能会保持打开，导致 ext4 无法只读重挂载。
+
+### 多 Bash 和登录浏览器
+
+主控制台使用 `con0`。再次点击「Bash」时，Android 通过私有控制目录发出一次性请求，客体以 `desktop` 身份启动 `uml-shell`。它连接内部网关 `10.0.2.2:4054`，由 umnetx 转到应用私有套接字。Android 校验连接 UID 和随机请求标识，不在 Android 网络接口上监听端口。每个附加标签通过 `pty.fork()` 独占一套 Bash 和 PTY，复用原始控制台的输入和尺寸协议。关闭附加标签时只挂断对应 PTY。图形应用、Docker 和正常关机仍走主控制台。关机前请保存所有标签中的工作。
+
+图形应用的 Wayland 套接字仅对当前中继有效。直接从 Electron 启动系统 Chromium 不能依赖该套接字，也不能直接沿用应用私有的 Mesa 环境。启动脚本在 `/run/mobile-terminal/applications` 注册临时 HTTP 和 HTTPS 处理器，同时设置 `BROWSER` 和用户总线激活环境，不写用户的 `mimeapps.list`。`uml-browser` 只接收 HTTP(S) 地址，按参数原样传递，清理私有 GPU 环境并为 Wayland 建立独立中继。X11 模式使用现有显示。浏览器使用 Debian Chromium 的普通配置，与 Chromium GPU 的专用配置不同。已有自定义默认浏览器时先检查其关联。外部登录页能打开不代表应用已经注册回调协议或完成登录。
+
+### 剪贴板和触控板
+
+前台图形窗口只在 Android 剪贴板变化时通告类型和时间，Linux 请求粘贴时才读取文本。Linux 反向复制标记来源，避免反复同步。只传纯文本，每次最多 1 MiB UTF-8，不同步图片、文件或历史记录。运行不信任的程序前，请在「外观与输入」关闭同步。Bash 前台网格可用 OSC 52 写入文本，不向客体提供读取剪贴板的终端查询。手动粘贴、复制可见文本分别用 `Ctrl+Shift+V` 和 `Ctrl+Shift+C`，也可使用底部快捷键。
+
+触控板模式默认关闭。图形窗口可在悬浮菜单单独切换，触屏改为相对指针，外接键盘优先向客体转交按键。切回直接触控可恢复 Android 输入法优先处理。原装键盘的触控板也可直接使用系统鼠标事件，Android 14 起另处理按像素报告的双指滚动。系统保留的导航手势和快捷键仍由系统决定。参考[荣耀平板键盘触控手势](https://www.honor.com/cn/support/content/zh-cn15886874/)和 [Android MotionEvent](https://developer.android.com/reference/android/view/MotionEvent#AXIS_GESTURE_SCROLL_Y_DISTANCE)。
+
+### 旧盘更新会话工具
+
+仅适用于已经安装 v1.1.1 客体工具的原装 Debian 12 盘。更老的盘先核对[原生 Wayland 升级步骤](#旧盘启用原生-wayland)。备份并正常关机，安装同包名、同签名且含新版 umnetx 的 APK。**独立预览包不能升级正式版的盘**。在新版程序坞点击「VirGL 加速」，或请求第二个 Bash，等待提供 `wayland-guest.tar`。如手工修改过 `/umarm-init`，请先比较并合并修改，不要直接替换。
+
+以下 SHA-256 对应 v1.2.0 正式包和[本次预览包](verification.md#beta-登录跳转与输入)内的会话工具。其他构建请先在构建机执行 `unzip -p "$APK" assets/generated/uml/wayland-guest.tar | sha256sum`，按实测值替换。先关闭图形窗口，在主控制台执行 `sudo -i`，再运行以下命令。脚本会保留原启动文件，已有备份时停止。
+
+```sh
+(
+    set -eu
+    test ! -e /umarm-init.before-sessions
+    test ! -e /umarm-init.next
+    dir=$(mktemp -d /tmp/uml-sessions.XXXXXXXX)
+    cd "$dir"
+    cp /mnt/mobile-terminal-control/wayland-guest.tar .
+    echo 'e578e9557d7a432cea3b2e5825c3a4c5cf2c689d23fc56f13bbb55f3ecb8674d  wayland-guest.tar' | sha256sum -c -
+    tar xf wayland-guest.tar
+    bash -n umarm-init
+    bash -n uml-browser
+    python3 -I -m py_compile uml-shell
+    ./uml-waypipe --version
+    ln /umarm-init /umarm-init.before-sessions
+    install -m755 uml-shell uml-browser uml-waypipe uml-wayland /usr/local/bin/
+    install -m755 umarm-init /umarm-init.next
+    mv -T /umarm-init.next /umarm-init
+    sync
+)
+```
+
+正常关闭 UML 并重新启动。打开一个图形应用后，在 Bash 中执行 `xdg-open https://example.com/`。再次点击「Bash」，执行 `tty` 应看到独立的 `/dev/pts/*`。无需删除 ext4 盘。
 
 ## 程序坞和独立窗口
 

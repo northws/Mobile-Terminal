@@ -3,6 +3,7 @@
 from array import array
 from contextlib import ExitStack
 import os
+import select
 from pathlib import Path
 import signal
 import socket
@@ -88,6 +89,30 @@ def exercise(app, compositor):
     destroy = msg(11, 0) + msg(10, 1)
     app.sendall(destroy)
     expect(compositor, destroy)
+    capabilities = msg(2, 0, 4, 'wl_data_device_manager', 3) + msg(2, 0, 5, 'wl_seat', 5)
+    compositor.sendall(capabilities)
+    expect(app, capabilities)
+    devices = (msg(2, 0, 4, 'wl_data_device_manager', 3, 12) + msg(2, 0, 5, 'wl_seat', 5, 13) +
+               msg(12, 1, 14, 13) + msg(12, 0, 15))
+    app.sendall(devices)
+    expect(compositor, devices)
+    offer = 0xff000000
+    mime = 'text/plain;charset=utf-8'
+    selection = msg(14, 0, offer) + msg(offer, 0, mime) + msg(14, 5, offer)
+    compositor.sendall(selection)
+    expect(app, selection)
+    for sender, receiver, request in [(app, compositor, msg(offer, 1, mime)), (compositor, app, msg(15, 1, mime))]:
+        read_end, write_end = os.pipe()
+        sender.sendmsg([request], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array('i', [write_end]))])
+        os.close(write_end)
+        remote = expect(receiver, request, want_fd=True)
+        payload = '中文 Android Linux'.encode()
+        with os.fdopen(remote, 'wb') as output:
+            output.write(payload)
+        with os.fdopen(read_end, 'rb', buffering=0) as source:
+            assert select.select([source], [], [], 4)[0], 'clipboard pipe stalled'
+            assert source.read(512) == payload, 'clipboard bytes changed'
+            assert select.select([source], [], [], 4)[0] and source.read(1) == b'', 'missing clipboard EOF'
 
 
 def stop(proc):
@@ -144,4 +169,4 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 compositor.settimeout(10)
                 expect(compositor, msg(1, 0, 9))
                 exercise(app, compositor)
-    print('Wayland: two clients, fragmented registry, independent wl_shm FD, damage, scanout and release passed')
+    print('Wayland: two clients, fragmented registry, independent wl_shm FD, damage, scanout, release and clipboard passed')

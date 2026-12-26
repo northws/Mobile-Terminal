@@ -2,6 +2,17 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## v1.2.0：登录跳转、多 Bash、剪贴板与触控板
+
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.2.0) · [验证记录](docs/verification.md#v120-正式包)
+
+- **登录跳转**：UML 桌面应用通过标准 HTTP(S) 处理器打开 Debian Chromium。即使已有 Chromium 窗口，新链接也会打开新窗口。应用自己的回调协议仍由应用负责。
+- **多开 Bash**：首次点击程序坞的「Bash」进入 UML 主控制台。之后每点一次新建一个独立 Bash，含主控制台共 8 个。标签共享磁盘，工作目录、环境变量和 PTY 各自独立。用会话栏切回已有控制台。
+- **剪贴板**：「设置 → 外观与输入 → 与 Linux 同步文本剪贴板」默认开启。前台图形窗口支持双向纯文本同步。Bash 用 `Ctrl+Shift+V` 粘贴、`Ctrl+Shift+C` 复制可见文本，`Ctrl+C` 仍中断程序。关闭同步不会禁用手动复制粘贴。
+- **触控板**：在「外观与输入」开启「触控板模式」，或从图形窗口悬浮菜单单独切换。单指移动光标，轻点左键，长按或双指轻点右键，双击后按住拖动，双指滚动。外接触控板可沿用系统指针。触控板模式把外接键盘按键优先交给图形程序。
+
+新盘直接可用。已有 v1.1.1 盘请先备份并正常关机，覆盖安装正式版，再按[旧盘更新会话工具](docs/uml-runtime.md#旧盘更新会话工具)启用登录跳转和多 Bash。剪贴板和触控板无需更新客体工具。请勿卸载正式版或删除磁盘。独立测试包 Mobile Terminal (Test) 不与正式版共享数据。见[真机验证记录](docs/verification.md#beta-登录跳转与输入)。
+
 ## v1.1.1：修复电脑模式窗口最大化和还原时的黑边
 
 [下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.1.1) · [验证记录](docs/verification.md)
@@ -102,7 +113,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 
 Jetpack Compose Material 3 界面默认白底、天蓝色强调色。在手机设置页点右上角菜单打开分类抽屉，宽窗口常驻左侧分类。按所在环境显示设置项。
 
-- 「外观与输入」切换主题、终端字号、快捷键、紧凑程序坞和图形应用键盘。默认打开图形应用时不自动弹出软键盘。
+- 「外观与输入」切换主题、终端字号、快捷键、紧凑程序坞、图形应用键盘、文本剪贴板和触控板模式。默认打开图形应用时不自动弹出软键盘。
 - 「资源与磁盘」在 UML 关机后可用。默认 1 核、2048 MiB、16 GiB。CPU 可选 1 到设备逻辑核心数，最高 64 核。内存可选 256 MiB 到物理内存总量，建议为 Android 留出余量。磁盘以整数 GiB 指定，最大 256 GiB，按需占用空间。保存后在下次启动扩容，不能缩小，扩容前请备份。详见[磁盘扩容](docs/uml-runtime.md#虚拟磁盘扩容)。
 - 「图形与显示」管理加速、显示协议与 UML 前台常亮。「应用启动」管理 tawcroot 的 Chromium 渲染和兼容启动授权。「关于」显示应用及系统版本。
 
@@ -110,7 +121,7 @@ Jetpack Compose Material 3 界面默认白底、天蓝色强调色。在手机�
 
 新装的 UML Debian 默认使用 systemd，预装 Flatpak 和桌面门户。关机后可在「资源与磁盘」切换启动方式。已有虚拟盘保持原样，详见[启动方式和旧盘升级](docs/uml-runtime.md#systemd-与-flatpak)。
 
-新盘以 `desktop` 登录，可免密运行 `sudo` 并属于 `docker` 组，只运行可信应用。`~/Downloads` 对应 `/host/Downloads`。点程序坞的 Docker 启动服务后可执行 `docker run --rm hello-world`，首次拉取需要联网。关闭窗口后仍可回到客体。可从前台通知、设置或控制台 `exit` 正常关机。
+新盘以 `desktop` 登录，可免密运行 `sudo` 并属于 `docker` 组，只运行可信应用。`~/Downloads` 对应 `/host/Downloads`。点程序坞的 Docker 启动服务后可执行 `docker run --rm hello-world`，首次拉取需要联网。关闭窗口后仍可回到客体。可从前台通知或设置正常关机。只有在没有其他 Bash 标签运行时，主控制台的 `exit` 才会关机。
 
 程序坞收录带可见 `.desktop` 入口的应用及图标。新盘默认使用原生 Wayland。「Chromium」启动 Debian 版，「Chromium GPU」优先使用重编的 ARM64 Chromium 156.0.8078.149 和 ANGLE GLES。正式包不自动打开示例窗口或测试网页。手动启动 GPU 应用时先点「VirGL 加速」，再执行相应命令。
 

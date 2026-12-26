@@ -87,7 +87,7 @@ chmod 0440 "$guest/etc/sudoers.d/mobile-terminal"
 chroot "$guest" /usr/sbin/visudo -c
 grep -qw mobile-terminal-uml "$guest/etc/hosts" || printf '127.0.1.1 mobile-terminal-uml\n' >>"$guest/etc/hosts"
 chroot "$guest" /usr/bin/python3 -I -c 'import gi; gi.require_version("GdkPixbuf", "2.0"); from gi.repository import Gio, GdkPixbuf'
-tar -xf "$assets/wayland-guest.tar" -C "$guest/usr/local/bin" ./uml-waypipe ./uml-wayland ./uml-docker-hello
+tar -xf "$assets/wayland-guest.tar" -C "$guest/usr/local/bin" ./uml-waypipe ./uml-wayland ./uml-docker-hello ./uml-shell ./uml-browser
 gpu_stage=$(mktemp -d "$guest/tmp/virgl.XXXXXXXX")
 tar -xf "$assets/virgl-guest.tar" -C "$gpu_stage"
 chroot "$guest" /bin/bash "${gpu_stage#"$guest"}/install.sh"
@@ -109,7 +109,7 @@ install -m 755 "$root/scripts/uml-docker-start.sh" "$guest/usr/local/sbin/mobile
 ln -sfn ../sbin/mobile-terminal-docker "$guest/usr/local/bin/mobile-terminal-docker"
 install -m 755 "$root/scripts/uml-verify.sh" "$guest/usr/local/bin/mobile-terminal-verify"
 for bin in /lib/systemd/systemd /usr/bin/{flatpak,bwrap,dbus-daemon,bash,sudo,setpriv,docker,xeyes,mousepad,chromium,setsid,dbus-run-session} /usr/sbin/{dockerd,ip,runuser} \
-           /opt/electron/electron /usr/local/bin/uml-webgpu /usr/local/bin/uml-wayland /usr/local/bin/uml-docker-hello /usr/local/bin/mobile-terminal-docker /usr/local/bin/uml-desktop /umarm-init /usr/local/sbin/mobile-terminal-docker; do
+           /opt/electron/electron /usr/local/bin/uml-webgpu /usr/local/bin/{uml-wayland,uml-shell,uml-browser,uml-docker-hello} +           /usr/bin/{xdg-open,dbus-update-activation-environment} /usr/local/bin/mobile-terminal-docker /usr/local/bin/uml-desktop /umarm-init /usr/local/sbin/mobile-terminal-docker; do
     chroot "$guest" test -x "$bin" || { echo "Missing $bin"; exit 1; }
 done
 for program in /usr/bin/{mousepad,xeyes} /usr/lib/chromium/chromium /opt/electron/electron; do

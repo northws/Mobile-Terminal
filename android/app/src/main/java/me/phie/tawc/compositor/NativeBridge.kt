@@ -9,6 +9,7 @@ import android.view.PointerIcon
 import android.view.Surface
 import dev.warpterminal.mobile.GraphicsSessions
 import dev.warpterminal.mobile.GraphicsView
+import dev.warpterminal.mobile.LinuxClipboard
 
 // The package and callback signatures are the JNI ABI of the locked TAWC compositor.
 internal object NativeBridge {
@@ -93,8 +94,8 @@ internal object NativeBridge {
         }
     }
 
-    // Linux selections are kept within the compositor.
-    @JvmStatic fun fetchClipboardText(): String? = null
-    @JvmStatic fun onSetAndroidClipboardText(text: String) = Unit
+    external fun nativeOnAndroidClipAvailable(timestampMs: Long, ownWrite: Boolean)
+    @JvmStatic fun fetchClipboardText(): String? = LinuxClipboard.fetch()
+    @JvmStatic fun onSetAndroidClipboardText(text: String) = LinuxClipboard.mirror(text)
     @JvmStatic fun focusedTerminalTty(): Int = -1
 }
