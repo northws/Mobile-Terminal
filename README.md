@@ -2,6 +2,16 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## v1.2.1：自由窗口渲染、高刷新率与关机反馈
+
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.2.1) · [验证记录](docs/verification.md#v121-正式包)
+
+- 高密度平板的 UML 原生 Wayland 自由窗口默认使用自适应清晰度，减少不必要的像素绘制。需要更清晰的文字时，可在悬浮菜单选择「使用原始清晰度」。
+- 窗口聚焦时请求最高 120 Hz，失焦时撤销请求。Wayland 跟随 Android 实际刷新率。120 Hz 不代表 ChatGPT 等应用持续达到 120 FPS。
+- 设置页会提示还有多少个图形窗口需要关闭，并显示 UML 是否已接收关机请求。请等到界面显示「UML 已关机」再升级。
+
+**从 v1.2.0 升级**：备份重要文件，正常关闭 UML 后覆盖安装 APK，不要卸载应用或删除磁盘。已更新到 v1.2.0 的会话工具无需重复安装。
+
 ## v1.2.0：登录跳转、多 Bash、剪贴板与触控板
 
 [下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.2.0) · [验证记录](docs/verification.md#v120-正式包)

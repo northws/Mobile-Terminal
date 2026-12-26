@@ -79,7 +79,7 @@ aarch64-linux-gnu-gcc -std=c11 -O2 -static scripts/test-uml-smp.c -o build/uml-s
 
 仅适用于已经安装 v1.1.1 客体工具的原装 Debian 12 盘。更老的盘先核对[原生 Wayland 升级步骤](#旧盘启用原生-wayland)。备份并正常关机，安装同包名、同签名且含新版 umnetx 的 APK。**独立预览包不能升级正式版的盘**。在新版程序坞点击「VirGL 加速」，或请求第二个 Bash，等待提供 `wayland-guest.tar`。如手工修改过 `/umarm-init`，请先比较并合并修改，不要直接替换。
 
-以下 SHA-256 对应 v1.2.0 正式包和[本次预览包](verification.md#beta-登录跳转与输入)内的会话工具。其他构建请先在构建机执行 `unzip -p "$APK" assets/generated/uml/wayland-guest.tar | sha256sum`，按实测值替换。先关闭图形窗口，在主控制台执行 `sudo -i`，再运行以下命令。脚本会保留原启动文件，已有备份时停止。
+以下 SHA-256 对应 v1.2.0、v1.2.1 正式包和[本次预览包](verification.md#beta-登录跳转与输入)内的会话工具。已经更新到 v1.2.0 的磁盘无需重复执行。其他构建请先在构建机执行 `unzip -p "$APK" assets/generated/uml/wayland-guest.tar | sha256sum`，按实测值替换。先关闭图形窗口，在主控制台执行 `sudo -i`，再运行以下命令。脚本会保留原启动文件，已有备份时停止。
 
 ```sh
 (
