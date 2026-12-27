@@ -1,0 +1,12 @@
+--- a/dlls/winevulkan/vulkan_thunks.c
++++ b/dlls/winevulkan/vulkan_thunks.c
+@@ -58986,8 +58986,5 @@
+     "VK_KHR_pipeline_executable_properties",
+     "VK_KHR_pipeline_library",
+-    "VK_KHR_present_id",
+-    "VK_KHR_present_id2",
+-    "VK_KHR_present_wait",
+-    "VK_KHR_present_wait2",
++    /* TAWC shm presentation has no DRM present completion events. */
+     "VK_KHR_push_descriptor",
+     "VK_KHR_ray_query",

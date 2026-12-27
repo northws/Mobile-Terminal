@@ -4,7 +4,13 @@ source "$(dirname "$0")/common"
 dir="${WARP_WINE_CACHE:-$cache/winlator/$WINLATOR_REV}"
 mkdir -p "$dir" "$artifacts"
 paths=()
-for spec in "$WINLATOR_ROOT" "$WINLATOR_PATCH" "$WINLATOR_BOX" "$WINLATOR_PREFIX"; do
+archive=wine-winlator.zip
+specs=("$WINLATOR_ROOT" "$WINLATOR_PATCH" "$WINLATOR_BOX" "$WINLATOR_PREFIX")
+if [[ $# == 1 && $1 == --gpu ]]; then
+    archive=wine-gpu.zip
+    specs=("$WINLATOR_DXVK" "$WINLATOR_VKD3D")
+elif (( $# )); then echo 'Usage: scripts/pack-wine [--gpu]' >&2; exit 2; fi
+for spec in "${specs[@]}"; do
     IFS=, read -r path bytes digest <<<"$spec"
     file="$dir/${path##*/}"
     if ! echo "$digest  $file" | sha256sum --check --status 2>/dev/null; then
@@ -15,7 +21,7 @@ for spec in "$WINLATOR_ROOT" "$WINLATOR_PATCH" "$WINLATOR_BOX" "$WINLATOR_PREFIX
     fi
     paths+=("$file")
 done
-python3 - "$artifacts/wine-winlator.zip" "${paths[@]}" <<'PY'
+python3 - "$artifacts/$archive" "${paths[@]}" <<'PY'
 import sys
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
@@ -25,4 +31,4 @@ with ZipFile(out.with_suffix('.partial'), 'w') as archive:
         archive.writestr(ZipInfo(file.name), file.read_bytes())
 out.with_suffix('.partial').replace(out)
 PY
-sha256sum "$artifacts/wine-winlator.zip"
+sha256sum "$artifacts/$archive"

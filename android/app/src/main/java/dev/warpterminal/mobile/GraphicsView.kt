@@ -16,6 +16,17 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     waylandWindow: android.view.Window? = null) : SurfaceView(context), SurfaceHolder.Callback {
     private val refresh = waylandWindow?.let { UmlRefresh(this, it) }
     var automaticIme = false
+    var wineIme: WineIme? = null
+    var winePad: WinePad? = null
+    @Volatile var wineFocused = false
+        private set
+    private var wineInput: WineInputConnection? = null
+    private val devices = context.getSystemService(android.hardware.input.InputManager::class.java)
+    private val deviceListener = object : android.hardware.input.InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) = Unit
+        override fun onInputDeviceChanged(id: Int) = Unit
+        override fun onInputDeviceRemoved(id: Int) { winePad?.reset(id) }
+    }
     var clipboardSync = true
         set(value) {
             if (field == value) return
@@ -172,12 +183,22 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     override fun surfaceDestroyed(holder: SurfaceHolder) { releaseSurface() }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        devices.registerInputDeviceListener(deviceListener, null)
+    }
+
     override fun onDetachedFromWindow() {
+        devices.unregisterInputDeviceListener(deviceListener)
         releaseSurface()
         super.onDetachedFromWindow()
     }
 
     private fun releaseSurface() {
+        if (wineFocused) winePad?.reset()
+        wineFocused = false
+        wineInput?.closeConnection()
+        wineInput = null
         refresh?.stop()
         LinuxClipboard.focus(this, false)
         removeCallbacks(endResize)
@@ -200,6 +221,8 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus && wineFocused) winePad?.reset()
+        wineFocused = false
         if (!hasWindowFocus) cancelInput()
         updateFocus()
     }
@@ -207,6 +230,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private fun updateFocus() {
         if (ready && NativeBridge.isAttached(this)) {
             val focused = hasWindowFocus()
+            wineFocused = focused
             if (focused) refresh?.start() else refresh?.stop()
             NativeBridge.nativeOnActivityFocusChanged(windowId, focused)
             LinuxClipboard.focus(this, focused && clipboardSync)
@@ -220,6 +244,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     override fun onCreateInputConnection(attrs: EditorInfo): InputConnection {
         attrs.inputType = inputType
         attrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE or inputOptions
+        wineIme?.let { ime -> return WineInputConnection(this, ime).also { wineInput = it } }
         return TawcInputConnection(this).also { input = it }
     }
 
@@ -251,6 +276,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean = hardwareKey(event) || super.dispatchKeyEvent(event)
 
     private fun hardwareKey(event: KeyEvent): Boolean {
+        if (wineFocused && winePad?.key(event) == true) return true
         if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
             (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD)) return true
         val down = event.action == KeyEvent.ACTION_DOWN
@@ -297,6 +323,9 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         if (ready && NativeBridge.isAttached(this) && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             pointer(event)
         } else super.onHoverEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        (wineFocused && winePad?.motion(event) == true) || super.dispatchGenericMotionEvent(event)
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean =
         when {

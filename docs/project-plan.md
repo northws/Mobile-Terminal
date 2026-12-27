@@ -2,14 +2,19 @@
 
 ## beta 的 Wine 环境与 Windows 窗口
 
-第一阶段使用 Wine X11 驱动、无根 XWayland 和 TAWC。以下为验收条件，已通过的项目以[验证记录](verification.md)为准。
+两条显示路径共用 TAWC。容器可独立选择 Wine X11 驱动经无根 XWayland 显示，或用 `winewayland.drv` 直接连接 Wayland。以下为验收条件，已通过的项目以[验证记录](verification.md)为准。
 
 - 在未安装 Debian 的设备上选择 Wine，分别用在线下载和离线 ZIP 完成安装。中断安装、损坏归档或版本探测失败时应能重试，原容器和用户文件保持不变。
 - 在一个容器打开两个记事本窗口，另一个容器再打开一个。三个主窗口应各有一个标签，标题相同时仍能区分容器。菜单和保存对话框随所属主窗口显示。检查焦点、键盘和中文输入。
 - 切换标签、重建 Activity 或切到 Debian 时保留 Wine 进程和窗口，只解绑显示表面。正常关闭 Debian 再切回 Wine，检查未保存的文本。关闭标签时取消保存提示应保留窗口，确认退出后才移除标签。
 - 从「Windows 应用」分别导入 EXE 和 MSI，验证容器之间的 C 盘和注册表互不影响。用 Windows 版 7-Zip 在共享 D 盘压缩和解压文件，导出到 Android 后比对内容。
 
-第二阶段接入 `winewayland.drv`，保留 XWayland 兼容路径。分别验证两条路径的窗口管理和输入，补测 DXVK、VKD3D、音频和手柄。用 Windows 版 FreeCAD 验证模型显示与保存，用 TrackMania Nations Forever 验证游戏渲染和控制。
+### Wine 双后端、GPU 与输入验收
+
+- 分别在 XWayland、关闭 XWayland 的原生 Wayland、两个容器使用不同后端的环境下检查多窗口、取消保存和关闭。测试 Android 组合输入后保存 UTF-16 中文文件，比较内容。
+- 在兼容 Adreno 的真机上验证损坏 GPU 包后的离线重试。32 位和 64 位程序在两种显示路径均须完成 2,048 次交替清屏与 D3D11 纹理像素读回、50 帧窗口呈现和 D3D12 命令队列围栏。Android 端应按顺序读到绿色和蓝色画面。切回 Wine 默认渲染时恢复两种架构的原始 DLL，保留自定义版本。
+- 按容器保存显示、渲染、音频、手柄和 XWayland 中文输入选项。运行中锁定配置。确认 Windows waveOut 的 PCM 到达 Android AudioTrack，XInput 可读到按键与摇杆，切出窗口时清空按键状态。
+- 进一步用实体手柄、扬声器和第三方中文输入法检查交互。用 Windows 版 FreeCAD 验证模型显示与保存，用 TrackMania Nations Forever 验证游戏渲染、鼠标捕获和控制。
 
 ## beta 原生 Wayland 前台刷新率
 

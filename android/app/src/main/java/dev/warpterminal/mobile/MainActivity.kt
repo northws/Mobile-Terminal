@@ -597,7 +597,7 @@ private fun EnvironmentPicker(uml: UmlEnvironment, choose: (LinuxBackendChoice, 
                             Text(backend.label, style = MaterialTheme.typography.titleMedium)
                             Text(when {
                                 !enabled -> "需要 ARM64 Android 11 及以上和 4 或 16 KiB 系统页"
-                                backend == LinuxBackendChoice.WINE -> "Windows 应用 · 独立容器 · XWayland"
+                                backend == LinuxBackendChoice.WINE -> "Windows 应用 · 独立容器 · Wayland / XWayland"
                                 umlChoice -> "离线安装 · 独立内核 · 支持 Docker"
                                 else -> "联网安装 · 轻量终端 · 多标签"
                             }, style = MaterialTheme.typography.bodyMedium)

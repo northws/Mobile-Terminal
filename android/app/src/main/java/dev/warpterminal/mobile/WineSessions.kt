@@ -12,6 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 internal class WineSessions(
     private val service: TerminalService,
@@ -28,12 +31,76 @@ internal class WineSessions(
         private set
     private val jobs = mutableStateMapOf<Int, Int>()
     private val stopping = mutableStateMapOf<Int, Boolean>()
-    val running get() = jobs.isNotEmpty() || stopping.isNotEmpty()
+    private val preparing = Mutex()
+    private val devices = mutableStateMapOf<Int, Devices>()
+    private val profiles = mutableStateMapOf<Int, WineProfile>()
+    var gpuReady by mutableStateOf(wine.gpuInstalled())
+        private set
+    var gpuProgress by mutableStateOf<Int?>(null)
+        private set
+    val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null
     fun running(id: Int) = id in jobs || service.graphics.tabs.any { it.wineContainer == id && it.error == null }
     fun stopping(id: Int) = id in stopping
     var shortcuts by mutableStateOf(shortcutsFor(selected))
         private set
     private fun shortcutsFor(id: Int) = prefs.getStringSet("programs-$id", emptySet()).orEmpty().sorted()
+
+    fun profile(id: Int) = profiles[id] ?: WineProfile.decode(prefs.getString("profile-$id", null))
+    fun save(id: Int, profile: WineProfile) {
+        if (id !in 1..count || running(id) || stopping(id) || (profile.gpu && !gpuReady)) return
+        profiles[id] = profile
+        prefs.edit().putString("profile-$id", profile.encode()).apply()
+        message = null
+    }
+
+    fun installGpu(source: Uri?) {
+        if (gpuProgress != null || gpuReady) return
+        gpuProgress = 0
+        message = null
+        changed()
+        scope.launch {
+            try {
+                wine.installGpu(source) { gpuProgress = (it * 100).toInt() }
+                gpuReady = wine.gpuInstalled()
+                check(gpuReady) { "GPU 组件不完整" }
+                message = "GPU 组件已安装，可在容器设置中启用"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                message = error.localizedMessage ?: "安装 GPU 组件失败，请重试"
+            } finally {
+                gpuProgress = null
+                changed()
+            }
+        }
+    }
+
+    private inner class Devices(val container: File, profile: WineProfile) {
+        val pad = if (profile.gamepad) WinePad(container) else null
+        val audio = if (profile.sound) WineAudio(container) else null
+        val ime = if (profile.chinese && profile.display == WineDisplay.X11) WineIme(wine, container, scope) else null
+        fun close() { ime?.close(); audio?.close(); pad?.reset() }
+    }
+
+    fun input(id: Int) = devices[id]?.ime
+    fun pad(id: Int) = devices[id]?.pad
+    fun releaseIdle() {
+        for (id in devices.keys.toList()) if (!running(id) && !stopping(id)) devices.remove(id)?.close()
+    }
+    fun dispose() {
+        devices.values.forEach { it.close() }
+        devices.clear()
+    }
+
+    private suspend fun start(id: Int, args: List<String>): Process = preparing.withLock {
+        val config = profile(id)
+        val active = devices[id] ?: withContext(Dispatchers.IO) {
+            val container = wine.container(id)
+            wine.configure(container, config)
+            Devices(container, config)
+        }.also { devices[id] = it }
+        withContext(Dispatchers.IO) { wine.launch(active.container, args) }
+    }
 
     fun choose(id: Int) {
         if (id !in 1..count + 1) return
@@ -54,6 +121,7 @@ internal class WineSessions(
             return
         }
         stopping[id] = true
+        devices[id]?.ime?.stopHelper()
         message = "正在关闭容器 $id"
         changed()
         scope.launch {
@@ -70,6 +138,7 @@ internal class WineSessions(
                 message = error.localizedMessage ?: "容器 $id 关闭失败"
             } finally {
                 stopping.remove(id)
+                releaseIdle()
                 changed()
             }
         }
@@ -104,7 +173,7 @@ internal class WineSessions(
                 }
                 service.graphics.prepare()
                 service.graphics.activate()
-                val process = withContext(Dispatchers.IO) { wine.launch(wine.container(id), args) }
+                val process = start(id, args)
                 message = null
                 val result = try { runInterruptible(Dispatchers.IO) { process.waitFor() } }
                     finally { if (process.isAlive) process.destroy() }
@@ -118,6 +187,7 @@ internal class WineSessions(
             } finally {
                 val remaining = jobs.getValue(id) - 1
                 if (remaining == 0) jobs.remove(id) else jobs[id] = remaining
+                releaseIdle()
                 changed()
             }
         }

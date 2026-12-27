@@ -78,6 +78,15 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - 在 tawcroot 绑定的用户目录中，内核直接解析 `dosdevices` 链接。使用相对路径把 D 盘指向共享交换目录，把 Z 盘指向版本化运行时，避免把客体绝对路径解析到 Android 文件系统。用带空格文件名的 EXE 和记事本保存测试检查路径。
 - `tawc-wine-xres.patch` 启用 XRes，从 XWayland 查询本地客户端的 Unix PID，避免不同 Wine 容器上报相同的 Windows PID 时把窗口分错容器。查询失败时沿用窗口上报的 PID。更新此补丁后用 `bash scripts/build-graphics` 同时重建合成器和 XWayland，再用 `bash scripts/test-device --wine` 回归同名窗口的归属与关闭。
 
+### Wine 双后端、GPU 和输入桥
+
+- `WINE_VERSION` 和 `WINE_SOURCE_SHA256` 锁定 [Wine 10.10 源码](https://dl.winehq.org/wine/source/10.x/wine-10.10.tar.xz)。用同版本构建 32 / 64 位 `winewayland.drv`、x86_64 Unix 侧的 `winewayland.so` 与 `winevulkan.so`。升级 Winlator 时要复核 Wine Unix ABI、Box64 包装函数及两个后端的测试。Wine 采用 LGPL-2.1-or-later。
+- `wine-wayland-clipboard.patch` 避免注册 Box64 0.4.4 无法转发的 `zwlr_data_control_manager_v1` 监听器，保留核心 `wl_data_device`。原生路径的剪贴板行为受合成器焦点限制。`wine-wayland-parent.patch` 在首次提交前按 `GW_OWNER` 设置 xdg_toplevel 父窗口，让保存提示随主标签显示。用 `scripts/test-device --wine --wayland` 和 `--mixed` 检查多容器、窗口归属、保存提示和中文输入。
+- `scripts/build-wine-turnip` 从锁定的 [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz) 交叉编译 glibc ARM64 Turnip，启用 KGSL、X11 和 Wayland。构建时校验 `wayland-protocols 1.49`。Winlator 的加载器缺少 Wayland 呈现函数，故使用构建机 ARM64 版 `libvulkan1`，打包前检查 Wayland 和 XCB 符号。预览包使用 Debian 13 的 1.4.309.0-1。Wine 工具归档的 `licenses/` 包含 Wine、Mesa 和所带 Debian 动态库的许可文本。
+- `mesa-wine-a840-clear.patch` 仅应用于 Wine 专用 Mesa 源码树，对 Adreno 840 的两个芯片 ID 关闭 `has_generic_clear`，改走 Turnip 的 CP blit 清屏路径。此前 DXVK 交替清空 RGBA8 纹理并复制到暂存资源时会偶发读到旧颜色。两种架构和两个窗口后端都用 2,048 次 D3D11 读回回归。更新 Mesa 时先复测上游默认行为。此补丁不改变 UML 的驱动。
+- `WINLATOR_DXVK` 和 `WINLATOR_VKD3D` 锁定同一 Winlator 提交下的 DXVK 2.4.1（zlib）与 VKD3D-Proton 2.14.1（LGPL-2.1 系列），独立导入。TAWC 使用共享内存输出，缺少 DRM 呈现完成事件。`wine-vulkan-present.patch` 隐藏 present ID 和 present wait 扩展，避免 DXVK 等待无法收到的通知。X11 路径强制即时呈现。用 `scripts/test-device --wine --gpu` 和 `--wayland-gpu` 对比 D3D11 连续帧、D3D12 队列及 DLL 恢复。分发前需核对依赖组件及对应源码义务。
+- `scripts/wine-ime.c` 通过私有管道接收 XWayland 侧提交的 UTF-16LE 文本，不借用剪贴板。原生路径使用 text-input-v3。`scripts/wine-xinput.c` 读取每个容器独立的 20 字节映射文件，只提供一个手柄槽。`WineAudio` 在每个容器的 `/tmp/a` 提供 Winlator ALSA 插件使用的本地流套接字，使用 Android AudioTrack 输出。组件测试使用合成手柄事件和静音 PCM。
+
 ## beta 的 UML 多核补丁，2026-12-19
 
 `uml-parallel-stub.patch` 在 `revisions.env` 锁定的 linux-um-arm64 `32e5e10b81d8882bdaf77b71e4106a941840c750` 上、既有六份 UML 补丁之后应用。内核和 `stub_exe` 共同修改了私有启动协议，两套页大小分别配对打包，留在原内核 GPL-2.0-only 代码树。`parallel_stub=1` 仅在 2–8 核 ARM64 SECCOMP 模式下按需升级共享地址空间，默认关闭。回收路径命中待销毁 stub 后不再重复扫描活动地址空间。

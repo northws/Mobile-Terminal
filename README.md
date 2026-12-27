@@ -8,10 +8,19 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 1. 选择「Wine → 下载并安装」，或用「导入离线包 ZIP」选择[本地生成的离线包](#wine-离线包和设备测试)。
 2. 在「Windows 应用」中选择容器或点「新建容器」。先用记事本检查窗口显示，再用「导入并运行 EXE 或 MSI」选择可信程序。
-3. 从顶部「文件」菜单导入的文件位于 `D:\Downloads`。各容器有独立的 Wine 前缀和 C 盘，共用 D 盘和 X11 显示服务，不能用来隔离不可信程序。
+3. 从顶部「文件」菜单导入的文件位于 `D:\Downloads`。各容器有独立的 Wine 前缀和 C 盘，共用 D 盘和显示服务。请只运行可信程序。
 4. 通过「设置 → 运行环境」切换到 Debian 后，Wine 保留已打开的窗口。要结束某个容器，请先在窗口内保存工作并关闭标签，再在「Windows 应用」中选中该容器，点「关闭容器」。文件和已导入的程序会保留。
 
-当前使用 Winlator 11.3 的 Wine 10.10 和 Box64 0.4.4，通过 XWayland 把 Windows 主窗口交给 TAWC 显示。多窗口和多容器的实测范围见[验证记录](docs/verification.md)。原生 Wine Wayland 驱动、游戏图形加速、音频和手柄仍在[后续计划](docs/project-plan.md)中。
+当前使用 Winlator 11.3 的 Wine 10.10 和 Box64 0.4.4。进入「Windows 应用 → 容器设置」调整所选容器，设置自动保存，下次启动生效。运行中的容器须先关闭。
+
+| 设置 | 可选项和适用范围 |
+| --- | --- |
+| 显示后端 | 默认 XWayland，也可选原生 Wayland。两个后端可在不同容器中并行，TAWC 将每个 Windows 主窗口显示为独立标签。 |
+| Direct3D 渲染 | 默认 Wine 内置。兼容的 Adreno 设备可下载约 6.4 MiB 的 GPU 组件，或导入 `wine-gpu.zip`，再选 DXVK 2.4.1 或 DXVK + VKD3D-Proton 2.14.1。后者增加 D3D12 支持。两者均使用 Turnip 26.3.2。 |
+| 音频与手柄 | 默认开启 Windows 音频。外接手柄默认关闭，启用后向当前容器转发单个 XInput 手柄的按键、摇杆和扳机，不支持振动。 |
+| 中文输入 | XWayland 默认启用 Unicode 转发。原生 Wayland 使用输入法协议。候选词由 Android 输入法处理。 |
+
+GPU 输出经过共享内存复制。原生 Wayland 的相对鼠标移动和指针锁定仍有限制。游戏兼容性和性能取决于程序和设备，见[真机验证记录](docs/verification.md)。
 
 ## v1.2.1：自由窗口渲染、高刷新率与关机反馈
 
@@ -203,7 +212,12 @@ sudo apt-get install git curl unzip file make build-essential pkg-config python3
     libxext-dev:arm64 libxcb-randr0-dev:arm64 libdrm-dev:arm64 libexpat1-dev:arm64 zlib1g-dev:arm64 \
     patchelf libvulkan-dev libwayland-dev libwayland-bin wayland-protocols \
     xvfb libx11-xcb-dev libgl-dev:arm64 libegl-dev:arm64 libgles-dev:arm64 libwayland-dev:arm64 libx11-dev:arm64 \
-    libffi-dev:arm64 libwayland-egl-backend-dev:arm64
+    libffi-dev:arm64 libwayland-egl-backend-dev:arm64 \
+    gcc-mingw-w64-x86-64-posix gcc-mingw-w64-i686-posix libxkbcommon-dev libxkbregistry-dev \
+    libxkbcommon-dev:arm64 libxkbregistry0:arm64 libxml2:arm64 liblzma5:arm64 libvulkan1:arm64 \
+    libelf-dev:arm64 libdisplay-info-dev:arm64 libxfixes-dev:arm64 libxrandr-dev:arm64 \
+    libxcb-present-dev:arm64 libxcb-dri3-dev:arm64 libxcb-shm0-dev:arm64 libxcb-sync-dev:arm64 \
+    libxshmfence-dev:arm64 python3-packaging python3-ply python3-yaml glslang-tools
 ```
 
 通过 rustup 安装 Rust 1.94.0 及 `aarch64-unknown-linux-gnu`、`aarch64-linux-android` 目标。通过 Android SDK Manager 安装 `platforms;android-36`、`build-tools;36.0.0`、`ndk;27.2.12479018` 和 `platform-tools`。将 `ANDROID_SDK_ROOT` 指向 SDK。TAWC 的构建包装器使用 Gradle 8.12，已有同版本 Gradle 时可设置 `WARP_GRADLE` 为其绝对路径。
@@ -242,14 +256,21 @@ unshare --mount --propagation private bash -c 'mount -t tmpfs -o mode=1777 tmpfs
 
 ### Wine 离线包和设备测试
 
-`scripts/build-debug` 和 `scripts/build-release` 调用 `scripts/build-wine`，用 `aarch64-linux-gnu-gcc` 构建客体兼容库。APK 不包含 Winlator 运行时。要离线安装或单独验证 Wine，可在 Linux 主机执行以下命令。
+`scripts/build-debug` 和 `scripts/build-release` 调用 `scripts/build-wine` 构建 Wine 10.10 的 Wayland 和 Vulkan 模块、输入桥及支持 Wayland 和 X11 的 glibc ARM64 Turnip。APK 包含这些工具，Winlator 基础运行时和可选的 DXVK、VKD3D 分开安装。驱动构建目录可用 `WARP_WINE_BUILD` 指定。建议用 Debian 13 x86_64，ARM64 Vulkan 加载器需要 XCB 和 Wayland 支持。
 
 ```sh
 bash scripts/pack-wine
+bash scripts/pack-wine --gpu
 bash scripts/test-device --wine
+bash scripts/test-device --wine --wayland
+bash scripts/test-device --wine --mixed
+bash scripts/test-device --wine --gpu
+bash scripts/test-device --wine --wayland-gpu
 ```
 
-第一条命令按[锁定清单](upstream/revisions.env)下载并校验四个归档，默认生成 `build/wine-winlator.zip` 并输出 SHA-256。可以用 `WARP_WINE_CACHE` 指定归档缓存目录。第二条命令在已授权的 ARM64 设备上重启测试包，用专用目录运行 `WineSessionTest`。请先关闭测试包中的会话。可用 `WARP_WINE_ZIP` 指向已有的离线包。
+两条打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档和两个 GPU 归档，分别生成 `build/wine-winlator.zip` 和 `build/wine-gpu.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定缓存目录，用 `WARP_WINE_ZIP` 和 `WARP_WINE_GPU_ZIP` 指向已有离线包。
+
+设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。后两组用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。所有用例均使用独立临时容器。GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。每次运行交替清屏并读回 2,048 次。
 
 ### 与已安装版本并存的测试包
 

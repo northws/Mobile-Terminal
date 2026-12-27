@@ -55,6 +55,8 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                         if (wayland) activity?.window else null).also { view = it }
                 },
                 modifier = Modifier.fillMaxSize(), update = {
+                    it.winePad = tab.wineContainer?.let { id -> service.wineSessions.pad(id) }
+                    it.wineIme = tab.wineContainer?.let { id -> service.wineSessions.input(id) }
                     it.automaticIme = appearance.automaticIme
                     it.clipboardSync = appearance.clipboardSync
                     it.touchpad = touchpad

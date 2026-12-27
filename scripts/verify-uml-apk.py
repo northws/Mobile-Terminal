@@ -20,9 +20,17 @@ def sha256(stream):
 
 with ZipFile(apk) as package:
     package.getinfo('assets/generated/wine-pe.so')
+    with package.open('assets/generated/wine-tools.tar') as stream, tarfile.open(fileobj=stream, mode='r|') as tools:
+        files = {part.name.removeprefix('./') for part in tools if part.isfile()}
+        for driver in ('winewayland.so', 'system32/winewayland.drv', 'syswow64/winewayland.drv',
+                       'lib/libwayland-client.so.0', 'lib/libxkbcommon.so.0', 'mt-ime.exe',
+                       'lib/libvulkan_freedreno.so', 'lib/libvulkan.so.1', 'lib/libxcb-xfixes.so.0', 'winevulkan.so',
+                       'system32/mt-xinput.dll', 'syswow64/mt-xinput.dll'):
+            if driver not in files:
+                raise SystemExit('Missing Wine component: ' + driver)
     if b'X-Resource' not in package.read('lib/arm64-v8a/libxwayland.so'):
         raise SystemExit('Rebuild XWayland with XRes for Wine container identification')
-    if any(item.endswith(('.tzst', '/wine-winlator.zip')) for item in package.namelist()):
+    if any(item.endswith(('.tzst', '/wine-winlator.zip', '/wine-gpu.zip')) for item in package.namelist()):
         raise SystemExit('Do not bundle Winlator runtime archives in the APK')
     if not any(item.startswith('lib/arm64-v8a/libzstd-jni-') for item in package.namelist()):
         raise SystemExit('Wine installer is missing the Zstandard decoder')

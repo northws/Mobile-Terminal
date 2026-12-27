@@ -25,6 +25,89 @@ internal class WineRuntime(
     private val loader = File(context.applicationInfo.nativeLibraryDir, "libtawcroot.so")
     private val containers = File(base, "containers")
     private val prepare = Mutex()
+    private val tools = File(base, "tools")
+    private val gpu = File(base, "gpu-$revision")
+    private val profiles = java.util.concurrent.ConcurrentHashMap<File, WineProfile>()
+    private val toolsStamp by lazy { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString() }
+    fun gpuInstalled() = File(gpu, "turnip.json").isFile &&
+        listOf("system32", "syswow64").all { arch -> WineProfile(renderer = WineRenderer.VKD3D).dlls.all { File(gpu, "$arch/$it.dll").isFile } }
+
+    suspend fun installGpu(source: Uri?, progress: (Float) -> Unit) = withContext(Dispatchers.IO) {
+        installGpuArchive(source?.let { uri -> { context.contentResolver.openInputStream(uri) ?: throw IOException("无法读取 GPU 离线包") } }, progress)
+    }
+
+    suspend fun installGpuArchive(offline: (() -> InputStream)?, progress: (Float) -> Unit) = prepare.withLock {
+        if (gpuInstalled()) return@withLock
+        val stage = File(base, "install-gpu")
+        clean(stage)
+        val temp = File(stage, "gpu")
+        check(temp.mkdirs())
+        try {
+            val archive = WineArchive(listOf(BuildConfig.WINLATOR_DXVK, BuildConfig.WINLATOR_VKD3D).map(::WineAsset))
+            for (part in archive.receive(stage, offline?.invoke(), progress)) {
+                part.inputStream().buffered().use { extractLinuxTar(ZstdInputStream(it), temp) }
+            }
+            File(temp, "turnip.json").writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/opt/mt-tools/lib/libvulkan_freedreno.so","api_version":"1.4.363"}}""")
+            currentCoroutineContext().ensureActive()
+            clean(gpu)
+            Os.rename(temp.path, gpu.path)
+        } finally { clean(stage) }
+    }
+
+    private fun replaceFile(from: File, dest: File) {
+        val tmp = File(dest.parentFile, ".mt-${dest.name}.new")
+        from.copyTo(tmp, overwrite = true)
+        Os.rename(tmp.path, dest.path)
+    }
+
+    // Upgrade only our own driver files. Leave user prefixes and custom DLLs intact.
+    private suspend fun prepareTools() {
+        val marker = File(tools, ".version")
+        val unix = File(root, "opt/wine/lib/wine/x86_64-unix/winewayland.so")
+        if (marker.isFile && marker.readText() == toolsStamp && unix.isFile) return
+        val temp = File(base, "tools.new")
+        clean(temp)
+        check(temp.mkdirs())
+        context.assets.open("generated/wine-tools.tar").use { extractLinuxTar(it, temp) }
+        replaceFile(File(temp, "winewayland.so"), unix)
+        replaceFile(File(temp, "winevulkan.so"), File(unix.parentFile, "winevulkan.so"))
+        for ((arch, dir) in listOf("x86_64" to "system32", "i386" to "syswow64")) {
+            replaceFile(File(temp, "$dir/winewayland.drv"), File(root, "opt/wine/lib/wine/$arch-windows/winewayland.drv"))
+        }
+        for (name in listOf("opt/mt-tools", "opt/mt-gpu", "usr/share/warp-display", "usr/share/X11/xkb")) File(root, name).mkdirs()
+        clean(tools)
+        Os.rename(temp.path, tools.path)
+        marker.writeText(toolsStamp)
+    }
+
+    suspend fun configure(container: File, profile: WineProfile) = prepare.withLock {
+        check(!profile.gpu || gpuInstalled()) { "请先安装 GPU 组件" }
+        prepareTools()
+        val windows = File(container, "home/.wine/drive_c/windows")
+        replaceFile(File(tools, "mt-ime.exe"), File(windows, "mt-ime.exe"))
+        val enabled = profile.dlls.toSet()
+        val managed = WineProfile(renderer = WineRenderer.VKD3D, gamepad = true).dlls
+        for (arch in listOf("system32", "syswow64")) {
+            val dir = File(windows, arch)
+            val original = File(container, "original/$arch").apply { mkdirs() }
+            replaceFile(File(tools, "$arch/winewayland.drv"), File(dir, "winewayland.drv"))
+            for (dll in managed) {
+                val file = File(dir, "$dll.dll")
+                val backup = File(original, file.name)
+                // A backup exists until the atomic restore. Interrupted changes can be
+                // retried per DLL, including after the user selects another profile.
+                if (dll !in enabled) {
+                    if (backup.isFile) Os.rename(backup.path, file.path)
+                    continue
+                }
+                if (!backup.exists()) replaceFile(file, backup)
+                val source = if (dll in WineProfile.pads) File(tools, "$arch/mt-xinput.dll")
+                    else File(gpu, "$arch/$dll.dll")
+                replaceFile(source, file)
+            }
+        }
+        profiles[container] = profile
+    }
     override val home get() = File(base, "exchange")
     override fun installed() = File(root, ".ready").isFile && File(root, "usr/local/bin/box64").canExecute() &&
         File(root, "opt/wine/bin/wine").isFile && File(root, "home/xuser/.wine/user.reg").isFile
@@ -169,12 +252,18 @@ internal class WineRuntime(
 
     private fun command(fs: File, container: File?, args: List<String>, server: Boolean = false): ProcessBuilder {
         val cmd = mutableListOf(loader.path, "-s", "-r", fs.path)
+        val profile = container?.let { profiles[it] }
         fun bind(from: String, to: String) { cmd.addAll(listOf("-b", "$from:$to")) }
         for (path in listOf("/dev", "/proc", "/sys")) bind(path, path)
         if (container != null) {
             bind(File(container, "home").path, "/home/xuser")
             bind(File(container, "tmp").path, "/tmp")
-            bind(File(context.applicationInfo.dataDir, "share/xtmp/.X11-unix").path, "/tmp/.X11-unix")
+            if (profile?.display == WineDisplay.WAYLAND) {
+                bind(File(context.applicationInfo.dataDir, "share").path, "/usr/share/warp-display")
+                bind(File(context.filesDir, "xwayland/share/xkeyboard-config-2").path, "/usr/share/X11/xkb:ro")
+            } else bind(File(context.applicationInfo.dataDir, "share/xtmp/.X11-unix").path, "/tmp/.X11-unix")
+            if (profile != null) bind(tools.path, "/opt/mt-tools:ro")
+            if (profile?.gpu == true) bind(gpu.path, "/opt/mt-gpu:ro")
             // Give tawcroot a guest path for reverse lookup of open D: descriptors.
             bind(home.path, "/mnt/exchange")
             if (File("/system/fonts").isDirectory) bind("/system/fonts", "/system/fonts:ro")
@@ -186,13 +275,14 @@ internal class WineRuntime(
             environment().putAll(mapOf(
                 "HOME" to "/home/xuser", "USER" to "xuser", "LANG" to "C.UTF-8", "TMPDIR" to "/tmp",
                 "WINEPREFIX" to "/home/xuser/.wine", "PATH" to "/opt/wine/bin:/usr/local/bin:/usr/bin",
-                "LD_LIBRARY_PATH" to "/usr/lib", "LD_PRELOAD" to "/usr/lib/mt-pe.so",
+                "LD_LIBRARY_PATH" to "/opt/mt-tools/lib:/usr/lib", "LD_PRELOAD" to "/usr/lib/mt-pe.so",
                 "BOX64_LD_LIBRARY_PATH" to "/lib/x86_64-linux-gnu", "BOX64_LOG" to "0", "BOX64_NOBANNER" to "1",
                 // The Winlator libc expects a SysV SHM broker address. TAWC does not provide
                 // that broker. A missing socket lets Wine use ordinary X11 image transfer.
                 "ANDROID_SYSVSHM_SERVER" to "/tmp/.sysvshm", "BOX64_DYNACACHE" to "0", "BOX64_DYNAREC_NOHOSTEXT" to "lrcpc2",
-                "WINEDLLOVERRIDES" to "mscoree,mshtml,winemenubuilder.exe=", "WINEDEBUG" to "-all", "DISPLAY" to ":0",
+                "WINEDEBUG" to "-all",
             ))
+            environment().putAll((profile ?: WineProfile(sound = false)).environment())
         }
     }
 }

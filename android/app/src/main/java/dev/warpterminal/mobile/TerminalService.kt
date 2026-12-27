@@ -178,6 +178,9 @@ class TerminalService : Service() {
         val action = intent?.action
         when (action) {
             INSTALL -> install(intent.data)
+            WINE_GPU -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                wineSessions.installGpu(intent.data)
+            }
             WINE_APP -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 wineSessions.launch(intent.getIntExtra(WINE_ID, 1), intent.getStringExtra(APP_FILE), intent.data)
             }
@@ -689,6 +692,7 @@ class TerminalService : Service() {
     }
 
     private fun graphicsChanged() {
+        wineSessions.releaseIdle()
         restoreSelection()
         sessionEnded()
     }
@@ -756,6 +760,7 @@ class TerminalService : Service() {
     override fun onDestroy() {
         tabs.forEach(TerminalTab::terminate)
         retiring.forEach(TerminalTab::terminate)
+        wineSessions.dispose()
         graphics.dispose()
         scope.cancel()
         super.onDestroy()
@@ -763,6 +768,7 @@ class TerminalService : Service() {
 
     companion object {
         internal const val WINE_APP = "wine_app"
+        internal const val WINE_GPU = "wine_gpu"
         internal const val WINE_ID = "wine_id"
         internal const val INSTALL = "install"
         internal const val SHUTDOWN_UML = "shutdown_uml"

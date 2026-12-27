@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
-if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] || [[ $# -eq 2 && ${1:-} == --wine ]] ||
-        [[ $# -eq 2 && ${2:-} != --docker-via-adb && ${2:-} != --docker-hello && ${2:-} != --gpu && ${2:-} != --vulkan && ${2:-} != --turnip && ${2:-} != --media ]]; then
-    echo 'Usage: scripts/test-device [--wine | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
+if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] ||
+        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu)$ ]] ||
+        [[ ${1:-} == --uml && $# -eq 2 && ! $2 =~ ^--(docker-via-adb|docker-hello|gpu|vulkan|turnip|media)$ ]]; then
+    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -43,13 +44,30 @@ if [[ ${1:-} == --wine ]]; then
     if [[ ! -f "$archive" && -z ${WARP_WINE_ZIP:-} ]]; then bash "$root/scripts/pack-wine"; fi
     [[ -f "$archive" ]] || { echo "Wine ZIP not found: $archive" >&2; exit 1; }
     remote="/data/local/tmp/$package-wine-$$.zip"
-    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip' EXIT
-    "$adb" push "$archive" "$remote"
-    "$adb" shell "cat '$remote' | run-as $package sh -c 'mkdir -p files && cat > files/wine-test.zip'"
-    expected=$(sha256sum "$archive")
-    actual=$("$adb" shell run-as "$package" sha256sum files/wine-test.zip)
-    [[ ${expected%% *} == "${actual%% *}" ]] || { echo 'Wine test ZIP transfer failed.' >&2; exit 1; }
+    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip files/wine-gpu-test.zip files/mt-test.exe' EXIT
+    push_probe() {
+        local expected actual
+        "$adb" push "$1" "$remote"
+        "$adb" shell "cat '$remote' | run-as $package sh -c 'mkdir -p files && cat > files/$2'"
+        expected=$(sha256sum "$1")
+        actual=$("$adb" shell run-as "$package" sha256sum "files/$2")
+        [[ ${expected%% *} == "${actual%% *}" ]] || { echo "Wine transfer failed for $2" >&2; exit 1; }
+    }
+    push_probe "$archive" wine-test.zip
     args=(-e wine true -e class dev.warpterminal.mobile.WineSessionTest)
+    if [[ ${2:-} == --gpu || ${2:-} == --wayland-gpu ]]; then
+        gpu=${WARP_WINE_GPU_ZIP:-$artifacts/wine-gpu.zip}
+        if [[ ! -f $gpu && -z ${WARP_WINE_GPU_ZIP:-} ]]; then bash "$root/scripts/pack-wine" --gpu; fi
+        push_probe "$gpu" wine-gpu-test.zip
+        arch=${WARP_WINE_TEST_ARCH:-x86_64}
+        [[ $arch == x86_64 || $arch == i686 ]] || { echo 'Expected x86_64 or i686' >&2; exit 2; }
+        "$arch-w64-mingw32-gcc" -Wall -Werror -Os -s "$root/scripts/test-wine.c" -o "$artifacts/mt-test.exe" \
+            -ld3d11 -ld3d12 -ldxguid -lxinput -lwinmm
+        push_probe "$artifacts/mt-test.exe" mt-test.exe
+        args=(-e wineGpu true -e class dev.warpterminal.mobile.WineDeviceTest)
+    fi
+    if [[ ${2:-} == --wayland* ]]; then args+=(-e nativeWine true); fi
+    if [[ ${2:-} == --mixed ]]; then args+=(-e mixedWine true); fi
 elif [[ ${1:-} == --uml ]]; then
     args=(-e uml true -e class dev.warpterminal.mobile.UmlSessionTest)
     cpus=${WARP_TEST_UML_CPUS:-1}

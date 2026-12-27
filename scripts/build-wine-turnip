@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Linux/glibc KGSL ICD for the Winlator rootfs. Include both WSI platforms.
+source "$(dirname "$0")/common"
+work=$1
+stage=$2
+mesa=mesa-$UML_TURNIP_VERSION
+protocols=wayland-protocols-$WINE_PROTOCOLS_VERSION.tar.xz
+mkdir -p "$cache/virgl"
+fetch_source() {
+    local file=$1 sha=$2 url=$3
+    if ! echo "$sha  $file" | sha256sum --check --status 2>/dev/null; then
+        curl -fL --proto '=https' --retry 3 "$url" -o "$file.part"
+        echo "$sha  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+}
+cd "$work"
+fetch_source "$cache/virgl/$mesa.tar.xz" "$UML_TURNIP_SHA256" "https://archive.mesa3d.org/$mesa.tar.xz"
+[[ -f "$mesa/meson.build" ]] || tar xf "$cache/virgl/$mesa.tar.xz"
+fix="$root/upstream/mesa-wine-a840-clear.patch"
+if ! patch --dry-run --batch --force --reverse --fuzz=0 -d "$mesa" -p1 < "$fix" >/dev/null; then
+    patch --batch --forward --fuzz=0 -d "$mesa" -p1 < "$fix"
+fi
+mkdir -p "$mesa/subprojects/packagecache"
+fetch_source "$mesa/subprojects/packagecache/$protocols" "$WINE_PROTOCOLS_SHA256" \
+    "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/$WINE_PROTOCOLS_VERSION/downloads/$protocols"
+cat >linux.ini <<'EOF'
+[binaries]
+c = 'aarch64-linux-gnu-gcc'
+cpp = 'aarch64-linux-gnu-g++'
+ar = 'aarch64-linux-gnu-ar'
+strip = 'aarch64-linux-gnu-strip'
+pkg-config = 'pkg-config'
+[host_machine]
+system = 'linux'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+[properties]
+pkg_config_libdir = ['/usr/lib/aarch64-linux-gnu/pkgconfig','/usr/share/pkgconfig']
+EOF
+options=()
+if [[ -f tu/build.ninja ]]; then options+=(--reconfigure); fi
+meson setup "${options[@]}" tu "$mesa" --cross-file linux.ini --wrap-mode=nodownload \
+    -Dbuildtype=release -Dplatforms=wayland,x11 -Dfreedreno-kmds=kgsl -Dvulkan-drivers=freedreno \
+    -Dgallium-drivers= -Degl=disabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled \
+    -Dlibunwind=disabled -Dzstd=disabled -Dvalgrind=disabled -Dbuild-tests=false -Doptimization=2
+ninja -C tu -j"${WARP_JOBS:-8}" src/freedreno/vulkan/libvulkan_freedreno.so
+aarch64-linux-gnu-strip -o "$stage/lib/libvulkan_freedreno.so" tu/src/freedreno/vulkan/libvulkan_freedreno.so
+cp "$mesa/docs/license.rst" "$stage/licenses/Mesa"
+cp -L /usr/lib/aarch64-linux-gnu/libxcb-xfixes.so.0 "$stage/lib/"
+cp /usr/share/doc/libxcb-xfixes0/copyright "$stage/licenses/libxcb-xfixes0"
+# Winlator ships a Vulkan loader with X11 WSI only. Wine resolves both entry points.
+loader=/usr/lib/aarch64-linux-gnu/libvulkan.so.1
+for symbol in vkCreateWaylandSurfaceKHR vkGetPhysicalDeviceWaylandPresentationSupportKHR vkCreateXcbSurfaceKHR; do
+    aarch64-linux-gnu-nm -D "$loader" | grep -E " T $symbol$" >/dev/null || { echo "Vulkan loader lacks $symbol" >&2; exit 1; }
+done
+cp -L "$loader" "$stage/lib/"
+cp /usr/share/doc/libvulkan1/copyright "$stage/licenses/libvulkan1"

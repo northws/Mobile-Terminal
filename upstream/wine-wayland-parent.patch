@@ -1,0 +1,16 @@
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -256,3 +256,13 @@
+     xdg_toplevel_add_listener(surface->xdg_toplevel, &xdg_toplevel_listener, surface->hwnd);
++
++    /* Called under win_data_mutex. Associate owned dialogs before their
++     * first commit, so the compositor can place them in the owner's tab. */
++    if (!(NtUserGetWindowLongW(surface->hwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW))
++    {
++        HWND owner = NtUserGetWindowRelative(surface->hwnd, GW_OWNER);
++        struct wayland_win_data *data = owner ? wayland_win_data_get_nolock(owner) : NULL;
++        if (data && data->wayland_surface && data->wayland_surface->xdg_toplevel)
++            xdg_toplevel_set_parent(surface->xdg_toplevel, data->wayland_surface->xdg_toplevel);
++    }
+ 
+     if (process_name)

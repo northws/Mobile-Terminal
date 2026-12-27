@@ -35,6 +35,7 @@ class WineSessionTest {
         val input = File(context.filesDir, "wine-test.zip")
         val base = Files.createTempDirectory(context.filesDir.toPath(), "test-wine-").toFile()
         val wine = WineRuntime(context, base)
+        val native = InstrumentationRegistry.getArguments().getString("nativeWine") == "true"
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var next = 0
         val sessions = GraphicsSessions(context, LinuxEnvironment(context), scope, { ++next }, {}, {})
@@ -42,8 +43,10 @@ class WineSessionTest {
         try {
             wine.installArchive(if (input.isFile) ({ input.inputStream() }) else null) { _, _ -> }
             assertTrue(wine.installed())
-            withContext(Dispatchers.Main) { sessions.prepare(); sessions.activate() }
+            withContext(Dispatchers.Main) { sessions.prepare(enableX11 = !native); sessions.activate() }
             val first = wine.container(1)
+            val profile = WineProfile(if (native) WineDisplay.WAYLAND else WineDisplay.X11, sound = false)
+            wine.configure(first, profile)
             val report = File(base, "check.txt")
             val cmd = wine.run(first, listOf("cmd", "/c", "ver"), diagnostic = report)
             assertTrue(cmd.waitFor(40, TimeUnit.SECONDS))
@@ -51,6 +54,9 @@ class WineSessionTest {
             assertEquals(0, cmd.exitValue())
             assertTrue(output.contains("Microsoft Windows"))
             val second = wine.container(2)
+            val mixed = InstrumentationRegistry.getArguments().getString("mixedWine") == "true"
+            wine.configure(second, if (mixed) profile.copy(display = WineDisplay.WAYLAND) else profile)
+            val ime = if (!native) WineIme(wine, first, scope) else null
             lateinit var active: GraphicsView
             suspend fun open(container: File, vararg app: String): GraphicsTab {
                 val before = withContext(Dispatchers.Main) { sessions.tabs.toList() }
@@ -62,7 +68,10 @@ class WineSessionTest {
                             delay(100)
                         }
                         val window = sessions.tabs.first { it !in before }
-                        val view = GraphicsView(activity, window.windowId, false).apply { clipboardSync = false }
+                        val view = GraphicsView(activity, window.windowId, false).apply {
+                            clipboardSync = false
+                            if (container == first) wineIme = ime
+                        }
                         activity.setContentView(view)
                         view.requestFocus()
                         active = view
@@ -80,6 +89,7 @@ class WineSessionTest {
                         android.util.Log.i("WineTest", "pid=" + window.processId + " container=" + window.wineContainer +
                             " windows=" + sessions.tabs.size)
                         assertEquals(container.name.toInt(), window.wineContainer)
+                        if (native) assertTrue(me.phie.tawc.compositor.NativeBridge.nativeQueryState().orEmpty().contains("xwayland_running=false"))
                         window
                     }
                 }
@@ -118,7 +128,21 @@ class WineSessionTest {
                 assertEquals("ready", saved.readText())
                 keys(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_S, -KeyEvent.KEYCODE_S, -KeyEvent.KEYCODE_CTRL_LEFT)
                 withTimeout(6000) { while (saved.readText().trim() != "aready") delay(100) }
+                val unicode = File(wine.home, "Downloads/unicode.txt").apply {
+                    writeBytes(byteArrayOf(-1, -2) + "abc".toByteArray(Charsets.UTF_16LE))
+                }
                 close(c)
+                val chinese = open(first, notepad, """D:\Downloads\unicode.txt""")
+                withContext(Dispatchers.Main) {
+                    val connection = active.onCreateInputConnection(android.view.inputmethod.EditorInfo())
+                    assertTrue(connection.setComposingText("zhong", 1))
+                    assertTrue(connection.commitText("中文输入", 1))
+                }
+                delay(2300)
+                keys(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_S, -KeyEvent.KEYCODE_S, -KeyEvent.KEYCODE_CTRL_LEFT)
+                delay(800)
+                assertEquals("中文输入abc", unicode.readText(Charsets.UTF_16).trim())
+                close(chinese)
                 close(b)
                 assertEquals(listOf(a), sessions.tabs.toList())
                 close(a)
@@ -133,6 +157,7 @@ class WineSessionTest {
                 val manager = open(first, """C:\windows\system32\winefile.exe""", """C:\""")
                 close(manager)
             } finally {
+                ime?.close()
                 for (container in listOf(first, second)) wine.run(container, listOf("-k"), true).waitFor(10, TimeUnit.SECONDS)
             }
         } finally {
