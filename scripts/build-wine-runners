@@ -3,7 +3,7 @@
 source "$(dirname "$0")/common"
 work=$1/versions
 stage=$2
-mkdir -p "$work" "$stage/runners/"{WINE_1123,PROTON_1103,CACHY_1204}
+mkdir -p "$work" "$stage/runners/"{WINE_1123,PROTON_1103,GE_1120,CACHY_1204}
 cd "$work"
 fetch() {
     local file=$1 hash=$2 url=$3
@@ -59,6 +59,59 @@ make -C buildp -j"${WARP_JOBS:-8}" -o dlls/win32u/win32u.so -o dlls/ntdll/ntdll.
 strip -o "$stage/runners/PROTON_1103/winewayland.so" buildp/dlls/winewayland.drv/winewayland.so
 
 fetch cachy-src.tar.gz "$WINE_CACHY_SOURCE_SHA256" "https://codeload.github.com/CachyOS/wine-cachyos/tar.gz/$WINE_CACHY_WINE_REV"
-prepare "wine-cachyos-$WINE_CACHY_WINE_REV" cachy-src.tar.gz buildc wine-cachyos-epoll
+prepare "wine-cachyos-$WINE_CACHY_WINE_REV" cachy-src.tar.gz buildc wine-cachyos-epoll wine-proton-clipboard
 make -C buildc -j"${WARP_JOBS:-8}" server/wineserver
 strip -o "$stage/runners/CACHY_1204/wineserver" buildc/server/wineserver
+
+# Custom Proton packages ship different Unix drivers. Link each against its own
+# ntdll and win32u and use the core Wayland clipboard supported by Box64.
+custom_wayland() {
+    local target=$1 spec=$2 runner=$3 path bytes digest file base lib
+    IFS=, read -r path bytes digest <<<"$spec"
+    file=${path##*/}
+    base=${file%.tar.*}/files/lib/wine/x86_64-unix
+    fetch "$file" "$digest" "https://github.com/$path"
+    if [[ ! -f $target/.imports-$digest ]]; then
+        tar -xf "$file" -C "$target" "$base/ntdll.so" "$base/win32u.so"
+        for lib in win32u ntdll; do
+            install -m 755 "$target/$base/$lib.so" "$target/dlls/$lib/$lib.so"
+        done
+        touch "$target/.imports-$digest"
+    fi
+    make -C "$target" -j"${WARP_JOBS:-8}" -o dlls/win32u/win32u.so -o dlls/ntdll/ntdll.so dlls/winewayland.drv/winewayland.so
+    strip -o "$stage/runners/$runner/winewayland.so" "$target/dlls/winewayland.drv/winewayland.so"
+}
+fetch ge-src.tar.gz "$WINE_GE_SOURCE_SHA256" "https://codeload.github.com/ValveSoftware/wine/tar.gz/$WINE_GE_WINE_REV"
+fetch ge-patches.tar.gz "$WINE_GE_PATCHES_SHA256" "https://codeload.github.com/GloriousEggroll/proton-ge-custom/tar.gz/$WINE_GE_REV"
+# GE 11-20 changes the driver ABI from 108 to 111. Apply the upstream series
+# in protonprep-valve-staging.sh order, restricted to the driver and its headers.
+ge=ge-driver-$WINE_GE_REV
+if [[ ! -f $ge/.unpacked ]]; then
+    temp=$(mktemp -d "$work/ge.XXXXXXXX")
+    tar xf ge-src.tar.gz -C "$temp" --strip-components=1
+    tar xf ge-patches.tar.gz --wildcards '*/patches/wine-hotfixes/*'
+    hot=$work/proton-ge-custom-$WINE_GE_REV/patches/wine-hotfixes
+    (
+        cd "$temp"
+        export LC_ALL=C
+        sni_applied=
+        sni=$hot/em-fixups/0001-winewayland-add-SNI-tray-icons-and-native-context-me.patch
+        for change in "$hot"/wine-wayland/*.patch "$sni" "$hot"/wineland-child-rendering/*.patch "$hot"/em-fixups/*.patch; do
+            if [[ $change == "$sni" ]]; then
+                [[ -z ${sni_applied:-} ]] || continue
+                sni_applied=1
+            fi
+            git apply --no-index --allow-empty --whitespace=nowarn --include='dlls/winewayland.drv/*' \
+                --include='include/wine/gdi_driver.h' --include='include/wine/vulkan_driver.h' \
+                --include='include/wine/opengl_driver.h' --include='include/wine/hwnd_dmabuf.h' \
+                --include='server/protocol.def' --include='include/winternl.h' \
+                --include='include/Makefile.in' --include='include/ntuser.h' "$change"
+        done
+        grep -q '^#define WINE_GDI_DRIVER_VERSION 111$' include/wine/gdi_driver.h
+        touch .unpacked
+    )
+    mv "$temp" "$ge"
+fi
+prepare "$ge" ge-src.tar.gz buildge111 wine-proton-clipboard
+custom_wayland buildge111 "$WINE_RUNNER_GE" GE_1120
+custom_wayland buildc "$WINE_RUNNER_CACHY" CACHY_1204

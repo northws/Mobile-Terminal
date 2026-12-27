@@ -1,5 +1,16 @@
 # Mobile Terminal 验证记录
 
+## 2.0.1 定制 Proton 和滚动回归，2026-12-28
+
+本地 Release APK（versionCode 44，1,459,635,942 字节）通过 v3 签名、16 KiB 对齐和 95 项 Release 单元测试。沿用历史 Android Debug 证书，已从 2.0.0 覆盖安装，主机、传输文件和已安装 APK 的 SHA-256 均为 `0a7ccedac96948d804782c7186f9904ccc94254acb6f2d1e3151284b7da7d39b`。应用 UID 和 CE/DE 数据目录 inode 未变，未操作正式版容器。
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。独立测试包的主机和设备 SHA-256 均为 `394ce928afb6bb09301bbf26ca2d623c31c91cec3a09969080d1960f02900220`。本轮没有使用模拟器。
+
+- 修复前，GE 的原生 Wayland 重启测试有 5/6 次未显示窗口，CachyOS 曾出现 `plugplay.exe` 停止 40 秒的情况。构建从锁定的 GE 11-20 源码和补丁集取得版本 111 的驱动接口，分别链接 GE 和 CachyOS 原包的 `ntdll.so` 与 `win32u.so`。两个驱动使用 Box64 支持的核心剪贴板协议，避开 `ext_data_control_manager_v1` 回调。仅对同容器、未被调试且连续两次停在已知 Box64 启动状态的指定辅助进程尝试一次 SIGCONT。
+- 在独立包保留的三个容器内经 `WineRuntime.launch` 交替启动记事本。GE-Proton 11-20、Proton-CachyOS 11.0 20261204、Proton 11.0-3 各在原生 Wayland 和 XWayland 启动两次，12/12 通过窗口归属与 PixelCopy 绘制检查。未用用户应用或游戏验证。
+- Winlator Wine 10.10 的窗口测试在原生 Wayland 首次曾超时，随后原生 Wayland 连续两次、XWayland 两次通过。向真机视图注入 Android MotionEvent，Windows 程序收到四次 -0.25 合计 -120、横向 +120、双指分类 -120、直接触控和触控板模式各 +240 的滚轮消息。未手动操作实体键盘触控板。
+- 主机 95 项 JVM、7 项 Rust、PTY、UML、Xvfb、Electron 和 Chromium 检查通过。测试结束后卸载独立测试包及其测试 APK。
+
 ## beta 的 Wine 版本、驱动更新和双后端回归，2026-12-28
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）已覆盖安装 `dev.warpterminal.mobile.beta.preview`。本次预览 APK 为 1,494,896,187 字节，主机和设备上的 SHA-256 均为 `7f31656ea4cc5133c5436379c81a16e75e61e8f07f6cc1bd5d922bd82b9a834e`。升级前后的 Wine 偏好、三个原容器的 `user.reg` 和共享 D 盘的 Office 部署工具哈希相同。独立验证包、复制的离线介质和临时输入已清理。用户容器未安装 Office，未被切换运行时。

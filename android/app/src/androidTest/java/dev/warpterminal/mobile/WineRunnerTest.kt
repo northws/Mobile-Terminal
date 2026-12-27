@@ -29,7 +29,11 @@ class WineRunnerTest {
         sessions.wineOwner = wine::windowOwner
         try {
             wine.installArchive({ File(context.filesDir, "wine-test.zip").inputStream() }) { _, _ -> }
-            val version = WineRunner.WINE_1123
+            val version = when (args.getString("wineVariant")) {
+                "ge" -> WineRunner.GE_1120
+                "cachy" -> WineRunner.CACHY_1204
+                else -> WineRunner.WINE_1123
+            }
             val archive = File(context.filesDir, "mt-runner.tar.xz")
             val bad = runCatching { wine.installRunner(version, { byteArrayOf(1).inputStream() }) {} }
             assertTrue(bad.exceptionOrNull() is IllegalArgumentException)
@@ -63,7 +67,9 @@ class WineRunnerTest {
                 builds[type] = build.key
             }
             withContext(Dispatchers.Main) { sessions.prepare(); sessions.activate() }
-            for (display in WineDisplay.entries) {
+            val displays = if (version.customProton) listOf(WineDisplay.WAYLAND, WineDisplay.X11, WineDisplay.WAYLAND)
+                else WineDisplay.entries
+            for (display in displays) {
                 wine.configure(container, WineProfile(display = display, sound = false,
                     gl = if (display == WineDisplay.X11) WineGl.SOFTPIPE else WineGl.DEFAULT,
                     glBuild = builds.getValue(WineDriver.GL), turnipBuild = builds.getValue(WineDriver.TURNIP),
@@ -71,6 +77,9 @@ class WineRunnerTest {
                 try {
                     val process = wine.launch(container, listOf("C:\\windows\\system32\\notepad.exe"))
                     withContext(Dispatchers.Main) {
+                        val recovery = if (version.customProton) launch {
+                            wine.recoverProtonStartup(1) { process.isAlive && sessions.tabs.none { it.wineContainer == 1 } }
+                        } else null
                         val tab = withTimeout(45000) {
                             while (sessions.tabs.none { it.wineContainer == 1 && !it.pending && it.error == null }) {
                                 if (!process.isAlive) check(process.exitValue() == 0) { "Notepad exited ${process.exitValue()}" }
@@ -78,6 +87,7 @@ class WineRunnerTest {
                             }
                             sessions.tabs.first { it.wineContainer == 1 && !it.pending && it.error == null }
                         }
+                        recovery?.cancel()
                         val view = GraphicsView(activity, tab.windowId, false)
                         activity.setContentView(view)
                         verifyWineWindow(view)

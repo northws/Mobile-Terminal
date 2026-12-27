@@ -1,0 +1,34 @@
+package dev.warpterminal.mobile
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class WineInputTest {
+    @Test fun fractionsDoNotLeakAcrossAxesGesturesOrWindows() {
+        val a = WineWheel()
+        val b = WineWheel()
+        val events = mutableListOf<Pair<Float, Float>>()
+        val emit: (Float, Float) -> Unit = { v, h -> events.add(v to h) }
+        repeat(3) { a.move(-.25f, .5f, emit) }
+        b.move(-.25f, 0f, emit)
+        a.move(-.25f, -.5f, emit)
+        a.reset()
+        a.move(.75f, -.5f, emit)
+        a.move(Float.NaN, Float.POSITIVE_INFINITY, emit)
+        a.move(1.25f, 0f, emit)
+        assertEquals(listOf(0f to 1f, -1f to 0f, 2f to 0f), events)
+    }
+
+    @Test fun onlyStoppedUntracedBootstrapHelpersAreEligible() {
+        val loader = listOf("/usr/local/bin/box64", "/opt/wine/lib/wine/i386-unix/wine64")
+        val helper = loader + "C:\\windows\\system32\\plugplay.exe"
+        val status = "State:\tT (stopped)\nTracerPid:\t0\nThreads:\t1\nSigBlk:\tfffffffe3ffbfa17\n"
+        assertTrue(isStoppedWineHelper(helper, status))
+        assertFalse(isStoppedWineHelper(loader + "D:\\plugplay.exe", status))
+        assertFalse(isStoppedWineHelper(loader + "C:\\windows\\system32\\notepad.exe", status))
+        assertFalse(isStoppedWineHelper(helper, status.replace("T (stopped)", "S (sleeping)")))
+        assertFalse(isStoppedWineHelper(helper, status.replace("Pid:\t0", "Pid:\t10")))
+        assertFalse(isStoppedWineHelper(helper, status.replace("Threads:\t1", "Threads:\t2")))
+        assertFalse(isStoppedWineHelper(helper, status.substringBefore("SigBlk")))
+    }
+}

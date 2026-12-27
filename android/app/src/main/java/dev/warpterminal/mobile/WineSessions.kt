@@ -545,8 +545,16 @@ internal class WineSessions(
                 service.graphics.activate()
                 val process = start(id, args, directory)
                 message = null
+                val recovery = if (runner(id).customProton) launch {
+                    wine.recoverProtonStartup(id) {
+                        process.isAlive && !stopping(id) && service.graphics.tabs.none { it.wineContainer == id && it.error == null }
+                    }
+                } else null
                 val result = try { runInterruptible(Dispatchers.IO) { process.waitFor() } }
-                    finally { if (process.isAlive) process.destroy() }
+                finally {
+                    recovery?.cancel()
+                    if (process.isAlive) process.destroy()
+                }
                 if (result != 0) message = "容器 $id 启动失败（退出码 $result）"
             } catch (error: CancellationException) {
                 throw error

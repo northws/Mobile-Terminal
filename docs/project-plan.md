@@ -1,5 +1,11 @@
 # Warp 安卓原生终端项目计划
 
+## 2.0.1 的定制 Proton 与滚动验收
+
+- GE-Proton 11-20 和 Proton-CachyOS 11.0 20261204 的已有容器可交替使用原生 Wayland 和 XWayland 多次启动记事本，验证实际窗口内容。原版 Proton 11.0-3 作为对照。
+- 仅在定制 Proton 等待首个窗口时检查同一容器的启动辅助进程。跳过用户应用、有调试器的进程、其他容器和已复用的 PID。
+- 在两种显示后端验证 Windows 实际收到的纵横滚轮消息，覆盖小数增量、Android 14 双指滑动分类、屏幕直接触控和触控板模式。各窗口独立累计，手势结束时清零。
+
 ## v2.0.0 的 Wine 环境与 Windows 窗口
 
 两条显示路径共用 TAWC。容器可独立选择 Wine X11 驱动经无根 XWayland 显示，或用 `winewayland.drv` 直接连接 Wayland。以下为验收条件，已通过的项目以[验证记录](verification.md)为准。

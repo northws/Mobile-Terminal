@@ -3,6 +3,7 @@ package dev.warpterminal.mobile
 import android.content.Context
 import android.net.Uri
 import android.system.Os
+import android.system.OsConstants
 import com.github.luben.zstd.ZstdInputStream
 import java.io.File
 import java.io.IOException
@@ -440,6 +441,33 @@ internal class WineRuntime(
             if (id > 0 && runCatching { Files.isSameFile(fd.toPath(), File(containers, "$id/home").toPath()) }.getOrDefault(false)) return id
         }
         return null
+    }
+
+    // Some Box64 children stop before Wine installs its signal handlers. Only
+    // consider single-threaded bootstrap helpers from this exact bound prefix.
+    internal fun stoppedHelpers(id: Int): Set<WineHelper> = buildSet {
+        val uid = android.os.Process.myUid()
+        for (proc in File("/proc").listFiles().orEmpty()) {
+            val pid = proc.name.toIntOrNull() ?: continue
+            if (runCatching { Os.stat(proc.path).st_uid }.getOrNull() != uid) continue
+            val helper = stoppedHelper(proc, pid, id) ?: continue
+            add(helper)
+        }
+    }
+
+    private fun stoppedHelper(proc: File, pid: Int, id: Int): WineHelper? = runCatching {
+        val stat = File(proc, "stat").readText().substringAfterLast(") ")
+        if (!stat.startsWith("T ")) return null
+        val status = File(proc, "status").readText()
+        val args = File(proc, "cmdline").readText().split('\u0000')
+        if (!isStoppedWineHelper(args, status) || windowOwner(pid) != id) return null
+        // Field 22 is starttime, measured in clock ticks since boot.
+        WineHelper(pid, stat.split(' ')[19].toLong())
+    }.getOrNull()
+
+    internal fun resumeHelper(id: Int, helper: WineHelper): Boolean {
+        if (stoppedHelper(File("/proc/${helper.pid}"), helper.pid, id) != helper) return false
+        return runCatching { Os.kill(helper.pid, OsConstants.SIGCONT) }.isSuccess
     }
 
     // An implicit Wine desktop is terminated by the Winlator build after startup.

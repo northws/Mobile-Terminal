@@ -16,6 +16,8 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     waylandWindow: android.view.Window? = null) : SurfaceView(context), SurfaceHolder.Callback {
     private val refresh = waylandWindow?.let { UmlRefresh(this, it) }
     var automaticIme = false
+    var wineWindow = false
+    private val wheel = WineWheel()
     var wineIme: WineIme? = null
     var winePad: WinePad? = null
     @Volatile var wineFocused = false
@@ -98,9 +100,21 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private val scrollEnd = Runnable {
         if (scrolling) {
             scrolling = false
-            NativeBridge.nativeOnPointerEvent(windowId, 2, 0f, 0f, 0, false,
-                0f, 0f, true, true, android.os.SystemClock.uptimeMillis())
+            scroll(0f, 0f, true, android.os.SystemClock.uptimeMillis())
         }
+    }
+
+    // Wine's older Wayland driver only listens to axis_discrete. XWayland also
+    // needs wheel detents to produce buttons 4–7 for Windows applications.
+    private fun scroll(vertical: Float, horizontal: Float, stop: Boolean, time: Long) {
+        if (wineWindow) {
+            if (stop) return wheel.reset()
+            wheel.move(vertical, horizontal) { v, h ->
+                NativeBridge.nativeOnPointerEvent(windowId, 2, 0f, 0f, 0, false,
+                    v, h, false, false, time)
+            }
+        } else NativeBridge.nativeOnPointerEvent(windowId, 2, 0f, 0f, 0, false,
+            vertical, horizontal, true, stop, time)
     }
 
     private fun reportMouse() {
@@ -119,9 +133,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     private val gestures = GraphicsTouch(this,
         touch = { action, id, x, y, time -> NativeBridge.nativeOnTouchEvent(windowId, action, id, x, y, time) },
         point = ::point,
-        axis = { v, h, stop, time ->
-            NativeBridge.nativeOnPointerEvent(windowId, 2, 0f, 0f, 0, false, v, h, true, stop, time)
-        },
+        axis = ::scroll,
         contextClick = { x, y, time ->
             point(x, y, time)
             for (pressed in listOf(true, false)) {
@@ -137,6 +149,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     private fun cancelInput() {
         gestures.cancel()
+        wheel.reset()
         cursor.hide()
         removeCallbacks(scrollEnd)
         scrollEnd.run()
@@ -330,7 +343,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     override fun onHoverEvent(event: MotionEvent): Boolean =
         if (ready && NativeBridge.isAttached(this) && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-            pointer(event)
+            if (event.isTouchpadScroll()) fingerScroll(event) else pointer(event)
         } else super.onHoverEvent(event)
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
@@ -359,8 +372,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         removeCallbacks(scrollEnd)
         if (horizontal != 0f || vertical != 0f) {
             scrolling = true
-            NativeBridge.nativeOnPointerEvent(windowId, 2, event.x, event.y, 0, false,
-                -vertical / detent, horizontal / detent, true, false, event.eventTime)
+            scroll(-vertical / detent, horizontal / detent, false, event.eventTime)
         }
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             scrollEnd.run()
@@ -379,14 +391,15 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
             val pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
                 event.device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true ||
                 event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
-            if (pad) {
+            val v = event.totalAxis(MotionEvent.AXIS_VSCROLL)
+            val h = event.totalAxis(MotionEvent.AXIS_HSCROLL)
+            if (pad || wineWindow) {
                 scrolling = true
                 removeCallbacks(scrollEnd)
-                postDelayed(scrollEnd, 100)
-            }
-            NativeBridge.nativeOnPointerEvent(windowId, 2, event.x, event.y, 0, false,
-                event.getAxisValue(MotionEvent.AXIS_VSCROLL), event.getAxisValue(MotionEvent.AXIS_HSCROLL),
-                pad, false, event.eventTime)
+                postDelayed(scrollEnd, 160)
+                scroll(v, h, false, event.eventTime)
+            } else NativeBridge.nativeOnPointerEvent(windowId, 2, event.x, event.y, 0, false,
+                v, h, false, false, event.eventTime)
             return true
         }
         val next = when (event.actionMasked) {

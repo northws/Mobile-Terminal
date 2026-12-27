@@ -1,0 +1,17 @@
+--- a/dlls/winewayland.drv/wayland.c
++++ b/dlls/winewayland.drv/wayland.c
+@@ -277,6 +277,5 @@
+     else if (strcmp(interface, "ext_data_control_manager_v1") == 0)
+     {
+-        process_wayland.ext_data_control_manager_v1 =
+-            wl_registry_bind(registry, id, &ext_data_control_manager_v1_interface, 1);
++        /* Box64 0.4.4 only wraps the core wl_data_device listeners. */
+     }
+     else if (strcmp(interface, "wl_data_device_manager") == 0)
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -1019,3 +1019,3 @@
+     scrolllock = xkb_state_mod_name_is_active(keyboard->xkb_state,
+-                                              XKB_VMOD_NAME_SCROLL,
++                                              "ScrollLock",
+                                               XKB_STATE_MODS_LOCKED) > 0;

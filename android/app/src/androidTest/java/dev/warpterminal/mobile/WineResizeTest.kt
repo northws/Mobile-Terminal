@@ -61,6 +61,7 @@ class WineResizeTest {
                     assertTrue(pid > 0)
                     fun attach(detached: Boolean, scale: WineScale) = GraphicsView(activity, tab.windowId, detached).apply {
                         clipboardSync = false
+                        wineWindow = true
                         wineScale = scale
                         root.addView(this, FrameLayout.LayoutParams(1000, 730))
                         requestFocus()
@@ -115,6 +116,7 @@ class WineResizeTest {
                         records("click ").last().trim()
                     }
                     assertEquals("click 1", hit)
+                    checkScroll(view) { records("wheel ").map { it.trim() } }
                     root.removeView(view)
                     view = attach(false, WineScale.P125)
                     verify(1080, 750)
@@ -127,6 +129,76 @@ class WineResizeTest {
         } finally {
             withContext(Dispatchers.Main) { sessions.dispose(); scope.cancel(); activity.finish() }
             Files.walk(base.toPath()).use { it.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    private suspend fun checkScroll(view: GraphicsView, records: suspend () -> List<String>) {
+        val down = SystemClock.uptimeMillis()
+        fun coords(x: Float, y: Float) = MotionEvent.PointerCoords().also { it.x = x; it.y = y; it.pressure = 1f }
+        fun send(action: Int, source: Int, vararg points: MotionEvent.PointerCoords) {
+            val props = Array(points.size) { index -> MotionEvent.PointerProperties().apply {
+                id = index
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            } }
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, points.size, props,
+                points, 0, 0, 1f, 1f, 0, 0, source, 0)
+            try {
+                assertTrue(if (action == MotionEvent.ACTION_SCROLL) view.dispatchGenericMotionEvent(event)
+                    else view.dispatchTouchEvent(event))
+            } finally { event.recycle() }
+        }
+        suspend fun expect(line: String) {
+            val ok = withTimeoutOrNull(3000) {
+                while (line !in records()) delay(50)
+                true
+            }
+            assertTrue("Missing $line, got ${records()}", ok == true)
+        }
+        val x = view.width / 2f
+        val y = view.height / 2f
+        // Android keyboard touchpads can emit a series of fractional mouse axes.
+        repeat(4) {
+            send(MotionEvent.ACTION_SCROLL, InputDevice.SOURCE_MOUSE, coords(x, y).apply {
+                setAxisValue(MotionEvent.AXIS_VSCROLL, -.25f)
+            })
+        }
+        expect("wheel v -120")
+        send(MotionEvent.ACTION_SCROLL, InputDevice.SOURCE_TOUCHPAD, coords(x, y).apply {
+            setAxisValue(MotionEvent.AXIS_HSCROLL, 1f)
+        })
+        expect("wheel h 120")
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            val before = records().size
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) {
+                val event = checkNotNull(MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+                    arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }),
+                    arrayOf(coords(x, y).apply {
+                        if (action == MotionEvent.ACTION_MOVE) setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 15f * view.resources.displayMetrics.density)
+                    }), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, view.display.displayId,
+                    0, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE))
+                assertTrue(event.isTouchpadScroll())
+                assertTrue(view.onGenericMotionEvent(event))
+                event.recycle()
+            }
+            withTimeout(3000) { while ("wheel v -120" !in records().drop(before)) delay(50) }
+        }
+        for (relative in listOf(false, true)) {
+            view.touchpad = relative
+            val before = records().size
+            val screen = InputDevice.SOURCE_TOUCHSCREEN
+            val offset = 36f * view.resources.displayMetrics.density
+            send(MotionEvent.ACTION_DOWN, screen, coords(x, y))
+            send(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), screen, coords(x, y), coords(x + 80, y))
+            send(MotionEvent.ACTION_MOVE, screen, coords(x, y + offset), coords(x + 80, y + offset))
+            send(MotionEvent.ACTION_POINTER_UP or (1 shl 8), screen, coords(x, y + offset), coords(x + 80, y + offset))
+            send(MotionEvent.ACTION_UP, screen, coords(x, y + offset))
+            // Wine may coalesce the two detents into one WM_MOUSEWHEEL of +240.
+            val received = withTimeoutOrNull(3000) {
+                while (records().drop(before).filter { it.startsWith("wheel v ") }
+                        .sumOf { it.substringAfterLast(' ').toInt() } != 240) delay(50)
+                true
+            }
+            assertTrue("Two fingers, touchpad=$relative, before=$before, received ${records()}", received == true)
         }
     }
 

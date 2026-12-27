@@ -34,6 +34,8 @@ Wine 与 tawcroot、UML 并列，首次使用无需安装 Debian。升级正式�
 
 Proton 系列沿用应用自己的前缀管理和图形组件。没有运行 Steam、Proton 启动脚本、游戏专用修复脚本或反作弊服务。请单独验证目标程序。
 
+从 2.0.0 升级后，首次启动 GE-Proton 或 Proton-CachyOS 时会自动更新对应的 Wayland 驱动，已安装的运行时和容器可以继续使用。键盘触控板的细小滚动会按窗口累积到整格，屏幕双指滑动在直接触控和触控板模式下均可滚动。
+
 先保存工作并关闭目标容器。首次启用新版本时可以联网获取或点「导入离线归档并启用」。切换已有容器前会创建快照，在副本中替换 Wine 系统模块。请额外预留约两份容器空间和运行时解压空间。遇到兼容性问题可用「快照」恢复原前缀及版本。共享 D 盘和运行时文件不在快照内。其他容器可以继续运行。
 
 在「容器设置 → 图形」选择驱动。设置自动保存，下次启动生效。
@@ -345,6 +347,8 @@ bash scripts/pack-wine --runner ge
 bash scripts/pack-wine --runner cachy
 bash scripts/pack-wine --drivers
 bash scripts/test-device --wine --runner
+bash scripts/test-device --wine --ge
+bash scripts/test-device --wine --cachy
 bash scripts/test-device --wine --library
 bash scripts/test-device --wine
 bash scripts/test-device --wine --wayland

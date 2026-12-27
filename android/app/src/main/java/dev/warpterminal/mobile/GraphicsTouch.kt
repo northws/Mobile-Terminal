@@ -89,13 +89,19 @@ internal class GraphicsTouch(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 view.removeCallbacks(longPress)
-                if ((mode == Mode.TAP || relative && mode == Mode.DRAG && !moved) && e.pointerCount == 2) {
+                // The first finger can move beyond slop before the second lands.
+                // Release its drag before switching to the two-finger gesture.
+                if ((mode == Mode.TAP || mode == Mode.DRAG) && e.pointerCount == 2) {
+                    if (!relative && mode == Mode.DRAG) {
+                        val i = e.findPointerIndex(first)
+                        if (i >= 0) touch(MotionEvent.ACTION_UP, first, e.getX(i), e.getY(i), time)
+                    }
                     if (held) relativeButton(MotionEvent.BUTTON_PRIMARY, false, time)
                     held = false
                     centerX = (e.x + e.getX(1)) / 2
                     centerY = (e.y + e.getY(1)) / 2
                     span = hypot(e.x - e.getX(1), e.y - e.getY(1))
-                    pairTap = !moved
+                    pairTap = mode == Mode.TAP && !moved
                     mode = Mode.PAIR
                 } else if (mode == Mode.PAIR || mode == Mode.SCROLL) {
                     cancel(time)
