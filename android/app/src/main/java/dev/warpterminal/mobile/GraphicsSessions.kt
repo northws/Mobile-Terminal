@@ -50,6 +50,7 @@ internal data class LinuxApp(val id: String, val name: String, val desktopFile: 
 }
 
 internal class GraphicsTab(val id: Int, val windowId: String, name: String, waiting: Boolean) {
+    var wineContainer by mutableStateOf<Int?>(null)
     var title by mutableStateOf(name)
     var pending by mutableStateOf(waiting)
     var error by mutableStateOf<String?>(null)
@@ -95,6 +96,8 @@ internal class GraphicsSessions(
     private var checkChromium = false
     private var probe: ProbeWindow? = null
     val activeCount get() = tabs.count { it.error == null }
+    val linuxCount get() = tabs.count { it.error == null && it.wineContainer == null }
+    var wineOwner: (Int) -> Int? = { null }
 
     private class ProbeWindow(val id: String) {
         var firstFrame = false
@@ -551,6 +554,7 @@ internal class GraphicsSessions(
             desktopId = info?.desktopId
             iconPath = info?.iconPath
             processId = info?.processId ?: 0
+            wineContainer = wineOwner(processId)
         }
         tabs.add(tab)
         if (BuildConfig.DEBUG && !allowX11) scope.launch(Dispatchers.IO) {
@@ -588,6 +592,9 @@ internal class GraphicsSessions(
             if (iconPath != null) tab.iconPath = iconPath
             if (tab.desktopId == null) tab.desktopId = desktopId
             if (tab.processId == 0) tab.processId = processId
+            if (tab.wineContainer == null || tab.wineContainer == 0) {
+                wineOwner(processId)?.let { tab.wineContainer = it }
+            }
         }
     }
 

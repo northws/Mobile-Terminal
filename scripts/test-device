@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
-if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml ]] ||
+if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] || [[ $# -eq 2 && ${1:-} == --wine ]] ||
         [[ $# -eq 2 && ${2:-} != --docker-via-adb && ${2:-} != --docker-hello && ${2:-} != --gpu && ${2:-} != --vulkan && ${2:-} != --turnip && ${2:-} != --media ]]; then
-    echo 'Usage: scripts/test-device [--uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
+    echo 'Usage: scripts/test-device [--wine | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -37,7 +37,20 @@ run_gradle --no-daemon "${gradle_args[@]}" :app:assembleDebugAndroidTest
 "$adb" install -r -t "$root/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 runner=("$adb" shell am instrument -w -r)
 args=()
-if [[ ${1:-} == --uml ]]; then
+if [[ ${1:-} == --wine ]]; then
+    # No files from a live installation are used by the test.
+    archive=${WARP_WINE_ZIP:-$artifacts/wine-winlator.zip}
+    if [[ ! -f "$archive" && -z ${WARP_WINE_ZIP:-} ]]; then bash "$root/scripts/pack-wine"; fi
+    [[ -f "$archive" ]] || { echo "Wine ZIP not found: $archive" >&2; exit 1; }
+    remote="/data/local/tmp/$package-wine-$$.zip"
+    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip' EXIT
+    "$adb" push "$archive" "$remote"
+    "$adb" shell "cat '$remote' | run-as $package sh -c 'mkdir -p files && cat > files/wine-test.zip'"
+    expected=$(sha256sum "$archive")
+    actual=$("$adb" shell run-as "$package" sha256sum files/wine-test.zip)
+    [[ ${expected%% *} == "${actual%% *}" ]] || { echo 'Wine test ZIP transfer failed.' >&2; exit 1; }
+    args=(-e wine true -e class dev.warpterminal.mobile.WineSessionTest)
+elif [[ ${1:-} == --uml ]]; then
     args=(-e uml true -e class dev.warpterminal.mobile.UmlSessionTest)
     cpus=${WARP_TEST_UML_CPUS:-1}
     memory=${WARP_TEST_UML_MEMORY_MIB:-2048}
@@ -74,6 +87,8 @@ if grep -Eq 'Process crashed|INSTRUMENTATION_FAILED|FAILURES!!!' "$artifacts/dev
 fi
 if [[ ${1:-} == --uml ]]; then
     grep -Fq 'umlStage=verified' "$artifacts/device-test.txt"
+    grep -Fq 'OK (1 test)' "$artifacts/device-test.txt"
+elif [[ ${1:-} == --wine ]]; then
     grep -Fq 'OK (1 test)' "$artifacts/device-test.txt"
 else
     grep -q 'OK (' "$artifacts/device-test.txt"

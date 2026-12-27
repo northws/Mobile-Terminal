@@ -132,7 +132,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     }
 
     init {
-        contentDescription = "Linux 图形窗口"
+        contentDescription = "图形窗口"
         isFocusableInTouchMode = true
         holder.addCallback(this)
     }

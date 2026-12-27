@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
 
 private enum class Section(val label: String, val icon: ImageVector) {
     Appearance("外观与输入", Icons.Default.Edit),
-    Linux("Linux 环境", Icons.Default.Home),
+    Linux("运行环境", Icons.Default.Home),
     Resources("资源与磁盘", Icons.Default.Build),
     Ports("端口映射", Icons.Default.Share),
     Gpu("图形与显示", Icons.Default.PlayArrow),
@@ -55,7 +55,8 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
         when (it) {
             Section.Resources, Section.Ports -> backend == LinuxBackendChoice.UML
             Section.Apps -> backend == LinuxBackendChoice.TAWCROOT
-            Section.Gpu, Section.Linux -> backend != null
+            Section.Gpu -> backend != null && backend != LinuxBackendChoice.WINE
+            Section.Linux -> backend != null
             else -> true
         }
     }
@@ -133,7 +134,7 @@ private fun EnvironmentSettings(service: TerminalService, installGraphics: () ->
     var target by rememberSaveable { mutableStateOf<LinuxBackendChoice?>(null) }
     target?.let { backend ->
         AlertDialog(onDismissRequest = { target = null }, title = { Text("切换到 ${backend.label}？") },
-            text = { Text("切换将关闭当前会话及服务。请先保存工作，两个环境的文件将分别保留。") },
+            text = { Text("切换将关闭当前会话及服务。请先保存工作，各环境的文件将分别保留。") },
             confirmButton = { TextButton(onClick = { target = null; service.closeAndSwitch(backend) }) { Text("关闭并切换") } },
             dismissButton = { TextButton(onClick = { target = null }) { Text("取消") } })
     }
@@ -146,12 +147,13 @@ private fun EnvironmentSettings(service: TerminalService, installGraphics: () ->
             supportingContent = { Text(when {
                 !supported -> "此设备不支持 UML"
                 item == LinuxBackendChoice.UML -> "独立内核与 Docker"
+                item == LinuxBackendChoice.WINE -> "Windows 应用 · 切换环境后继续运行"
                 else -> "共享 Android 内核"
             }) },
             leadingContent = { RadioButton(selected, onClick = null, enabled = enabled) },
             modifier = Modifier.selectable(selected, enabled, Role.RadioButton) {
                 if (!selected) {
-                    if (service.tabs.any { !it.exited } || graphics.activeCount > 0 || service.uml.running()) target = item
+                    if (service.tabs.any { !it.exited } || graphics.linuxCount > 0 || service.uml.running()) target = item
                     else service.switchBackend(item)
                 }
             })
@@ -169,6 +171,8 @@ private fun EnvironmentSettings(service: TerminalService, installGraphics: () ->
         ListItem(headlineContent = { Text(if (uml.running()) "UML 正在运行" else "UML 已关机") },
             supportingContent = { Text("${uml.resources.cpus} 核 · ${uml.resources.memoryMiB} MiB · ${uml.resources.diskGiB} GiB 磁盘") })
         if (uml.running()) ShutdownAction(service, shutdownUml)
+    } else if (service.backendChoice == LinuxBackendChoice.WINE) {
+        Notice("Wine 10.10 · Box64 0.4.4 · XWayland。切换到 Debian 后，Windows 应用继续在后台运行。")
     } else {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (service.needsSudo) OutlinedButton(onClick = installSudo, enabled = !service.installingSudo) {
@@ -185,7 +189,7 @@ private fun EnvironmentSettings(service: TerminalService, installGraphics: () ->
 @Composable
 private fun ShutdownAction(service: TerminalService, shutdown: () -> Unit) {
     val state = service.shutdownState
-    val windows = service.graphics.activeCount
+    val windows = service.graphics.linuxCount
     if (state.pending) {
         LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         Notice(state.message)

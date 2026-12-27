@@ -1,0 +1,73 @@
+--- a/compositor/src/xwayland.rs
++++ b/compositor/src/xwayland.rs
+@@ -619,7 +619,7 @@
+             .user_data()
+             .insert_if_missing(|| PendingHost(std::cell::RefCell::new(Some(assignment.host.clone()))));
+         self.update_host_window_metadata(
+-            &assignment.host, window.title(), window.class(), window.pid().map(|pid| pid as i32),
++            &assignment.host, window.title(), window.class(), local_x11_pid(&window),
+         );
+         self.toplevels_changed = true;
+         if assignment.spawn_activity {
+@@ -634,7 +634,7 @@
+             .user_data()
+             .insert_if_missing(|| PendingHost(std::cell::RefCell::new(Some(assignment.host.clone()))));
+         self.update_host_window_metadata(
+-            &assignment.host, window.title(), window.class(), window.pid().map(|pid| pid as i32),
++            &assignment.host, window.title(), window.class(), local_x11_pid(&window),
+         );
+         self.toplevels_changed = true;
+         if assignment.spawn_activity {
+@@ -679,7 +679,7 @@
+             return;
+         };
+         self.update_host_window_metadata(
+-            &host, window.title(), window.class(), window.pid().map(|pid| pid as i32),
++            &host, window.title(), window.class(), local_x11_pid(&window),
+         );
+     }
+ 
+@@ -848,6 +848,23 @@
+ /// `state.desktop`.
+ pub struct PendingHost(pub std::cell::RefCell<Option<ActivityId>>);
+ 
++// Wine reports a Windows process id in _NET_WM_PID. XRes identifies the
++// local Unix peer instead. Cache per X11 surface, never per app or title.
++struct LocalClientPid(i32);
++
++fn local_x11_pid(surface: &X11Surface) -> Option<i32> {
++    if let Some(pid) = surface.user_data().get::<LocalClientPid>() {
++        return Some(pid.0);
++    }
++    if let Ok(pid) = surface.get_client_pid() {
++        if pid > 0 && pid <= i32::MAX as u32 {
++            surface.user_data().insert_if_missing(|| LocalClientPid(pid as i32));
++            return Some(pid as i32);
++        }
++    }
++    surface.pid().map(|pid| pid as i32)
++}
++
+ /// Match a mapping X11 root window to a reserved launch: by the session of
+ /// its `_NET_WM_PID` (the Wayland client is Xwayland, so credentials don't
+ /// help), else by WM_CLASS.
+@@ -855,7 +872,7 @@
+     if state.pending_launches.is_empty() || surface.is_transient_for().is_some() {
+         return None;
+     }
+-    if let Some(host) = surface.pid().and_then(|pid| state.claim_launch_for_pid(pid as i32)) {
++    if let Some(host) = local_x11_pid(surface).and_then(|pid| state.claim_launch_for_pid(pid)) {
+         return Some(host);
+     }
+     state.claim_launch_for_app_id(&surface.class())
+--- a/scripts/build-xwayland.sh
++++ b/scripts/build-xwayland.sh
+@@ -595,7 +595,7 @@
+         -Ddri3=false \
+         -Ddrm=false \
+         -Dglx=false \
+-        -Dxres=false \
++        -Dxres=true \
+         -Dxv=false \
+         -Dxinerama=false \
+         -Dxf86bigfont=false \

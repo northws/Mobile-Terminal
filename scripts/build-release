@@ -22,6 +22,7 @@ fi
     cmp ../upstream.txt "$root/upstream/revisions.env"
 )
 bash "$root/scripts/build-backend"
+bash "$root/scripts/build-wine"
 run_gradle "$@" :app:clean :app:testReleaseUnitTest :app:assembleRelease
 unsigned=$root/android/app/build/outputs/apk/release/app-release-unsigned.apk
 apk=$artifacts/mobile-terminal-arm64-release.apk

@@ -206,12 +206,13 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     val activity = LocalContext.current as Activity
     val graphics = service.graphics
     val tawcBackend = service.backendChoice == LinuxBackendChoice.TAWCROOT
+    val wineBackend = service.backendChoice == LinuxBackendChoice.WINE
     val ready = service.installation == Installation.Ready
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var requestedNotifications by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(service.backendChoice) {
         if (android.os.Build.VERSION.SDK_INT >= 33 && !requestedNotifications &&
-            service.backendChoice == LinuxBackendChoice.UML &&
+            (wineBackend || service.backendChoice == LinuxBackendChoice.UML) &&
             activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
                 android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestedNotifications = true
@@ -254,7 +255,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     var apps by remember(service.backendChoice) { mutableStateOf<List<LinuxApp>?>(null) }
     var scanError by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    val scanning = ready && (dock || (tawcBackend && settings))
+    val scanning = ready && !wineBackend && (dock || (tawcBackend && settings))
     LaunchedEffect(scanning, ready, service.backendChoice, service.umlRunning, graphics.installRevision, refresh) {
         if (!scanning) return@LaunchedEffect
         if (!tawcBackend) {
@@ -335,9 +336,9 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
             Installation.Absent -> if (service.backendChoice == null) {
                 EnvironmentPicker(service.uml) { choice, resources ->
                     service.chooseBackend(choice, resources)
-                    start(Intent(TerminalService.INSTALL))
+                    if (choice != LinuxBackendChoice.WINE) start(Intent(TerminalService.INSTALL))
                 }
-            } else InstallCard(
+            } else if (wineBackend) WineInstall(null, start) else InstallCard(
                 if (service.backendChoice == LinuxBackendChoice.UML) "离线安装 UML Debian" else "在手机上安装 Debian",
                 if (service.backendChoice == LinuxBackendChoice.UML) {
                     "从安装包创建独立磁盘，无需联网。"
@@ -349,14 +350,15 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 if (state.percent != null) LinearProgressIndicator(progress = { state.percent }, Modifier.fillMaxWidth())
                 else LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            is Installation.Failed -> InstallCard("安装未完成", state.message, "重试") {
+            is Installation.Failed -> if (wineBackend) WineInstall(state.message, start) else InstallCard("安装未完成", state.message, "重试") {
                 start(Intent(TerminalService.INSTALL))
             }
             Installation.Ready -> {
                 if (dock) {
                     if (service.interrupted) Text("上次会话已结束", Modifier.padding(horizontal = 16.dp))
                     service.sudoInstallError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-                    Dock(apps, scanError, { refresh++ }, graphics, if (tawcBackend) null else service.uml,
+                    if (wineBackend) WineDock(service, start, Modifier.weight(1f))
+                    else Dock(apps, scanError, { refresh++ }, graphics, if (tawcBackend) null else service.uml,
                         service.tabs.size < TerminalService.MAX_TABS,
                         builtin = { item ->
                             when (item) {
@@ -578,8 +580,8 @@ private fun EnvironmentPicker(uml: UmlEnvironment, choose: (LinuxBackendChoice, 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("选择 Linux 环境", style = MaterialTheme.typography.headlineMedium)
-            Text("两个环境独立保存，可在设置中切换。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("选择运行环境", style = MaterialTheme.typography.headlineMedium)
+            Text("三个环境分别保存数据，可在设置中切换。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             for (backend in LinuxBackendChoice.entries) {
                 val umlChoice = backend == LinuxBackendChoice.UML
                 val enabled = !umlChoice || umlSupported()
@@ -595,6 +597,7 @@ private fun EnvironmentPicker(uml: UmlEnvironment, choose: (LinuxBackendChoice, 
                             Text(backend.label, style = MaterialTheme.typography.titleMedium)
                             Text(when {
                                 !enabled -> "需要 ARM64 Android 11 及以上和 4 或 16 KiB 系统页"
+                                backend == LinuxBackendChoice.WINE -> "Windows 应用 · 独立容器 · XWayland"
                                 umlChoice -> "离线安装 · 独立内核 · 支持 Docker"
                                 else -> "联网安装 · 轻量终端 · 多标签"
                             }, style = MaterialTheme.typography.bodyMedium)
@@ -609,8 +612,8 @@ private fun EnvironmentPicker(uml: UmlEnvironment, choose: (LinuxBackendChoice, 
                 }
             } else {
                 Button(enabled = selected != null, modifier = Modifier.fillMaxWidth(),
-                    onClick = { choose(LinuxBackendChoice.TAWCROOT, uml.resources) }) {
-                    Text(if (selected == null) "选择后继续" else "安装 tawcroot Debian")
+                    onClick = { selected?.let { choose(it, uml.resources) } }) {
+                    Text(selected?.let { "安装 " + it.label } ?: "选择后继续")
                 }
             }
         }
@@ -872,9 +875,14 @@ private fun BlockCard(block: CommandBlock) {
 }
 
 @Composable
-private fun FileActions(linux: LinuxRuntime, notices: SnackbarHostState, visible: Boolean) {
+private fun FileActions(runtime: RuntimeEnvironment, notices: SnackbarHostState, visible: Boolean) {
     val context = LocalContext.current
-    val exchange = remember(linux) { FileExchange(context.contentResolver, linux.home) }
+    val exchange = remember(runtime) { FileExchange(context.contentResolver, runtime.home) }
+    val root = when (runtime) {
+        is WineRuntime -> "D:"
+        is UmlEnvironment -> "/host"
+        else -> "~"
+    }
     val scope = rememberCoroutineScope()
     var browse by rememberSaveable { mutableStateOf(false) }
     var exportPath by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -901,7 +909,7 @@ private fun FileActions(linux: LinuxRuntime, notices: SnackbarHostState, visible
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) launchTransfer {
             val imported = exchange.import(uri)
-            "已导入 ${if (linux is UmlEnvironment) imported.replaceFirst("~/", "/host/") else imported}"
+            "已导入 ${imported.replaceFirst("~", root)}"
         }
     }
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -917,13 +925,13 @@ private fun FileActions(linux: LinuxRuntime, notices: SnackbarHostState, visible
         if (transfer != null) {
             DropdownMenuItem(text = { Text("取消传输") }, onClick = { dismiss(); transfer?.cancel() })
         } else {
-            DropdownMenuItem(text = { Text(if (linux is UmlEnvironment) "导入到 /host/Downloads" else "导入到 Downloads") }, onClick = {
+            DropdownMenuItem(text = { Text("导入到 $root/Downloads") }, onClick = {
                 dismiss(); importPicker.launch(arrayOf("*/*"))
             })
-            DropdownMenuItem(text = { Text(if (linux is UmlEnvironment) "从 /host 导出" else "从主目录导出") }, onClick = { dismiss(); browse = true })
+            DropdownMenuItem(text = { Text(if (root == "~") "从主目录导出" else "从 $root 导出") }, onClick = { dismiss(); browse = true })
         }
     }
-    if (browse) HomePicker(exchange, if (linux is UmlEnvironment) "/host" else "~", close = { browse = false }) { path ->
+    if (browse) HomePicker(exchange, root, close = { browse = false }) { path ->
         exportPath = ArrayList(path)
         browse = false
         exportPicker.launch(path.last())

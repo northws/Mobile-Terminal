@@ -19,6 +19,13 @@ def sha256(stream):
 
 
 with ZipFile(apk) as package:
+    package.getinfo('assets/generated/wine-pe.so')
+    if b'X-Resource' not in package.read('lib/arm64-v8a/libxwayland.so'):
+        raise SystemExit('Rebuild XWayland with XRes for Wine container identification')
+    if any(item.endswith(('.tzst', '/wine-winlator.zip')) for item in package.namelist()):
+        raise SystemExit('Do not bundle Winlator runtime archives in the APK')
+    if not any(item.startswith('lib/arm64-v8a/libzstd-jni-') for item in package.namelist()):
+        raise SystemExit('Wine installer is missing the Zstandard decoder')
     assets = 'assets/generated/uml/'
     image = package.getinfo(assets + 'debian-docker.imgz')
     if apk.stat().st_size > sum(item.compress_size for item in package.infolist()) + 16 * 1024 * 1024:

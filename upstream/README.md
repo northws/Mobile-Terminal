@@ -6,10 +6,12 @@
 |---|---|---|
 | [Warp](https://github.com/warpdotdev/warp) | `warp_terminal`、终端依赖和 Bash 资源 | AGPL-3.0，`warpui_core` 与 `warpui` 使用 MIT |
 | [TAWC](https://github.com/wmww/tawc) | `tawcroot`、Wayland 合成器、输入法桥接、Android XWayland 构建 | TAWC 自有代码使用 MIT，原生依赖按上游 `deps/deps.list` 锁定 |
+| [Winlator](https://github.com/brunodev85/winlator) 与 [winlator-app 运行时归档](https://github.com/brunodev85/winlator-app/tree/d8a1a25084afa1530e76cf2739b8aa730624b7f3/app/src/main/assets) | 独立的 Wine 根文件系统、补丁、Box64 和容器模板 | Winlator 项目采用 LGPL-2.1，运行时内各组件适用各自的许可证 |
+| [zstd-jni 1.5.7-4](https://github.com/luben/zstd-jni) | Android 安装器解压 Winlator 的 Zstandard 数据流 | [上游许可](https://github.com/luben/zstd-jni/blob/master/LICENSE) |
 | [KDE plasma-wayland-protocols v1.3.0](https://invent.kde.org/libraries/plasma-wayland-protocols/-/tree/0b07950714b3a36c9b9f71fc025fc7783e82926e) | `src/protocols/text-input-unstable-v2.xml`，以原文件和 SHA-256 固定 Qt 5 使用的 Wayland 协议 | MIT-CMU，随包附 `text-input-v2-LICENSE.txt` |
 | [TAWC 的 libhybris 分支](https://github.com/wmww/libhybris) | ARM64 Debian EGL、GLES 和图形平台桥接，提交 `ac17d9e228788f7da745609b7a6362d6242bbd71` 由 TAWC 清单锁定 | 随包附上游 Apache、BSD、GPL、ISC、LGPL 和 MIT 许可证 |
 | [Termux](https://github.com/termux/termux-app) | `terminal-emulator` 与 `TerminalRenderer` | Apache-2.0 |
-| [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) | Debian tar 归档读取 | Apache-2.0 |
+| [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) | Debian 和 Wine 的 tar 归档读取 | Apache-2.0 |
 | [Debian 镜像源码](https://github.com/debuerreotype/docker-debian-artifacts) | 首次安装所用 Debian 13 ARM64 基础文件 | Debian 各软件包的许可证见 guest 的 `/usr/share/doc` |
 | [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64) | beta 的 UML ARM64 内核，提交 `32e5e10b81d8882bdaf77b71e4106a941840c750`，合并上游 Docker 配置 | GPL-2.0-only，随包记录对应源提交 |
 | [umnetx](https://github.com/AAQWQ11/umnetx) | beta 的 BESS 用户态网络桥，提交 `b8a0db56d827bd21f776cb5ef1835383bfcf1d9b` | GPL-2.0-or-later，本地补丁停用跟踪并将虚拟网关的显示连接转至私有 Unix 套接字 |
@@ -66,6 +68,15 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `libhybris-chromium-egl.patch` 为 Chromium 的硬件探测和启动提供 Android 离屏 EGL 显示。ANGLE 会在缺少 DRM render node 时传入空的 GBM 设备句柄。补丁仅在 Chromium 启动器启用此适配时接受该请求，并通过 `eglGetProcAddress` 返回桥接库的扩展查询和签名匹配的 EXT 入口。
 - `libhybris-chromium-x11-compositing.patch` 让 ANGLE 通过 libhybris 查询 X11 的 EGL visual。Chromium 硬件合成模式会选择与 XWayland 合成窗口匹配的 ARGB8888 visual。窗口桥接失败时返回 EGL 错误，让 Chromium 可以回退。通过 `chrome://gpu`、TAWC 标签的动态图像以及 WebGL 1 和 2 像素读回验证。[Chromium X11 visual 选择](https://chromium.googlesource.com/chromium/src/+/main/ui/gfx/x/visual_manager.cc)
 - `libhybris-chromium-wayland-compositing.patch` 为 Chromium 进程内 GPU 打开原生 Wayland EGL 显示。ANGLE 将非空显示句柄标记为 GBM 时，应用显式启用的桥接会忽略该句柄，使用独立连接初始化 EGL，再通过原生窗口所属的 Wayland 连接提交缓冲区。通过 `chrome://gpu`、`android_wlegl` 缓冲区提交和 WebGL 1、2 像素读回验证。[Chromium Wayland EGL 输出](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc)
+
+## beta 的 Winlator 运行时与窗口归属
+
+`revisions.env` 的 `WINLATOR_REV` 固定 Winlator 11.3 对应的 winlator-app 提交，另按路径、字节数和 SHA-256 锁定 `rootfs.tzst`、`rootfs_patches.tzst`、`box64/box64-0.4.4.tzst` 和 `container_pattern.tzst`。在线安装与 `scripts/pack-wine` 生成的离线包使用同一清单。Android 端校验各归档，在暂存目录解包并探测 Wine 10.10 版本，通过后才启用。对外分发离线包前须逐项核对 Wine、Box64、字体、7-Zip 等组件的再分发条款、许可文本及对应源码要求。
+
+- `scripts/wine-pe.c` 只在 ARM64 glibc 客体中为 Box64 预加载。若内核以 `EACCES` 拒绝把页面设为可读可执行，兼容库以只读权限重试，供 Box64 读取模拟的 x86 代码。用 `wine --version` 和 `cmd /c ver` 检查启动。
+- `WineRuntime` 通过 `explorer.exe /desktop` 启动图形程序，不指定虚拟桌面尺寸。这样能保持容器的桌面进程和指针裁剪窗口，避免同一前缀的后续启动令首个窗口消失。容器无窗口后，用 `wineboot.exe -e -s` 请求正常结束会话。
+- 在 tawcroot 绑定的用户目录中，内核直接解析 `dosdevices` 链接。使用相对路径把 D 盘指向共享交换目录，把 Z 盘指向版本化运行时，避免把客体绝对路径解析到 Android 文件系统。用带空格文件名的 EXE 和记事本保存测试检查路径。
+- `tawc-wine-xres.patch` 启用 XRes，从 XWayland 查询本地客户端的 Unix PID，避免不同 Wine 容器上报相同的 Windows PID 时把窗口分错容器。查询失败时沿用窗口上报的 PID。更新此补丁后用 `bash scripts/build-graphics` 同时重建合成器和 XWayland，再用 `bash scripts/test-device --wine` 回归同名窗口的归属与关闭。
 
 ## beta 的 UML 多核补丁，2026-12-19
 

@@ -1,5 +1,31 @@
 # Mobile Terminal 验证记录
 
+## beta 的 Wine 第三环境，2026-12-27
+
+基于 v1.2.1（`9298f06`），使用 Winlator 11.3 的 Wine 10.10、Box64 0.4.4 及容器模板。当前显示路径为 Wine X11 驱动 → 无根 XWayland → TAWC Wayland 合成器 → Android 图形标签。Wine 使用自己的根文件系统和容器目录，无需先安装 Debian。
+
+### 构建与校验
+
+| 本地文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,199,103,029 | `5b39c6bc27c343fcc0f67584d1a144751ea4f3b7a6c43ac88557323200f7e1d3` |
+| `build/wine-winlator.zip` | 81,368,943 | `b774d22e695c88679611ef26b4b7a39c574f4d3d5e5013c6e026d91f9f827d69` |
+
+- 在 WSL Linux 构建 ARM64 调试包，包名 `dev.warpterminal.mobile.beta.preview`，显示名 Mobile Terminal (Test)。本轮重编 TAWC 合成器、启用 XRes 的 XWayland 和 Wine 客体兼容库。构建主机缺少部分 Mesa、Wayland 交叉开发依赖及 glslangValidator，复用 v1.2.1 的 UML 生产镜像、其他已构建库和图形资源。没有从零运行整套 `scripts/build-debug`。
+- Gradle 使用 `-PwarpIsolatedTest=true :app:clean :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest`。APK v2 调试签名、`zipalign -c -P 16 4`、9 个 UML 程序和 1,081,765,030 字节压缩磁盘哈希均通过。因为镜像不含调试样例，按 `scripts/verify-uml-apk.py ... --release` 检查镜像内容。未使用正式版证书。APK 内的上游版本清单与仓库一致，未打入 Winlator 归档。
+- `bash scripts/test-host` 通过，含 7 项 Rust 单元测试、会话和 PTY 检查、Wayland 传输、Vulkan 及 UML 回归。主机缺少对应依赖，跳过 VA-API ABI、Node.js 计数器和 XCB 像素测试。最终调试构建的 67 项 JVM 测试全部通过，其中 6 项覆盖 Wine 离线包顺序、缺件、重复、路径、大小、摘要和中断重试。
+
+### ARM64 真机
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，4 KiB 页）。通过已配对的无线 ADB 安装独立测试包，设备上的 APK、离线 ZIP 与表中哈希一致。在 WSL 构建后使用 Windows ADB 直接运行下列两组 instrumentation，另实测 `scripts/test-device --wine` 中的 ZIP 传输与校验步骤。
+
+- `WineSessionTest` 通过，用时 49.547 秒。独立临时目录离线安装，运行 `cmd /c ver`。容器 1、2、1 依次打开三个记事本主窗口，三个独立标签同时存在，PID 所属容器正确。对每个窗口用 PixelCopy 检查非单色画面。关闭有未保存内容的窗口，标签仍保留，按 Esc 取消后用 Ctrl+S 写回 `D:\Downloads\sample file.txt`，Android 端读回文本与预期一致。逐个关闭三个标签后，打开并关闭 Windows 版 7-Zip、导入的带空格文件名的记事本 EXE 和 Wine 文件管理器。
+- `WineSwitchTest` 通过，用时 119.803 秒。该项只对专用预览包启用 `-e winePreview true -e wineUml true`，在应用私有目录提供 `files/wine-test.zip`。先通过实际服务启动记事本，再切换至 tawcroot Debian 入口并返回。第二次切到 UML Debian，安装独立磁盘并启动到控制台及会话工具就绪。此时 Wine 进程仍存活，直接切回被阻止。正常关机后恢复同一 Wine 标签和 PID，关闭记事本后通过 `wineboot.exe -e -s` 正常结束容器。测试结束时默认环境为 Wine，未改动正式包。预览包保留约 1.0 GiB 的 Wine 运行时及容器和约 2.4 GiB 的 UML 数据。
+
+### 尚待验证与开发
+
+本轮没有启动 tawcroot Debian 的 Bash，没有跑 Android 模拟器、16 KiB 页设备或其他 Android 版本。尚未真机验收应用内在线下载、系统文件选择器、MSI、中文输入、7-Zip 压缩解压及导出、Activity 重建、FreeCAD 和 TrackMania Nations Forever。锁定归档未提供 `winewayland.drv`，原生 Wine Wayland 路径、DXVK / VKD3D、游戏加速、音频和手柄均为后续工作。容器共享 D 盘和 X11 显示服务，仅运行可信应用。
+
 ## beta 原生 Wayland 高刷新率
 
 ### 构建和设备

@@ -2,6 +2,17 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
+## beta 的 Wine 环境（实验）
+
+在 beta 构建中，Wine 与 tawcroot、UML 并列，首次使用无需安装 Debian。正式版 v1.2.1 尚未包含这个入口。
+
+1. 选择「Wine → 下载并安装」，或用「导入离线包 ZIP」选择[本地生成的离线包](#wine-离线包和设备测试)。
+2. 在「Windows 应用」中选择容器或点「新建容器」。先用记事本检查窗口显示，再用「导入并运行 EXE 或 MSI」选择可信程序。
+3. 从顶部「文件」菜单导入的文件位于 `D:\Downloads`。各容器有独立的 Wine 前缀和 C 盘，共用 D 盘和 X11 显示服务，不能用来隔离不可信程序。
+4. 通过「设置 → 运行环境」切换到 Debian 后，Wine 保留已打开的窗口。要结束某个容器，请先在窗口内保存工作并关闭标签，再在「Windows 应用」中选中该容器，点「关闭容器」。文件和已导入的程序会保留。
+
+当前使用 Winlator 11.3 的 Wine 10.10 和 Box64 0.4.4，通过 XWayland 把 Windows 主窗口交给 TAWC 显示。多窗口和多容器的实测范围见[验证记录](docs/verification.md)。原生 Wine Wayland 驱动、游戏图形加速、音频和手柄仍在[后续计划](docs/project-plan.md)中。
+
 ## v1.2.1：自由窗口渲染、高刷新率与关机反馈
 
 [下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.2.1) · [验证记录](docs/verification.md#v121-正式包)
@@ -114,12 +125,13 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 
 ## 安装与升级
 
-首次启动选择 Linux 环境。两份 Debian 独立保存，文件通过系统选择器交换。「设置 → Linux 环境」切换前请保存工作，应用会先关闭当前会话和服务。
+首次启动选择运行环境，之后可在「设置 → 运行环境」切换。两份 Debian 和 Wine 各自保存数据。离开 Debian 前请保存工作并正常关闭会话和服务。从 Wine 切到 Debian 时，Windows 应用留在后台。切回 Wine 可继续操作已有窗口。
 
 | 环境 | 系统要求 | 安装与使用 |
 | --- | --- | --- |
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
+| Wine（beta） | ARM64，已在 Android 17 的 4 KiB 页设备上试用 | 运行时单独下载约 78 MiB，建议为首个容器预留 1.5 GiB。 |
 
 从 v0.2.15、v0.3.0、v0.4.0、v1.0.0、v1.0.1 或 v1.1.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
 
@@ -168,7 +180,7 @@ uml-wayland uml-gpu --electron /path/to/app
 
 ### 设置与兼容启动
 
-- **Linux 环境** 可补装 sudo 或联网安装 Mousepad 和中文字体。
+- **运行环境** 中的 Debian 选项可补装 sudo 或联网安装 Mousepad 和中文字体。
 - **图形与显示** 可开关自动硬件加速、重新检测 Wayland、X11 和 Chromium。关闭后新进程使用软件渲染。
 - **Chromium** 默认依次尝试通过检测的原生 Wayland 硬件合成、XWayland 硬件合成、保留 WebGL 加速的软件合成。也可选择完全软件渲染。只有 WebGL 2 通过时提供单独选项。切换前先关闭已有浏览器窗口。用 `chrome://gpu` 查看合成状态。
 - **Electron 应用** 使用 Wayland 软件渲染。Chromium 和 Electron 兼容启动均会关闭相应的应用沙箱，请只打开可信内容。首次确认时可勾选「记住此应用的选择」，程序坞和桌面快捷方式共用该偏好。可在对应设置页单独「恢复询问」。启动入口变化后会重新确认。
@@ -227,6 +239,17 @@ unshare --mount --propagation private bash -c 'mount -t tmpfs -o mode=1777 tmpfs
 ```
 
 工程需要联网获取锁定的上游提交、Gradle 依赖和 Cargo 依赖。上游缓存默认在 `.upstream/`，通过 `WARP_UPSTREAM_DIR` 可指定 Linux 文件系统上的专用缓存。构建产物目录可通过 `WARP_BUILD_DIR` 指定。
+
+### Wine 离线包和设备测试
+
+`scripts/build-debug` 和 `scripts/build-release` 调用 `scripts/build-wine`，用 `aarch64-linux-gnu-gcc` 构建客体兼容库。APK 不包含 Winlator 运行时。要离线安装或单独验证 Wine，可在 Linux 主机执行以下命令。
+
+```sh
+bash scripts/pack-wine
+bash scripts/test-device --wine
+```
+
+第一条命令按[锁定清单](upstream/revisions.env)下载并校验四个归档，默认生成 `build/wine-winlator.zip` 并输出 SHA-256。可以用 `WARP_WINE_CACHE` 指定归档缓存目录。第二条命令在已授权的 ARM64 设备上重启测试包，用专用目录运行 `WineSessionTest`。请先关闭测试包中的会话。可用 `WARP_WINE_ZIP` 指向已有的离线包。
 
 ### 与已安装版本并存的测试包
 

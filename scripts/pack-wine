@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Reuse unmodified, pinned Winlator archives. The Android installer checks them again.
+source "$(dirname "$0")/common"
+dir="${WARP_WINE_CACHE:-$cache/winlator/$WINLATOR_REV}"
+mkdir -p "$dir" "$artifacts"
+paths=()
+for spec in "$WINLATOR_ROOT" "$WINLATOR_PATCH" "$WINLATOR_BOX" "$WINLATOR_PREFIX"; do
+    IFS=, read -r path bytes digest <<<"$spec"
+    file="$dir/${path##*/}"
+    if ! echo "$digest  $file" | sha256sum --check --status 2>/dev/null; then
+        curl --proto '=https' -fL --retry 3 --connect-timeout 15 \
+            "https://raw.githubusercontent.com/brunodev85/winlator-app/$WINLATOR_REV/app/src/main/assets/$path" -o "$file.part"
+        echo "$digest  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+    paths+=("$file")
+done
+python3 - "$artifacts/wine-winlator.zip" "${paths[@]}" <<'PY'
+import sys
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo
+out = Path(sys.argv[1])
+with ZipFile(out.with_suffix('.partial'), 'w') as archive:
+    for file in map(Path, sys.argv[2:]):
+        archive.writestr(ZipInfo(file.name), file.read_bytes())
+out.with_suffix('.partial').replace(out)
+PY
+sha256sum "$artifacts/wine-winlator.zip"
