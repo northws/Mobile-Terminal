@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] ||
-        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|resize|wayland-resize|addons)$ ]] ||
+        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|resize|wayland-resize|addons|options|wayland-options|office)$ ]] ||
         [[ ${1:-} == --uml && $# -eq 2 && ! $2 =~ ^--(docker-via-adb|docker-hello|gpu|vulkan|turnip|media)$ ]]; then
-    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --resize | --wayland-resize | --addons] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
+    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --resize | --wayland-resize | --addons | --options | --wayland-options | --office] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -44,7 +44,7 @@ if [[ ${1:-} == --wine ]]; then
     if [[ ! -f "$archive" && -z ${WARP_WINE_ZIP:-} ]]; then bash "$root/scripts/pack-wine"; fi
     [[ -f "$archive" ]] || { echo "Wine ZIP not found: $archive" >&2; exit 1; }
     remote="/data/local/tmp/$package-wine-$$.zip"
-    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip files/wine-gpu-test.zip files/mt-test.exe files/mt-i686.exe files/mt-x86_64.exe files/wine-addons.zip' EXIT
+    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip files/wine-gpu-test.zip files/mt-test.exe files/mt-i686.exe files/mt-x86_64.exe files/wine-addons.zip files/mt-wo.zst' EXIT
     push_probe() {
         local expected actual
         "$adb" push "$1" "$remote"
@@ -55,7 +55,14 @@ if [[ ${1:-} == --wine ]]; then
     }
     push_probe "$archive" wine-test.zip
     args=(-e wine true -e class dev.warpterminal.mobile.WineSessionTest)
-    if [[ ${2:-} == --addons ]]; then
+    if [[ ${2:-} == --office ]]; then
+        office=${WARP_WINE_OFFICE_ARCHIVE:-$artifacts/${WINE4OFFICE_PACKAGE%%,*}}
+        if [[ -z ${WARP_WINE_OFFICE_ARCHIVE:-} ]]; then bash "$root/scripts/pack-wine" --office; fi
+        push_probe "$office" mt-wo.zst
+        args=(-e wineOffice true -e class dev.warpterminal.mobile.WineOfficeTest)
+    elif [[ ${2:-} == --options || ${2:-} == --wayland-options ]]; then
+        args=(-e wineOptions true -e class dev.warpterminal.mobile.WineOptionsTest)
+    elif [[ ${2:-} == --addons ]]; then
         addons=${WARP_WINE_ADDONS_ZIP:-$artifacts/wine-addons.zip}
         if [[ ! -f $addons && -z ${WARP_WINE_ADDONS_ZIP:-} ]]; then bash "$root/scripts/pack-wine" --addons; fi
         push_probe "$addons" wine-addons.zip

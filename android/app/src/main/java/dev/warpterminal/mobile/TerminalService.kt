@@ -181,6 +181,7 @@ class TerminalService : Service() {
         return scope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    wineSessions.recoverSnapshots()
                     wine.prepareDefaults { installation = Installation.Working("正在准备 cjkfonts、Mono 和 Gecko", it) }
                 }
                 installation = Installation.Ready
@@ -196,6 +197,16 @@ class TerminalService : Service() {
         val action = intent?.action
         when (action) {
             INSTALL -> install(intent.data)
+            WINE_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                if (intent.getBooleanExtra(CREATE_OFFICE, false)) wineSessions.createOffice()
+                else wineSessions.installOffice(intent.data)
+            }
+            WINE_SNAPSHOT -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val id = intent.getIntExtra(WINE_ID, 0)
+                SnapshotAction.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) }?.let {
+                    wineSessions.snapshot(id, it, intent.getStringExtra(APP_NAME).orEmpty())
+                }
+            }
             WINE_ADDON -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 WineAddon.entries.firstOrNull { it.verb == intent.getStringExtra(APP_ID) }?.let {
                     wineSessions.changeAddon(intent.getIntExtra(WINE_ID, 0), it,
@@ -247,7 +258,10 @@ class TerminalService : Service() {
                 val progress: (String, Float?) -> Unit = { message, percent ->
                     installation = Installation.Working(message, percent)
                 }
-                if (backendChoice == LinuxBackendChoice.WINE) wine.installFrom(offline, progress)
+                if (backendChoice == LinuxBackendChoice.WINE) {
+                    wine.installFrom(offline, progress)
+                    withContext(Dispatchers.IO) { wineSessions.recoverSnapshots() }
+                }
                 else runtime.install(progress)
                 installation = Installation.Ready
                 needsSudo = backendChoice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
@@ -793,6 +807,9 @@ class TerminalService : Service() {
     }
 
     companion object {
+        internal const val WINE_SNAPSHOT = "wine_snapshot"
+        internal const val WINE_OFFICE = "wine_office"
+        internal const val CREATE_OFFICE = "create_office"
         internal const val WINE_APP = "wine_app"
         internal const val WINE_ADDON = "wine_addon"
         internal const val REMOVE_ADDON = "remove_addon"

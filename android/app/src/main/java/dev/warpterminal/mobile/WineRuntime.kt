@@ -25,6 +25,9 @@ internal class WineRuntime(
     private val loader = File(context.applicationInfo.nativeLibraryDir, "libtawcroot.so")
     private val containers = File(base, "containers")
     private val prepare = Mutex()
+    private val prepareOffice = Mutex()
+    val snapshots = WineSnapshots(base)
+    val office = WineOffice(base, root)
     private val addons = WineAddons(context, base, root)
     private val dllOverrides = java.util.concurrent.ConcurrentHashMap<File, List<String>>()
     private val tools = File(base, "tools")
@@ -86,6 +89,11 @@ internal class WineRuntime(
 
     suspend fun configure(container: File, profile: WineProfile) = prepare.withLock {
         check(!profile.gpu || gpuInstalled()) { "请先安装 GPU 组件" }
+        val dedicated = office.owns(container)
+        if (dedicated) {
+            check(office.installed()) { "请先修复 Wine4Office 插件" }
+            check(profile.display == WineDisplay.X11 && !profile.gpu) { "Wine4Office 使用 XWayland 和内置渲染" }
+        }
         addons.ensureDefaults {}
         addons.recover(container)
         addons.configureFonts(container)
@@ -98,7 +106,7 @@ internal class WineRuntime(
         for (arch in listOf("system32", "syswow64")) {
             val dir = File(windows, arch)
             val original = File(container, "original/$arch").apply { mkdirs() }
-            replaceFile(File(tools, "$arch/winewayland.drv"), File(dir, "winewayland.drv"))
+            if (!dedicated) replaceFile(File(tools, "$arch/winewayland.drv"), File(dir, "winewayland.drv"))
             for (dll in managed) {
                 val file = File(dir, "$dll.dll")
                 val backup = File(original, file.name)
@@ -186,6 +194,37 @@ internal class WineRuntime(
         } finally { cleanWineTree(staging) }
     }
 
+    fun isOffice(id: Int) = office.owns(File(containers, id.toString()))
+
+    fun officePrograms(id: Int): Map<String, String> {
+        val drive = File(containers, "$id/home/.wine/drive_c")
+        val result = linkedMapOf<String, String>()
+        val programs = mapOf("Word" to "WINWORD", "Excel" to "EXCEL", "PowerPoint" to "POWERPNT",
+            "Outlook" to "OUTLOOK", "OneNote" to "ONENOTE", "Access" to "MSACCESS", "Visio" to "VISIO")
+        for (folder in listOf("Program Files", "Program Files (x86)")) {
+            for (path in listOf("root/Office16", "Office16", "Office15", "Office14")) {
+                val dir = File(drive, "$folder/Microsoft Office/$path")
+                val files = dir.listFiles() ?: continue
+                for ((name, exe) in programs) {
+                    val file = files.firstOrNull { it.name.equals("$exe.exe", ignoreCase = true) } ?: continue
+                    if (file.isFile) result.putIfAbsent(name, "C:\\" + file.relativeTo(drive).path.replace('/', '\\'))
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun installOffice(source: (() -> InputStream)?, progress: (Float) -> Unit) = prepareOffice.withLock {
+        check(installed()) { "请先安装 Wine" }
+        office.install(source, progress) { candidate ->
+            val check = command(root, null, listOf("--version"), runner = candidate).start()
+            try {
+                check(check.waitFor(40, TimeUnit.SECONDS) && check.exitValue() == 0 &&
+                    check.inputStream.bufferedReader().use { "11.14" in it.readText() }) { "Wine4Office 加载器自检失败" }
+            } finally { if (check.isAlive) check.destroyForcibly() }
+        }
+    }
+
     suspend fun prepareDefaults(progress: (Float) -> Unit = {}) = prepare.withLock {
         check(installed()) { "Wine 未安装" }
         addons.ensureDefaults(progress)
@@ -200,11 +239,35 @@ internal class WineRuntime(
         }
     }
 
-    suspend fun container(id: Int): File = prepare.withLock {
+    suspend fun snapshot(id: Int, action: SnapshotAction, value: String, state: WineState, apply: (WineState) -> Unit) {
+        val dir = container(id)
+        prepare.withLock {
+            // A background Wine process may outlive its launcher and last visible tab.
+            if (action != SnapshotAction.DELETE) {
+                val active = File("/proc").listFiles().orEmpty().any { proc ->
+                    val pid = proc.name.toIntOrNull() ?: return@any false
+                    runCatching { Os.stat(proc.path).st_uid }.getOrNull() == android.os.Process.myUid() && windowOwner(pid) == id
+                }
+                check(!active) { "容器仍有后台进程，请等待退出或通过任务管理器关闭后重试" }
+            }
+            addons.recover(dir)
+            when (action) {
+                SnapshotAction.CREATE -> snapshots.create(id, value, state)
+                SnapshotAction.RESTORE -> snapshots.restore(id, value, state, apply)
+                SnapshotAction.DELETE -> snapshots.delete(id, value)
+            }
+        }
+    }
+
+    suspend fun container(id: Int, createOffice: Boolean = false): File = prepare.withLock {
         require(id > 0)
         check(installed()) { "Wine 未安装" }
         val path = File(containers, id.toString())
-        if (path.isDirectory) return@withLock path
+        if (path.isDirectory) {
+            check(!createOffice || office.owns(path)) { "请使用新的 Wine4Office 容器" }
+            return@withLock path
+        }
+        if (createOffice) check(office.installed()) { "请先安装 Wine4Office" }
         val temp = File(containers, "$id.new")
         cleanWineTree(temp)
         val user = File(temp, "home")
@@ -241,6 +304,7 @@ internal class WineRuntime(
             "EnableShell"=dword:00000000
         """.trimIndent() + "\n")
         File(root, "opt/apps/7-Zip").copyRecursively(File(prefix, "drive_c/7-Zip"))
+        if (createOffice) office.initialize(temp)
         Os.rename(temp.path, path.path)
         path
     }
@@ -270,12 +334,14 @@ internal class WineRuntime(
         return builder.redirectOutput(diagnostic ?: File("/dev/null")).start()
     }
 
-    private fun command(fs: File, container: File?, args: List<String>, server: Boolean = false): ProcessBuilder {
+    private fun command(fs: File, container: File?, args: List<String>, server: Boolean = false,
+        runner: File? = container?.takeIf(office::owns)?.let { office.runner }): ProcessBuilder {
         val cmd = mutableListOf(loader.path, "-s", "-r", fs.path)
         val profile = container?.let { profiles[it] }
         val nativeDlls = container?.let { dllOverrides[it] }.orEmpty()
         fun bind(from: String, to: String) { cmd.addAll(listOf("-b", "$from:$to")) }
         for (path in listOf("/dev", "/proc", "/sys")) bind(path, path)
+        if (runner != null) bind(runner.path, "/opt/wine:ro")
         if (container != null) {
             bind(File(container, "home").path, "/home/xuser")
             bind(File(container, "tmp").path, "/tmp")

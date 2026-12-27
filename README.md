@@ -11,7 +11,7 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 3. 从顶部「文件」菜单导入的文件位于 `D:\Downloads`。各容器有独立的 Wine 前缀和 C 盘，共用 D 盘和显示服务。请只运行可信程序。
 4. 通过「设置 → 运行环境」切换到 Debian 后，Wine 保留已打开的窗口。要结束某个容器，请先在窗口内保存工作并关闭标签，再在「Windows 应用」中选中该容器，点「关闭容器」。文件和已导入的程序会保留。
 
-当前使用 Winlator 11.3 的 Wine 10.10 和 Box64 0.4.4。进入「Windows 应用 → 容器设置」调整所选容器，设置自动保存，下次启动生效。运行中的容器须先关闭。
+普通容器使用 Winlator 11.3 的 Wine 10.10 和 Box64 0.4.4。进入「Windows 应用 → 容器设置」调整所选容器，设置自动保存，下次启动生效。运行中的容器须先关闭。
 
 | 设置 | 可选项和适用范围 |
 | --- | --- |
@@ -27,9 +27,28 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围，避免旋转、放大窗口或切换容器后裁掉新区域。按显示器分辨率选择独占全屏模式的应用可能读到正方形分辨率，建议优先使用窗口模式。GPU 输出经过共享内存复制。原生 Wayland 的相对鼠标移动和指针锁定仍有限制。游戏兼容性和性能取决于程序和设备，见[真机验证记录](docs/verification.md)。
 
+### Windows 应用的选项
+
+选中容器后，在「选项」中使用以下四个入口。界面参考 [Bottles](https://github.com/bottlesdevs/Bottles) 的容器详情页，Android 端使用原生 Compose 控件。
+
+| 入口 | 操作 |
+| --- | --- |
+| `winecfg` | 直接打开所选容器的 Wine 配置窗口，可设置 Windows 版本、函数库和驱动器。显示后端、缩放和 Box64 仍在上方的「容器设置」中调整。 |
+| 依赖项 | 打开「设置 → Wine 扩展」，安装 Wine4Office 插件或管理当前容器的 Winetricks 扩展。 |
+| 快照 | 关闭目标容器后，命名并创建、恢复或删除本地快照。恢复和删除均需确认。 |
+| 任务管理器 | 打开当前容器的 `taskmgr.exe`，查看进程或结束任务。结束前请保存文件。 |
+
+每份快照完整复制当前容器的 C 盘、注册表、容器内的依赖项、快捷方式和设置。共享 D 盘、运行时、临时文件及其他容器不参与回滚。恢复时先在临时目录校验副本，再自动备份恢复前的容器，最后切换目录。请至少预留两份容器的可用空间。共享 D 盘上的安装程序如果已移走，恢复快捷方式后仍需重新导入。
+
+### Wine4Office 插件（实验）
+
+1. 打开「Windows 应用 → 依赖项 → 运行时插件」，选择「下载并安装」或「导入官方 .tar.zst 文件」。使用 [Wine4Office 0.1.11 RC2](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) 的 x86_64 归档，约 388 MiB。建议为插件与第一个专用容器预留 5 GiB，另备 Office 安装空间。
+2. 安装完成后点「新建 Office 容器」，返回「Windows 应用」。新容器使用独立的 Wine 11.14 前缀，保留原有 Wine 10.10 容器。为匹配驱动版本，专用容器固定使用 XWayland 和 Wine 内置渲染。
+3. 点「导入并运行 EXE 或 MSI」，选择你有权使用的 Office 安装程序。安装结束后，应用会检查两个 Program Files 目录下的常见 Office 14、15 和 16 路径并显示识别到的程序。插件不含 Microsoft Office 或许可。Office 实际安装、激活和联网功能尚未验证。
+
 ### Wine 扩展与 Winetricks
 
-选择 Wine 环境后，打开「设置 → Wine 扩展」，也可从「Windows 应用 → Wine 扩展 · Winetricks」直达。首次安装 Wine 或升级后第一次进入 Wine，应用会从 APK 安装下列共享组件，无需联网。每个新旧容器首次启动时补齐缺失的字体别名，保留原来的映射。
+选择 Wine 环境后，打开「设置 → Wine 扩展」，也可从「Windows 应用 → 依赖项」直达。首次安装 Wine 或升级后第一次进入 Wine，应用会从 APK 安装下列共享组件，无需联网。每个新旧容器首次启动时补齐缺失的字体别名，保留原来的映射。
 
 | 默认组件 | 用途 |
 | --- | --- |
@@ -286,6 +305,7 @@ unshare --mount --propagation private bash -c 'mount -t tmpfs -o mode=1777 tmpfs
 bash scripts/pack-wine
 bash scripts/pack-wine --gpu
 bash scripts/pack-wine --addons
+bash scripts/pack-wine --office
 bash scripts/test-device --wine
 bash scripts/test-device --wine --wayland
 bash scripts/test-device --wine --mixed
@@ -294,9 +314,14 @@ bash scripts/test-device --wine --wayland-resize
 bash scripts/test-device --wine --gpu
 bash scripts/test-device --wine --wayland-gpu
 bash scripts/test-device --wine --addons
+bash scripts/test-device --wine --options
+bash scripts/test-device --wine --wayland-options
+bash scripts/test-device --wine --office
 ```
 
-三个打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档、两个 GPU 归档和九个扩展归档，分别生成 `build/wine-winlator.zip`、`build/wine-gpu.zip` 和 `build/wine-addons.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定 Winlator 缓存目录，用 `WARP_WINE_ZIP`、`WARP_WINE_GPU_ZIP` 和 `WARP_WINE_ADDONS_ZIP` 指向已有的离线包。`scripts/build-wine-addons` 在构建 APK 时另行下载并校验 WineHQ 共享包和字体资源，缓存目录可用 `WARP_WINE_ADDONS` 指定。构建主机需提供 Debian 的 `dpkg-deb`、`zstd` 和 `/usr/share/common-licenses`。
+前三个打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档、两个 GPU 归档和九个扩展归档，分别生成 `build/wine-winlator.zip`、`build/wine-gpu.zip` 和 `build/wine-addons.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定 Winlator 缓存目录，用 `WARP_WINE_ZIP`、`WARP_WINE_GPU_ZIP` 和 `WARP_WINE_ADDONS_ZIP` 指向已有的离线包。`scripts/build-wine-addons` 在构建 APK 时另行下载并校验 WineHQ 共享包和字体资源，缓存目录可用 `WARP_WINE_ADDONS` 指定。构建主机需提供 Debian 的 `dpkg-deb`、`zstd` 和 `/usr/share/common-licenses`。
+
+`scripts/pack-wine --office` 校验并保留官方原始文件 `build/wine4office-0.1.11-rc.2-x86_64.tar.zst`。运行 `--office` 设备测试时也可通过 `WARP_WINE_OFFICE_ARCHIVE` 指向已有文件。此用例验证校验失败、取消、重试、专用前缀隔离、Wine 版本、Mono 和图形窗口。`--options` 与 `--wayland-options` 分别在两个后端验证快照恢复、依赖项和共享盘范围，并检查 `winecfg` 与任务管理器的实际画面。
 
 设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。接下来的两组 `WineResizeTest` 用 Win32 程序核对窗口外框、客户区、连续调整、缩放、重新绑定与鼠标命中，并通过 PixelCopy 核对重绘。两组 GPU 测试用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。`--addons` 同时编译 32 位和 64 位探针，检查安装中断、损坏归档、缺失修复、字体字形、VC100、Gecko DOM、Mono 编译执行和移除恢复。所有用例均使用独立临时容器。窗口尺寸及 GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。GPU 测试每次交替清屏并读回 2,048 次，默认使用均衡预设，可通过 `WARP_WINE_TEST_PRESET` 指定 `DEFAULT`、`STABILITY`、`CONSERVATIVE`、`INTERMEDIATE` 或 `PERFORMANCE`。
 

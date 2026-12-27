@@ -14,7 +14,19 @@ elif [[ $# == 1 && $1 == --addons ]]; then
     archive=wine-addons.zip
     specs=("$WINLATOR_VCRUN2005" "$WINLATOR_VCRUN2010" "$WINLATOR_DIRECT3D" "$WINLATOR_DIRECTMUSIC"
         "$WINLATOR_DIRECTPLAY" "$WINLATOR_DIRECTSHOW" "$WINLATOR_DIRECTSOUND" "$WINLATOR_WMDECODER" "$WINLATOR_XAUDIO")
-elif (( $# )); then echo 'Usage: scripts/pack-wine [--gpu | --addons]' >&2; exit 2; fi
+elif [[ $# == 1 && $1 == --office ]]; then
+    IFS=, read -r name bytes digest <<<"$WINE4OFFICE_PACKAGE"
+    file="$artifacts/$name"
+    if ! echo "$digest  $file" | sha256sum --check --status 2>/dev/null; then
+        curl --proto '=https' -fL --retry 3 --connect-timeout 20 \
+            "https://github.com/ttv20/wine4office/releases/download/$WINE4OFFICE_TAG/$name" -o "$file.part"
+        [[ $(stat -c %s "$file.part") == "$bytes" ]]
+        echo "$digest  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+    sha256sum "$file"
+    exit 0
+elif (( $# )); then echo 'Usage: scripts/pack-wine [--gpu | --addons | --office]' >&2; exit 2; fi
 for spec in "${specs[@]}"; do
     IFS=, read -r path bytes digest <<<"$spec"
     file="$dir/${path##*/}"

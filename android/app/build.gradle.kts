@@ -36,7 +36,7 @@ android {
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
         buildConfigField("long", "DEBIAN_BYTES", "${revisions.getValue("DEBIAN_BYTES")}L")
-        revisions.filterKeys { it.startsWith("WINLATOR_") }.forEach { (key, value) ->
+        revisions.filterKeys { it.startsWith("WINLATOR_") || it.startsWith("WINE4OFFICE_") }.forEach { (key, value) ->
             buildConfigField("String", key, "\"$value\"")
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

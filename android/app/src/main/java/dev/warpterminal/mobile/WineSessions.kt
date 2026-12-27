@@ -34,6 +34,18 @@ internal class WineSessions(
     private val preparing = Mutex()
     private val devices = mutableStateMapOf<Int, Devices>()
     private val profiles = mutableStateMapOf<Int, WineProfile>()
+    var officeReady by mutableStateOf(wine.office.installed())
+        private set
+    var officeProgress by mutableIntStateOf(-1)
+        private set
+    var officeStatus by mutableStateOf<String?>(null)
+        private set
+    var snapshotTask by mutableStateOf<Pair<Int, SnapshotAction>?>(null)
+        private set
+    var snapshotResult by mutableStateOf<Pair<Int, String>?>(null)
+        private set
+    var snapshotRevision by mutableIntStateOf(0)
+        private set
     var gpuReady by mutableStateOf(wine.gpuInstalled())
         private set
     var gpuProgress by mutableStateOf<Int?>(null)
@@ -46,10 +58,102 @@ internal class WineSessions(
         private set
     var addonRevision by mutableIntStateOf(0)
         private set
-    val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null || addonTask != null
-    fun installing(id: Int) = addonTask?.first == id
+    val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null || addonTask != null ||
+        snapshotTask != null || officeProgress >= 0
+    fun installing(id: Int) = addonTask?.first == id || snapshotTask?.first == id
+    fun isOffice(id: Int) = wine.isOffice(id)
+    fun containerName(id: Int) = if (isOffice(id)) "Office 容器 $id" else "容器 $id"
+
+    fun installOffice(uri: Uri?) {
+        if (officeProgress >= 0 || officeReady) return
+        officeProgress = 0
+        officeStatus = null
+        changed()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val open = uri?.let { { service.contentResolver.openInputStream(it) ?: error("无法读取 Wine4Office 归档") } }
+                    wine.installOffice(open) { officeProgress = (it * 100).toInt() }
+                }
+                officeReady = wine.office.installed()
+                officeStatus = "Wine4Office 已安装，可以新建专用容器"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                officeStatus = e.localizedMessage ?: "安装失败，请重试"
+            } finally {
+                officeProgress = -1
+                changed()
+            }
+        }
+    }
+
+    fun createOffice() {
+        if (officeProgress >= 0 || !officeReady) return
+        val id = count + 1
+        officeProgress = 101
+        officeStatus = null
+        changed()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { wine.container(id, createOffice = true) }
+                selectNew(id)
+                officeStatus = "已创建 Office 容器 $id，返回 Windows 应用后可导入安装程序"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                officeStatus = e.localizedMessage ?: "创建 Office 容器失败"
+            } finally {
+                officeProgress = -1
+                changed()
+            }
+        }
+    }
+
+    private fun applyState(id: Int, state: WineState) {
+        check(prefs.edit().putString("profile-$id", state.profile.encode())
+            .putStringSet("programs-$id", state.programs.toSet()).commit()) { "无法写入快照设置" }
+    }
+
+    private var recovered = false
+    fun recoverSnapshots() {
+        if (recovered) return
+        for (id in 1..count) wine.snapshots.recover(id) { applyState(id, it) }
+        profiles.clear()
+        shortcuts = shortcutsFor(selected)
+        recovered = true
+    }
+
+    fun snapshot(id: Int, action: SnapshotAction, value: String) {
+        if (id !in 1..count || snapshotTask != null || installing(id) || running(id) || stopping(id)) return
+        snapshotTask = id to action
+        snapshotResult = null
+        val state = WineState(profile(id), shortcutsFor(id))
+        changed()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    wine.snapshots.recover(id) { applyState(id, it) }
+                    wine.snapshot(id, action, value, state) { applyState(id, it) }
+                }
+                snapshotResult = id to if (action == SnapshotAction.RESTORE) "已恢复快照，并保留恢复前的备份" else "快照已${action.label}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                snapshotResult = id to (e.localizedMessage ?: "快照操作失败，请重试")
+            } finally {
+                profiles.remove(id)
+                if (id == selected) shortcuts = shortcutsFor(id)
+                snapshotTask = null
+                snapshotRevision++
+                addonRevision++
+                changed()
+            }
+        }
+    }
+
     fun changeAddon(id: Int, addon: WineAddon, remove: Boolean, uri: Uri?) {
-        if (id !in 1..count || addonTask != null || running(id) || stopping(id)) return
+        if (id !in 1..count || addonTask != null || installing(id) || running(id) || stopping(id)) return
         addonTask = id to addon
         addonError = null
         addonProgress = 0
@@ -80,7 +184,8 @@ internal class WineSessions(
 
     fun profile(id: Int) = profiles[id] ?: WineProfile.decode(prefs.getString("profile-$id", null))
     fun save(id: Int, profile: WineProfile) {
-        if (id !in 1..count || running(id) || stopping(id) || (profile.gpu && !gpuReady)) return
+        if (id !in 1..count || installing(id) || running(id) || stopping(id) || (profile.gpu && !gpuReady)) return
+        if (isOffice(id) && (profile.gpu || profile.display != WineDisplay.X11)) return
         profiles[id] = profile
         prefs.edit().putString("profile-$id", profile.encode()).apply()
         message = null
@@ -135,11 +240,17 @@ internal class WineSessions(
         withContext(Dispatchers.IO) { wine.launch(active.container, args) }
     }
 
+    private fun selectNew(id: Int) {
+        count = id
+        prefs.edit().putInt("count", count).apply()
+        choose(id)
+    }
+
     fun choose(id: Int) {
         if (id !in 1..count + 1) return
         if (id == count + 1) {
-            count = id
-            prefs.edit().putInt("count", count).apply()
+            if (officeProgress < 0) selectNew(id)
+            return
         }
         selected = id
         prefs.edit().putInt("selected", id).apply()
@@ -188,6 +299,12 @@ internal class WineSessions(
                 val app = imported ?: name
                 val args = when {
                     app == null -> listOf("C:\\windows\\system32\\notepad.exe")
+                    app == WINECFG -> listOf("C:\\windows\\system32\\winecfg.exe")
+                    app == TASK_MANAGER -> listOf("C:\\windows\\system32\\taskmgr.exe")
+                    app.startsWith(OFFICE_LINK) && isOffice(id) -> {
+                        val path = withContext(Dispatchers.IO) { wine.officePrograms(id)[app.removePrefix(OFFICE_LINK)] }
+                        listOf(checkNotNull(path) { "未找到此 Office 应用" })
+                    }
                     app == SEVEN_ZIP -> listOf("C:\\7-Zip\\7zFM.exe")
                     app == EXPLORER -> listOf("C:\\windows\\system32\\winefile.exe", "C:\\")
                     else -> {
@@ -227,6 +344,9 @@ internal class WineSessions(
     }
 
     companion object {
+        const val OFFICE_LINK = "office:"
+        const val WINECFG = "winecfg"
+        const val TASK_MANAGER = "任务管理器"
         const val SEVEN_ZIP = "7-Zip"
         const val EXPLORER = "资源管理器"
     }

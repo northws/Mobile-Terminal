@@ -39,9 +39,10 @@ with ZipFile(apk) as package:
         if info.compress_type != ZIP_STORED or spec != f'{name}.tzst,{info.file_size},{sha256(package.open(path))}':
             raise SystemExit('Invalid bundled Wine extension: ' + name)
         bundled.add(path)
-    if any(item not in bundled and item.endswith(('.tzst', '/wine-winlator.zip', '/wine-gpu.zip', '/wine-addons.zip'))
+    if any((item not in bundled and item.endswith(('.tzst', '/wine-winlator.zip', '/wine-gpu.zip', '/wine-addons.zip')))
+           or ('wine4office-' in item and item.endswith('.tar.zst'))
            for item in package.namelist()):
-        raise SystemExit('Do not bundle Winlator runtime archives in the APK')
+        raise SystemExit('Do not bundle Winlator or Wine4Office runtime archives in the APK')
     if not any(item.startswith('lib/arm64-v8a/libzstd-jni-') for item in package.namelist()):
         raise SystemExit('Wine installer is missing the Zstandard decoder')
     assets = 'assets/generated/uml/'

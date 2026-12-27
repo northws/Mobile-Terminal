@@ -1,5 +1,36 @@
 # Mobile Terminal 验证记录
 
+## beta 的 Wine4Office 和 Windows 应用选项，2026-12-28
+
+在 beta 分支构建 v1.2.1 架构的独立预览包，覆盖安装到荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，Adreno 840，4 KiB 页）。设备上的 `dev.warpterminal.mobile.beta.preview` 主 APK 与构建产物的 SHA-256 相同。预览版使用调试签名。未发布正式包，未测试模拟器。
+
+| 本地产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,484,979,315 | `db25100806cd4bf8e30f3a6982bc59e5fd5a5a90c15a8d39525c7df2282b911d` |
+| `build/wine4office-0.1.11-rc.2-x86_64.tar.zst` | 407,177,222 | `7f7620bc556c6c4729bd05efc595d65e17dc3545850f64b901e93b2c98aabfc8` |
+
+### 构建与主机
+
+- WSL Debian 13 x86_64 的 `scripts/doctor` 确认构建依赖可用。真机使用 Windows 无线 ADB。`scripts/test-host` 通过 7 项 Rust 和 82 项 JVM 测试，以及 PTY、Wayland、Vulkan 等检查。单独挂载临时 X11 目录补跑 XCB 像素用例，在 Windows Node.js 补跑 Electron 与 Chromium 两项，均通过。新增的三项快照测试覆盖符号链接、恢复前备份、损坏副本和目录切换中断。
+- 使用已有图形构建缓存、锁定的共享组件和 UML 生产磁盘，执行 `-PwarpIsolatedTest=true` 干净构建。APK 通过 v2 签名、16 KiB 对齐、上游清单、内置归档和 `scripts/verify-uml-apk.py --release` 检查，含 9 个 UML 程序及 1,081,765,030 字节压缩磁盘。Wine4Office 归档独立提供。主机从 GitHub 官方发布资产取得该文件，`scripts/pack-wine --office` 复核缓存，传输至设备后再次校验。
+
+### ARM64 真机
+
+| 完整预览包用例 | 实测结果 |
+| --- | --- |
+| `WineOfficeTest` | 43.435 秒。损坏归档和取消后重试、独立前缀、旧容器保护、Wine 11.14 版本、CMD、Mono 编译器版本均通过。记事本、`winecfg.exe` 和 `taskmgr.exe` 均在专用容器打开，PixelCopy 取得非空画面，正常关闭。 |
+| `WineOptionsTest` | XWayland 19.087 秒、原生 Wayland 18.856 秒。两种后端均验证配置和任务管理器窗口画面、C 盘与 Liberation 字体恢复、共享 D 盘保留、自动备份与删除。 |
+| `WineAddonTest` | 20.990 秒，12 个扩展、32 / 64 位探针和默认组件通过。 |
+| `WineSessionTest` | XWayland 复测 41.521 秒、原生 Wayland 42.942 秒、混合双容器 41.411 秒，均通过。 |
+| 64 位 `WineDeviceTest` | XWayland 复测 19.089 秒、原生 Wayland 19.475 秒，D3D11、D3D12、音频、模拟手柄和 DLL 恢复均通过。 |
+| 64 位 `WineResizeTest` | XWayland 10.600 秒、原生 Wayland 10.534 秒，均通过。 |
+
+首次 XWayland 会话测试中 `cmd /c ver` 等待 40 秒超时。首次 XWayland 设备测试中，临时容器内的 `winedevice.exe` 和画面探针出现暂停状态。手动恢复这两个测试进程后，手柄、音频及画面切换断言仍失败。上表复测使用新临时容器，无手动干预。暂停原因尚未定位。开发时也发现 Winlator 模板的旧版 common-controls 会让 Wine 11.14 的配置属性页直接退出。为新容器同步两个架构的 WinSxS 模块后，配置窗口通过画面检查。
+
+完成临时容器测试后，通过预览包的本地安装逻辑导入官方归档，插件占用约 1.9 GiB。真机界面显示「选项」下依次为 `winecfg`、依赖项、快照和任务管理器。「依赖项」显示插件已安装并提供「新建 Office 容器」，「快照」显示当前容器编号。保留原来两个容器和选中的容器 2，未替用户创建额外容器。升级、插件安装和复测前后，Wine 偏好文件及两份 `user.reg` 哈希一致。原 C 盘和 UML 目录保留。已卸载独立开发测试包并清理设备上的临时归档和探针。
+
+本次实测的是官方归档离线安装。设备端在线下载尚未验证。专用容器只使用 XWayland 与内置渲染，通过注册表指向已有的 Mono 10.1.0。未提供 Microsoft Office 介质，尚未验证 Office 安装、快捷方式识别、激活、文档编辑、WebView2、Teams 或桌面集成。部分 Linux 图形和桌面服务库缺失，相关功能仍需实测。
+
 ## beta 的 Wine 扩展，2026-12-28
 
 在 v1.2.1 架构的 beta 分支构建并覆盖安装 `dev.warpterminal.mobile.beta.preview`（Mobile Terminal (Test)）。真机 `base.apk` 与下表的 APK 哈希一致。离线 ZIP 只包含九个可选 Winlator 归档，推送后核对哈希。默认三个组件和可选的三款字体随 APK 提供。

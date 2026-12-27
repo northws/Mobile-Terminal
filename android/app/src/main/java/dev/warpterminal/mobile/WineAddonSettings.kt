@@ -22,7 +22,7 @@ internal fun WineAddonSettings(service: TerminalService, start: (Intent) -> Unit
     val id = sessions.selected
     val task = sessions.addonTask
     val ready = service.installation == Installation.Ready
-    val active = sessions.running(id) || sessions.stopping(id)
+    val active = sessions.running(id) || sessions.stopping(id) || sessions.snapshotTask?.first == id
     var pending by rememberSaveable { mutableStateOf<WineAddon?>(null) }
     var target by rememberSaveable { mutableIntStateOf(id) }
     var importing by rememberSaveable { mutableStateOf<WineAddon?>(null) }
@@ -55,11 +55,12 @@ internal fun WineAddonSettings(service: TerminalService, start: (Intent) -> Unit
         }
     }
     if (!ready) return
+    WineOfficePlugin(sessions, start)
     SectionTitle("Winetricks · 可选扩展")
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (number in 1..sessions.count) {
-            FilterChip(id == number, { sessions.choose(number) }, { Text("容器 $number") })
+            FilterChip(id == number, { sessions.choose(number) }, { Text(sessions.containerName(number)) })
         }
     }
     hint(if (active) "请先保存文件，关闭所有窗口并结束容器 $id，再更改扩展。"

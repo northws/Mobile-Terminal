@@ -69,6 +69,12 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `libhybris-chromium-x11-compositing.patch` 让 ANGLE 通过 libhybris 查询 X11 的 EGL visual。Chromium 硬件合成模式会选择与 XWayland 合成窗口匹配的 ARGB8888 visual。窗口桥接失败时返回 EGL 错误，让 Chromium 可以回退。通过 `chrome://gpu`、TAWC 标签的动态图像以及 WebGL 1 和 2 像素读回验证。[Chromium X11 visual 选择](https://chromium.googlesource.com/chromium/src/+/main/ui/gfx/x/visual_manager.cc)
 - `libhybris-chromium-wayland-compositing.patch` 为 Chromium 进程内 GPU 打开原生 Wayland EGL 显示。ANGLE 将非空显示句柄标记为 GBM 时，应用显式启用的桥接会忽略该句柄，使用独立连接初始化 EGL，再通过原生窗口所属的 Wayland 连接提交缓冲区。通过 `chrome://gpu`、`android_wlegl` 缓冲区提交和 WebGL 1、2 像素读回验证。[Chromium Wayland EGL 输出](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc)
 
+## beta 的 Wine4Office 插件与 Bottles 选项
+
+- [Wine4Office 源码](https://github.com/ttv20/wine4office/tree/5e763e7f23ff2596292a0b0de64416b93411bd9a) 采用 LGPL-2.1-or-later。使用 [0.1.11 RC2 官方归档](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) 中的 Wine 11.14 x86_64 WoW64 构建。`revisions.env` 锁定源码提交、发布标签、文件名、字节数和 SHA-256。APK 不包含该归档、Linux 桌面管理器或任何 Microsoft Office 文件。重新分发插件时需保留许可和版权声明并履行对应源码提供义务。
+- Android 检查归档和版本，解压后单独存放，用 tawcroot 把专用运行时只读挂载到新容器的 `/opt/wine`。Box64 和根文件系统仍来自 Winlator。预置前缀关闭了 wineboot 更新，初始化时须同步两套 PE 模块和 WinSxS 中的 common-controls v6。旧 DLL 会使 Wine 11.14 属性页静默退出。专用前缀注册 Mono 10.1.0 共享路径，禁用 XVidMode，保留上游 X11 驱动，避免混用 Wine 10.10 的 Wayland 和 GPU 模块。测试范围见 [验证记录](../docs/verification.md)。
+- [Bottles 容器详情、版本管理及任务管理器](https://github.com/bottlesdevs/Bottles/tree/07d6ff5360d7c2ca075e9929e0d8e44c4558ea65/bottles/frontend/views) 仅作交互参考。Android 端自行实现四个 Compose 入口及本地完整快照，未引入 GTK、Python 代码或 Bottles 的快照格式。
+
 ## beta 的 Wine 扩展
 
 - [Winetricks 固定配方](https://github.com/Winetricks/winetricks/blob/cee3f9a8dccb085f0a432dfa27fc5a20064f2700/src/winetricks) 使用 LGPL-2.1-or-later。Winlator 根文件系统没有运行完整脚本的工具链。`scripts/build-wine-addons` 校验提交和文件哈希后只读取 `cjkfonts` 的 `fakechinese`、`fakejapanese`、`fakekorean`、`unifont` 四项依赖，生成 65 条映射。Android 将缺少的映射写入每个停止的前缀，保留用户原值。思源黑体 2.004R 采用 SIL OFL，GNU Unifont 13.0.06 使用带字体例外的 GPL。另三款字体取自 Debian 13，保留各包的 copyright 文件。

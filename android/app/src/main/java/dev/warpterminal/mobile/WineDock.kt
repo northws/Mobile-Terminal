@@ -9,6 +9,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
@@ -45,7 +51,17 @@ internal fun WineInstall(error: String?, start: (Intent) -> Unit) {
 @Composable
 internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifier: Modifier, addons: () -> Unit) {
     val wine = service.wineSessions
-    val config = wine.profile(wine.selected)
+    val id = wine.selected
+    val config = wine.profile(id)
+    val office = wine.isOffice(id)
+    val enabled = !wine.stopping(id) && !wine.installing(id)
+    var snapshots by rememberSaveable(id) { mutableStateOf(false) }
+    if (snapshots) WineSnapshotDialog(service, id, start) { snapshots = false }
+    val programs by key(id) {
+        produceState(emptyList<String>(), office, wine.running(id), wine.snapshotRevision) {
+            value = if (office) withContext(Dispatchers.IO) { service.wine.officePrograms(id).keys.toList() } else emptyList()
+        }
+    }
     var showConfig by rememberSaveable { mutableStateOf(false) }
     val gpuPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) start(Intent(TerminalService.WINE_GPU).setData(uri))
@@ -63,10 +79,10 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
         Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Windows 应用", style = MaterialTheme.typography.headlineMedium)
-            Text("Wine 10.10  ·  Box64 0.4.4", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (office) "Wine4Office 11.14  ·  Box64 0.4.4" else "Wine 10.10  ·  Box64 0.4.4", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (id in 1..wine.count) FilterChip(wine.selected == id, { wine.choose(id) }, { Text("容器 $id") })
-                TextButton(onClick = { wine.choose(wine.count + 1) }) { Text("新建容器") }
+                for (id in 1..wine.count) FilterChip(wine.selected == id, { wine.choose(id) }, { Text(wine.containerName(id)) })
+                TextButton(enabled = wine.officeProgress < 0, onClick = { wine.choose(wine.count + 1) }) { Text("新建容器") }
             }
             if (wine.running(wine.selected)) {
                 val windows = service.graphics.tabs.count { it.wineContainer == wine.selected && it.error == null }
@@ -82,20 +98,19 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("容器 ${wine.selected}", style = MaterialTheme.typography.titleMedium)
+                            Text(wine.containerName(id), style = MaterialTheme.typography.titleMedium)
                             Text("${config.display.label} · ${config.scale.label} · ${config.renderer.label}",
                                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(onClick = { showConfig = !showConfig }) { Text(if (showConfig) "收起设置" else "容器设置") }
                     }
-                    TextButton(onClick = addons) { Text("Wine 扩展 · Winetricks") }
                     if (showConfig) {
-                        val editable = !wine.running(wine.selected) && !wine.stopping(wine.selected)
+                        val editable = enabled && !wine.running(id)
                         fun save(value: WineProfile) = wine.save(wine.selected, value)
                         HorizontalDivider()
                         if (!editable) WineHint("关闭所有窗口并结束容器后可修改设置。运行时可从悬浮菜单调整当前窗口的缩放。")
                         WineGroup("窗口与显示")
-                        WineChoice("显示后端", config.display, WineDisplay.entries, editable, { it.label }) {
+                        WineChoice("显示后端", config.display, WineDisplay.entries, editable && !office, { it.label }) {
                             save(config.copy(display = it))
                         }
                         WineChoice("窗口缩放", config.scale, WineScale.entries, editable, { it.label }) {
@@ -104,13 +119,14 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                         WineHint("窗口随 Android 可用空间调整。比例越小，能显示的内容越多。100% 按屏幕像素显示。")
                         HorizontalDivider()
                         WineGroup("图形")
-                        WineChoice("Direct3D 渲染", config.renderer, WineRenderer.entries, editable,
+                        WineChoice("Direct3D 渲染", config.renderer, WineRenderer.entries, editable && !office,
                             { it.label }, { it == WineRenderer.BUILTIN || wine.gpuReady }) {
                             save(config.copy(renderer = it))
                         }
-                        Text("DXVK 2.4.1 用于 Direct3D 8–11，VKD3D 2.14.1 增加 Direct3D 12 支持。Turnip 26.3.2 需要兼容的 Adreno GPU。",
+                        if (office) WineHint("Wine4Office 使用专用的 XWayland 驱动和内置渲染。")
+                        else Text("DXVK 2.4.1 用于 Direct3D 8–11，VKD3D 2.14.1 增加 Direct3D 12 支持。Turnip 26.3.2 需要兼容的 Adreno GPU。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!wine.gpuReady && wine.gpuProgress == null) {
+                        if (!office && !wine.gpuReady && wine.gpuProgress == null) {
                             OutlinedButton(onClick = { start(Intent(TerminalService.WINE_GPU)) }) { Text("下载 GPU 组件 · 6.4 MiB") }
                             TextButton(onClick = { gpuPicker.launch(arrayOf("*/*")) }) { Text("导入 GPU 离线包 ZIP") }
                         }
@@ -143,17 +159,29 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                     }
                 }
             }
+            Text("选项", style = MaterialTheme.typography.titleMedium)
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                WineOption("winecfg", "配置 Windows 版本、函数库和驱动器", enabled) { launch(WineSessions.WINECFG) }
+                WineOption("依赖项", "Winetricks 扩展与 Wine4Office 插件", true, action = addons)
+                WineOption("快照", "创建、恢复和管理容器状态", true) { snapshots = true }
+                WineOption("任务管理器", "查看并管理当前容器的进程", enabled, last = true) { launch(WineSessions.TASK_MANAGER) }
+            }
             wine.gpuProgress?.let {
                 Text(if (it == 100) "正在解包 GPU 组件" else "正在获取并校验 GPU 组件 · $it%")
                 LinearProgressIndicator(progress = { it / 100f }, modifier = Modifier.fillMaxWidth())
             }
-            Button(enabled = !wine.stopping(wine.selected) && !wine.installing(wine.selected), onClick = { importing = wine.selected; picker.launch(arrayOf("*/*")) }) {
+            Button(enabled = enabled, onClick = { importing = wine.selected; picker.launch(arrayOf("*/*")) }) {
                 Text("导入并运行 EXE 或 MSI")
             }
             HorizontalDivider()
             Text("应用", style = MaterialTheme.typography.titleMedium)
+            if (office && programs.isEmpty()) WineHint("请导入你持有许可的 Office 安装程序。安装后会检测常用 Office 应用。")
+            for (program in programs) {
+                OutlinedCard(onClick = { launch(WineSessions.OFFICE_LINK + program) }, enabled = enabled,
+                    modifier = Modifier.fillMaxWidth()) { Text(program, Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium) }
+            }
             for (name in listOf(null, WineSessions.SEVEN_ZIP, WineSessions.EXPLORER) + wine.shortcuts) {
-                OutlinedCard(onClick = { launch(name) }, enabled = !wine.stopping(wine.selected) && !wine.installing(wine.selected), modifier = Modifier.fillMaxWidth()) {
+                OutlinedCard(onClick = { launch(name) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
                     Text(name ?: "记事本", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
@@ -161,6 +189,16 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+@Composable
+private fun WineOption(title: String, subtitle: String, enabled: Boolean, last: Boolean = false, action: () -> Unit) {
+    ListItem(headlineContent = { Text(title) }, supportingContent = { Text(subtitle) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = action),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface,
+            headlineColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline))
+    if (!last) HorizontalDivider(Modifier.padding(start = 16.dp))
 }
 
 @Composable
