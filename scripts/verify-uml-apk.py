@@ -23,7 +23,8 @@ with ZipFile(apk) as package:
     with package.open('assets/generated/wine-tools.tar') as stream, tarfile.open(fileobj=stream, mode='r|') as tools:
         files = {part.name.removeprefix('./') for part in tools if part.isfile()}
         for driver in ('winewayland.so', 'system32/winewayland.drv', 'syswow64/winewayland.drv',
-                       'winex11.so', 'lib/libwayland-client.so.0', 'lib/libxkbcommon.so.0', 'mt-ime.exe',
+                       'winex11.so', 'office/libGL.so.1', 'office/mt-pe.so', 'licenses/Mesa-Xlib',
+                       'lib/libwayland-client.so.0', 'lib/libxkbcommon.so.0', 'mt-ime.exe',
                        'lib/libvulkan_freedreno.so', 'lib/libvulkan.so.1', 'lib/libxcb-xfixes.so.0', 'winevulkan.so',
                        'system32/mt-xinput.dll', 'syswow64/mt-xinput.dll'):
             if driver not in files:

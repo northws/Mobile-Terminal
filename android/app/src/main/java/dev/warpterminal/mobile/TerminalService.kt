@@ -197,6 +197,12 @@ class TerminalService : Service() {
         val action = intent?.action
         when (action) {
             INSTALL -> install(intent.data)
+            DEPLOY_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val edition = OfficeEdition.entries.firstOrNull { it.product == intent.getStringExtra(APP_ID) } ?: return
+                wineSessions.deploy(intent.getIntExtra(WINE_ID, 0), OfficeSelection(
+                    intent.getStringExtra(APP_FILE).orEmpty(), intent.getStringExtra(OFFICE_SOURCE).orEmpty(),
+                    intent.getStringExtra(OFFICE_VERSION).orEmpty(), intent.getStringExtra(OFFICE_LANGUAGE).orEmpty(), edition))
+            }
             WINE_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 if (intent.getBooleanExtra(CREATE_OFFICE, false)) wineSessions.createOffice()
                 else wineSessions.installOffice(intent.data)
@@ -808,6 +814,10 @@ class TerminalService : Service() {
 
     companion object {
         internal const val WINE_SNAPSHOT = "wine_snapshot"
+        internal const val DEPLOY_OFFICE = "deploy_office"
+        internal const val OFFICE_SOURCE = "office_source"
+        internal const val OFFICE_VERSION = "office_version"
+        internal const val OFFICE_LANGUAGE = "office_language"
         internal const val WINE_OFFICE = "wine_office"
         internal const val CREATE_OFFICE = "create_office"
         internal const val WINE_APP = "wine_app"

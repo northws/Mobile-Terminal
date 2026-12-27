@@ -1,5 +1,15 @@
 # Mobile Terminal 验证记录
 
+## beta 的 Office 离线部署，2026-12-28
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，Adreno 840，4 KiB 页）覆盖升级了调试签名的 `dev.warpterminal.mobile.beta.preview`。当次 `build/mobile-terminal-arm64-wine-preview.apk` 为 1,488,588,143 字节，设备与主机 SHA-256 均为 `dbae193eaa325d9e95a23f6dacc46a8e06ccc3df30e893713a3eeef57586dc56`。升级前后 Wine 偏好、三个现有容器的 `user.reg` 和离线源 `setup.exe` 哈希一致。未使用模拟器。
+
+- 主机使用 WSL Debian 13、缓存的 UML 生产磁盘、锁定的组件和 `-PwarpIsolatedTest=true` 干净构建。v2 签名、16 KiB 对齐、上游清单和 `scripts/verify-uml-apk.py --release` 通过。`scripts/test-host` 通过 86 项 JVM、7 项 Rust 测试及 PTY、Wayland、Vulkan 等检查。WSL 补跑 XCB 像素测试，Windows Node.js 补跑 Electron 和 Chromium 用例，均通过。
+- Windows 无线 ADB 在预览包的临时目录执行 `WineOfficeTest`，覆盖损坏归档、中断重试、缺少安装源、普通容器拒绝部署、版本、Mono、记事本、winecfg 和任务管理器。`WineOptionsTest` 和 `WineSessionTest` 分别在 XWayland 与原生 Wayland 通过，覆盖双容器、D 盘、中文输入和保存确认。
+- 在独立测试包和临时前缀中复现。直接运行 `D:\Downloads\Office\Office\setup.exe` 时缺少 ODT 配置，返回 3。传入 `/configure` 后，缺少可用的 OpenGL 上下文导致 OfficeC2RClient 异常。加载 Mesa Xlib softpipe 后，使用同一份 64 位离线介质、简体中文、LTSC 2024 专业增强版 `16.0.17932.20884` 验证。一次无需干预的自动安装耗时 398 秒，退出码 0，临时 XML 已清理。检测到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。
+- 从带 Click-to-Run 残留的测试容器通过界面新建 Office 容器，识别了嵌套目录。选择产品后确认程序坞显示阶段、完成提示和应用列表。这轮手动恢复过测试容器中处于停止状态的 `svchost.exe`。早期排查中也遇到过 `conhost.exe` 暂停，原因待查。未给用户进程发送恢复信号。
+- 在 Box64 下，Office 的 App-V 加载需要针对 PE 页的写权限回退。Word 能到达登录窗口，但窗口内容空白，虚拟桌面也未解决。Excel 提示需要修复。未登录、激活或验证文档编辑。未替用户安装指定许可版本或修改现有前缀。其他产品和语言暂未做完整安装测试。
+
 ## beta 的 Wine4Office 和 Windows 应用选项，2026-12-28
 
 在 beta 分支构建 v1.2.1 架构的独立预览包，覆盖安装到荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，Adreno 840，4 KiB 页）。设备上的 `dev.warpterminal.mobile.beta.preview` 主 APK 与构建产物的 SHA-256 相同。预览版使用调试签名。未发布正式包，未测试模拟器。

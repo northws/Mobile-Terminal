@@ -40,6 +40,8 @@ strip --strip-unneeded -o "$stage/winevulkan.so" build-x/dlls/winevulkan/winevul
 strip --strip-unneeded -o "$stage/winex11.so" build-x/dlls/winex11.drv/winex11.so
 cp "$src/COPYING.LIB" "$stage/licenses/Wine-LGPL"
 bash "$root/scripts/build-wine-turnip" "$work" "$stage"
+aarch64-linux-gnu-gcc -Wall -Wextra -Werror -fPIC -O2 -shared -Wl,-z,max-page-size=16384 -DMT_OFFICE \
+    -o "$stage/office/mt-pe.so" "$root/scripts/wine-pe.c"
 for lib in libwayland-client.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libxkbregistry.so.0 libxml2.so.2 liblzma.so.5 libffi.so.8; do
     cp -L "/usr/lib/aarch64-linux-gnu/$lib" "$stage/lib/"
 done

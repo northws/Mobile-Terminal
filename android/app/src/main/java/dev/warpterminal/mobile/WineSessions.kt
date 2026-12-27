@@ -40,6 +40,10 @@ internal class WineSessions(
         private set
     var officeStatus by mutableStateOf<String?>(null)
         private set
+    var deploying by mutableStateOf<Int?>(null)
+        private set
+    var deploymentStatus by mutableStateOf<Pair<Int, String>?>(null)
+        private set
     var snapshotTask by mutableStateOf<Pair<Int, SnapshotAction>?>(null)
         private set
     var snapshotResult by mutableStateOf<Pair<Int, String>?>(null)
@@ -59,8 +63,8 @@ internal class WineSessions(
     var addonRevision by mutableIntStateOf(0)
         private set
     val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null || addonTask != null ||
-        snapshotTask != null || officeProgress >= 0
-    fun installing(id: Int) = addonTask?.first == id || snapshotTask?.first == id
+        snapshotTask != null || officeProgress >= 0 || deploying != null
+    fun installing(id: Int) = addonTask?.first == id || snapshotTask?.first == id || deploying == id
     fun isOffice(id: Int) = wine.isOffice(id)
     fun containerName(id: Int) = if (isOffice(id)) "Office 容器 $id" else "容器 $id"
 
@@ -88,6 +92,33 @@ internal class WineSessions(
         }
     }
 
+    fun deploy(id: Int, selection: OfficeSelection) {
+        if (id !in 1..count || !isOffice(id) || deploying != null || installing(id) || stopping(id) || running(id)) return
+        deploying = id
+        deploymentStatus = id to "正在检查 Office 离线源"
+        message = null
+        changed()
+        scope.launch {
+            try {
+                service.graphics.prepare()
+                service.graphics.activate()
+                withContext(Dispatchers.IO) {
+                    wine.deployOffice(id, selection) { deploymentStatus = id to it }
+                }
+                deploymentStatus = id to "Office 安装已完成，已检测到 Word 和 Excel"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LinkageError) {
+                deploymentStatus = id to "无法加载 Wine 图形组件"
+            } catch (e: Exception) {
+                deploymentStatus = id to (e.localizedMessage ?: "Office 安装失败，请检查离线源和可用空间")
+            } finally {
+                deploying = null
+                changed()
+            }
+        }
+    }
+
     fun createOffice() {
         if (officeProgress >= 0 || !officeReady) return
         val id = count + 1
@@ -98,7 +129,7 @@ internal class WineSessions(
             try {
                 withContext(Dispatchers.IO) { wine.container(id, createOffice = true) }
                 selectNew(id)
-                officeStatus = "已创建 Office 容器 $id，返回 Windows 应用后可导入安装程序"
+                officeStatus = "已创建 Office 容器 $id，返回 Windows 应用后可安装离线 Office"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -136,6 +167,7 @@ internal class WineSessions(
                     wine.snapshots.recover(id) { applyState(id, it) }
                     wine.snapshot(id, action, value, state) { applyState(id, it) }
                 }
+                if (action == SnapshotAction.RESTORE && deploymentStatus?.first == id) deploymentStatus = null
                 snapshotResult = id to if (action == SnapshotAction.RESTORE) "已恢复快照，并保留恢复前的备份" else "快照已${action.label}"
             } catch (e: CancellationException) {
                 throw e
@@ -176,7 +208,7 @@ internal class WineSessions(
         }
     }
 
-    fun running(id: Int) = id in jobs || service.graphics.tabs.any { it.wineContainer == id && it.error == null }
+    fun running(id: Int) = deploying == id || id in jobs || service.graphics.tabs.any { it.wineContainer == id && it.error == null }
     fun stopping(id: Int) = id in stopping
     var shortcuts by mutableStateOf(shortcutsFor(selected))
         private set
@@ -259,7 +291,7 @@ internal class WineSessions(
     }
 
     fun shutdown(id: Int) {
-        if (id !in 1..count || !running(id) || stopping(id)) return
+        if (id !in 1..count || !running(id) || stopping(id) || deploying == id) return
         if (service.graphics.tabs.any { it.wineContainer == id && it.error == null }) {
             message = "请先保存文件并关闭容器 $id 的窗口"
             return

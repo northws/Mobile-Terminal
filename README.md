@@ -43,8 +43,12 @@ XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围
 ### Wine4Office 插件（实验）
 
 1. 打开「Windows 应用 → 依赖项 → 运行时插件」，选择「下载并安装」或「导入官方 .tar.zst 文件」。使用 [Wine4Office 0.1.11 RC2](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) 的 x86_64 归档，约 388 MiB。建议为插件与第一个专用容器预留 5 GiB，另备 Office 安装空间。
-2. 安装完成后点「新建 Office 容器」，返回「Windows 应用」。新容器使用独立的 Wine 11.14 前缀，保留原有 Wine 10.10 容器。为匹配驱动版本，专用容器固定使用 XWayland 和 Wine 内置渲染。
-3. 点「导入并运行 EXE 或 MSI」，选择你有权使用的 Office 安装程序。安装结束后，应用会检查两个 Program Files 目录下的常见 Office 14、15 和 16 路径并显示识别到的程序。插件不含 Microsoft Office 或许可。Office 实际安装、激活和联网功能尚未验证。
+2. 点「新建 Office 容器」，返回「Windows 应用」。新容器使用独立的 Wine 11.14 前缀、XWayland 和 Mesa 软件渲染。如果旧容器已有 Click-to-Run 服务，但安装没有完成，可在该容器的 Microsoft Office 卡片上直接新建。旧容器与共享 D 盘的文件都会保留。
+3. 准备自己有权使用的 64 位 Office 离线安装源。把 Office 部署工具 `setup.exe` 和整个 `Office` 目录放在 `D:\Downloads` 或 `D:\Downloads\Office` 下。也支持 `setup.exe` 与 `Data` 同级，例如 `D:\Downloads\Office\Office\setup.exe` 和 `D:\Downloads\Office\Office\Data\v64.cab`。保留 `Data` 下的版本子目录、CAB 和语言文件。只有在线引导程序 `OfficeSetup.exe` 时无法进行离线安装。
+4. 新容器创建后还需至少 8 GiB 可用空间。点「安装离线 Office」，核对路径、版本号和语言，选择与安装源和许可匹配的产品，点「开始安装」。目前识别简体中文和英语的 64 位安装源，产品列表不代表兼容性承诺。应用会生成临时 XML，用 `setup.exe /configure` 启动，安装期间使用 Box64 默认预设。直接双击部署工具不会传入这些配置。
+5. 安装窗口可能暂时消失。请在「Windows 应用」里查看阶段和等待时间，保持容器运行。安装器返回成功且检测到 Word 和 Excel 后，程序列表会更新。安装源缺文件时可补齐后点「重新检测」。若失败后留下 Click-to-Run 服务，请在新容器中重试。
+
+插件不含 Microsoft Office 或许可。应用不自动接受许可条款，不写入密钥。真机验证了 LTSC 2024 专业增强版 `16.0.17932.20884` 简体中文的离线安装。Word 登录窗口仍可能空白，Excel 可能弹出修复提示。激活、打开和保存文档尚未验证。详见[验证记录](docs/verification.md)。
 
 ### Wine 扩展与 Winetricks
 

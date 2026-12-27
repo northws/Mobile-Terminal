@@ -194,6 +194,46 @@ internal class WineRuntime(
         } finally { cleanWineTree(staging) }
     }
 
+    fun hasOfficeClient(id: Int) = File(containers,
+        "$id/home/.wine/drive_c/Program Files/Common Files/Microsoft Shared/ClickToRun/OfficeClickToRun.exe").isFile
+
+    // ODT relies on its working directory, elevation relaunch and the real process exit status.
+    // Keep the deployment file private to the prefix. A separate Explorer launcher exits early.
+    suspend fun deployOffice(id: Int, selection: OfficeSelection, status: (String) -> Unit) {
+        val dir = container(id)
+        check(office.owns(dir)) { "请在 Office 容器中安装" }
+        check(!hasOfficeClient(id) && officePrograms(id).isEmpty()) { "此容器已有 Office 组件，请新建 Office 容器" }
+        val media = OfficeMedia.find(home).firstOrNull { it.matches(selection) }
+            ?: error("找不到完整的 Office 离线源，请检查 D 盘的 Downloads 目录")
+        check(dir.usableSpace >= 8L * 1024 * 1024 * 1024) { "请确保有至少 8 GiB 可用空间" }
+        configure(dir, WineProfile(sound = false))
+        val drive = File(dir, "home/.wine/drive_c")
+        val xml = File.createTempFile("mt-office-", ".xml", drive)
+        try {
+            xml.writeText(media.configuration(selection))
+            val setup = command(root, dir, listOf(media.setupPath, "/configure", "C:\\${xml.name}"))
+                .directory(media.setup.parentFile).redirectOutput(File("/dev/null")).apply {
+                    // The manager disables the CLR for deployment. Preserve Mono for normal apps.
+                    environment()["WINEDLLOVERRIDES"] = environment()["WINEDLLOVERRIDES"] + ";mscoree=;mshtml=b"
+                }.start()
+            try {
+                var elapsed = 0
+                while (!setup.waitFor(2, TimeUnit.SECONDS)) {
+                    currentCoroutineContext().ensureActive()
+                    elapsed += 2
+                    val phase = when {
+                        File(drive, "Program Files/Microsoft Office/root/Office16/WINWORD.EXE").isFile -> "正在注册 Office 组件"
+                        hasOfficeClient(id) -> "正在部署 Office 文件"
+                        else -> "正在准备 Office 安装程序"
+                    }
+                    status("$phase · 已等待 $elapsed 秒")
+                }
+                check(setup.exitValue() == 0) { "Office 安装失败（退出码 ${setup.exitValue()}），请检查安装源和产品版本" }
+                check(officePrograms(id).keys.containsAll(listOf("Word", "Excel"))) { "安装已退出，未检测到 Word 和 Excel" }
+            } finally { if (setup.isAlive) setup.destroy() }
+        } finally { xml.delete() }
+    }
+
     fun isOffice(id: Int) = office.owns(File(containers, id.toString()))
 
     fun officePrograms(id: Int): Map<String, String> {
@@ -370,6 +410,14 @@ internal class WineRuntime(
                 "WINEDEBUG" to "-all",
             ))
             environment().putAll((profile ?: WineProfile(sound = false)).environment(nativeDlls))
+            if (runner != null && profile != null) {
+                environment()["LD_LIBRARY_PATH"] = "/opt/mt-tools/office:/opt/mt-tools/lib:/usr/lib"
+                environment()["LD_PRELOAD"] = "/opt/mt-tools/office/mt-pe.so"
+                environment()["GALLIUM_DRIVER"] = "softpipe"
+                environment()["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                environment()["XLIB_NO_SHM"] = "1"
+                environment()["XLIB_SKIP_ARGB_VISUALS"] = "1"
+            }
             if (profile?.display == WineDisplay.X11) {
                 // XWayland shares one rotating output. A container may have other windows
                 // larger than the focused one, including a 100% view in the other orientation.

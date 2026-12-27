@@ -57,3 +57,24 @@ for symbol in vkCreateWaylandSurfaceKHR vkGetPhysicalDeviceWaylandPresentationSu
 done
 cp -L "$loader" "$stage/lib/"
 cp /usr/share/doc/libvulkan1/copyright "$stage/licenses/libvulkan1"
+
+# Wine4Office's Click-to-Run UI requires D3D backed by desktop OpenGL. The
+# Winlator root has a dangling libGL link and rootless XWayland has no GLX.
+# Keep this Xlib implementation private to the Office runner.
+archive="mesa_$UML_MESA_VERSION.orig.tar.gz"
+fetch_source "$cache/virgl/$archive" "$UML_MESA_SHA256" "https://deb.debian.org/debian/pool/main/m/mesa/$archive"
+src="mesa-$UML_MESA_VERSION"
+[[ -f "$src/meson.build" ]] || tar xf "$cache/virgl/$archive"
+options=()
+if [[ -f office-gl/build.ninja ]]; then options+=(--reconfigure); fi
+meson setup "${options[@]}" office-gl "$src" --cross-file linux.ini --wrap-mode=nodownload \
+    -Dbuildtype=release -Db_ndebug=true -Doptimization=2 -Dplatforms=x11 -Dglx=xlib -Dshared-glapi=disabled \
+    -Dgallium-drivers=swrast -Dllvm=disabled -Dvulkan-drivers= -Dgbm=disabled -Degl=disabled \
+    -Dgles1=disabled -Dgles2=disabled -Dglvnd=false -Dgallium-vdpau=disabled -Dgallium-va=disabled \
+    -Dgallium-xa=disabled -Dgallium-nine=false -Dgallium-omx=disabled -Dgallium-opencl=disabled \
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dselinux=false -Dzstd=disabled -Dxlib-lease=disabled -Dbuild-tests=false
+target=src/gallium/targets/libgl-xlib/libGL.so.1.5.0
+ninja -C office-gl -j"${WARP_JOBS:-8}" "$target"
+mkdir -p "$stage/office"
+aarch64-linux-gnu-strip -o "$stage/office/libGL.so.1" "office-gl/$target"
+cp "$src/docs/license.rst" "$stage/licenses/Mesa-Xlib"

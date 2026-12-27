@@ -39,6 +39,14 @@ class WineOfficeTest {
             val container = wine.container(2, true)
             assertTrue(wine.office.owns(container))
             assertFalse(wine.office.owns(normal))
+            val selection = OfficeSelection("D:\\Downloads\\setup.exe", "D:\\Downloads", "16.0.17932.20884", "zh-cn", OfficeEdition.PRO_2024)
+            for (id in listOf(1, 2)) {
+                val failure = runCatching { wine.deployOffice(id, selection) {} }.exceptionOrNull()
+                assertTrue(failure is IllegalStateException)
+                assertFalse(wine.hasOfficeClient(id))
+            }
+            val drive = File(container, "home/.wine/drive_c")
+            assertFalse(drive.listFiles()!!.any { it.name.startsWith("mt-office-") })
             withContext(Dispatchers.Main) { sessions.prepare(); sessions.activate() }
             wine.configure(container, WineProfile(sound = false))
             try {
