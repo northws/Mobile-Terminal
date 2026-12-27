@@ -1,5 +1,17 @@
 # Mobile Terminal 验证记录
 
+## v2.0.0 正式包
+
+2026-12-28，代码来自 [75f4ff0](https://github.com/northws/Mobile-Terminal/commit/75f4ff0efdd0be34125a92ff8b6142301f662e4f)。合并提交 `8affbc4` 的文件树与该提交一致。发布记录仅更新文档。
+
+- `mobile-terminal-arm64-release.apk`，1,459,410,662 字节，SHA-256 为 `2ed01bc4cdedbc7ee2704a57c0c769eb09eff4d047c80e1e06db37821adde677`。包名 `dev.warpterminal.mobile`，版本 2.0.0（43），仅 arm64-v8a，minSdk 29、targetSdk 36，关闭调试。APK v3 签名、16 KiB 对齐和上游清单检查通过，签名证书与 v1.2.1 的正式 APK 相同。
+- WSL Debian 13 使用 `LC_ALL=C.UTF-8`、锁定版本的 Termux 源码、上一轮已验证的 TAWC 原生库和 UML 生产模板，执行 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process`。重建 ARM64 后端和 Wine 工具，93 项 Release 单元测试全部通过。验证了 UML 的 9 个可执行文件和 1,081,765,030 字节磁盘，磁盘 SHA-256 为 `5e3ba145f1afe6d687baa9d53706cf1702e93a00e985ce2677938f9924b63385`。
+- `scripts/test-host` 通过 93 项 Debug JVM 和 7 项 Rust 测试。新增用例覆盖容器编号不复用、最后一个容器删除后的选择、中文和空格、旧 EXE 和 MSI 入口、越界路径、符号链接及失效文件。另在 Xvfb 下通过 XCB 像素测试，在 Windows Node 下通过 Electron 退出和 Chromium 共享图像测试。
+- 荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）使用 Windows 无线 ADB 连接，在单独的 `dev.warpterminal.mobile.beta.wineqa` 调试包中验证。此包省略 UML 模板，主机与设备 APK 的 SHA-256 均为 `1bbcea7fae349a37aa8a81435005131154455a1577e19e2a8799ac13ac48ebfa`。测试包和临时数据已清理，未覆盖设备上的正式版和预览版。
+- `WineSessionTest` 在 XWayland 和原生 Wayland 下分别通过。实际启动 C 盘记事本和 D 盘含空格路径的 EXE，验证多容器窗口归属、中文输入、保存与关闭、7-Zip 和文件管理器。窗口运行期间删除请求在写入删除记录前被拒绝。
+- `WineLibraryDeviceTest` 在测试前缀中确认了中文文件名、同名跨盘入口、旧版列表迁移、移除与重新添加、Linux 程序坞偏好隔离和恢复。模拟已保存删除记录但尚未清理文件的中断，再次读取记录后清理了目标容器、临时目录和快照。其他容器、D 盘文件和共享运行时仍在。首次后台测试在解包时暂停，改为打开独立测试 Activity 后通过。
+- 本次未在模拟器或 16 KiB 页真机上运行，未覆盖安装正式包，未逐项操作所有程序坞菜单。Office 结果沿用下方的隔离验证，尚未通过激活和文档编辑验收。原生 Freedreno 仍需要设备开放 MSM DRM。
+
 ## beta 的 Wine 版本、驱动更新和双后端回归，2026-12-28
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）已覆盖安装 `dev.warpterminal.mobile.beta.preview`。本次预览 APK 为 1,494,896,187 字节，主机和设备上的 SHA-256 均为 `7f31656ea4cc5133c5436379c81a16e75e61e8f07f6cc1bd5d922bd82b9a834e`。升级前后的 Wine 偏好、三个原容器的 `user.reg` 和共享 D 盘的 Office 部署工具哈希相同。独立验证包、复制的离线介质和临时输入已清理。用户容器未安装 Office，未被切换运行时。
