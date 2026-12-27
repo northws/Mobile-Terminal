@@ -58,6 +58,18 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
     val pending = wine.pendingRunner(id)
     val unlocked = !wine.stopping(id) && !wine.installing(id)
     val enabled = unlocked && !pending
+    var showBrowser by rememberSaveable(id) { mutableStateOf(false) }
+    if (showBrowser) WinePathDialog(service, id) { showBrowser = false }
+    var deleteTarget by rememberSaveable { mutableStateOf<Int?>(null) }
+    if (deleteTarget == id) AlertDialog(onDismissRequest = { deleteTarget = null },
+        title = { Text("删除${wine.containerName(id)}？") },
+        text = { Text("这会永久删除此容器的 C 盘、注册表、设置、快捷方式和所有快照。共享 D 盘和其他容器会保留。" +
+            if (wine.ids.size == 1) "删除后会新建一个空容器。" else "") },
+        confirmButton = { TextButton(enabled = wine.canDelete(id), onClick = {
+            deleteTarget = null
+            start(Intent(TerminalService.WINE_DELETE).putExtra(TerminalService.WINE_ID, id))
+        }) { Text("永久删除", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } })
     var snapshots by rememberSaveable(id) { mutableStateOf(false) }
     if (snapshots) WineSnapshotDialog(service, id, start) { snapshots = false }
     val programs by key(id) {
@@ -84,8 +96,14 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
             Text("Windows 应用", style = MaterialTheme.typography.headlineMedium)
             Text("${runner.label}  ·  Box64 0.4.4" + if (pending) "  ·  待准备" else "", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (id in 1..wine.count) FilterChip(wine.selected == id, { wine.choose(id) }, { Text(wine.containerName(id)) })
-                TextButton(enabled = wine.officeProgress < 0, onClick = { wine.choose(wine.count + 1) }) { Text("新建容器") }
+                for (number in wine.ids) FilterChip(id == number, { wine.choose(number) }, { Text(wine.containerName(number)) },
+                    enabled = wine.deleting == null)
+                TextButton(enabled = wine.canCreate, onClick = wine::create) { Text("新建容器") }
+            }
+            if (wine.deleting == id) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("正在删除容器 $id")
+                return@Column
             }
             if (wine.running(wine.selected)) {
                 val windows = service.graphics.tabs.count { it.wineContainer == wine.selected && it.error == null }
@@ -170,6 +188,13 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                             Text("恢复此容器的默认设置")
                         }
                     }
+                    if (showConfig || pending) {
+                        HorizontalDivider()
+                        TextButton(onClick = { deleteTarget = id }, enabled = wine.canDelete(id),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                            Text("删除容器")
+                        }
+                    }
                 }
             }
             if (pending) return@Column
@@ -187,15 +212,38 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
             Button(enabled = enabled, onClick = { importing = wine.selected; picker.launch(arrayOf("*/*")) }) {
                 Text("导入并运行 EXE 或 MSI")
             }
+            OutlinedButton(enabled = enabled, onClick = { showBrowser = true }) { Text("从容器路径添加 EXE") }
             HorizontalDivider()
-            Text("应用", style = MaterialTheme.typography.titleMedium)
-            for (program in programs) {
-                OutlinedCard(onClick = { launch(WineSessions.OFFICE_LINK + program) }, enabled = enabled,
-                    modifier = Modifier.fillMaxWidth()) { Text(program, Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("程序坞", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (wine.hidden.isNotEmpty()) TextButton(enabled = unlocked, onClick = { wine.restoreShortcuts(id) }) {
+                    Text("恢复内置和 Office 入口")
+                }
             }
-            for (name in listOf(null, WineSessions.SEVEN_ZIP, WineSessions.EXPLORER) + wine.shortcuts) {
-                OutlinedCard(onClick = { launch(name) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-                    Text(name ?: "记事本", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
+            val shortcuts = buildList {
+                programs.forEach { add(WineSessions.OFFICE_LINK + it) }
+                addAll(listOf("记事本", WineSessions.SEVEN_ZIP, WineSessions.EXPLORER))
+                removeAll(wine.hidden)
+                addAll(wine.shortcuts)
+            }
+            var remove by rememberSaveable(id) { mutableStateOf<String?>(null) }
+            for (entry in shortcuts) {
+                val path = if (entry in wine.shortcuts) wineShortcutPath(entry) else null
+                val title = path?.substringAfterLast('\\') ?: entry.removePrefix(WineSessions.OFFICE_LINK)
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).clickable(enabled = enabled) {
+                            launch(entry.takeUnless { it == "记事本" })
+                        }.padding(16.dp)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium)
+                            if (path != null) WineHint(path)
+                        }
+                        IconButton(enabled = unlocked, onClick = { remove = entry }) { Glyph(Symbol.Clear, "移除$title") }
+                    }
+                }
+                if (remove == entry) DockRemoval(path ?: title, { remove = null }) {
+                    wine.removeShortcut(id, entry)
+                    remove = null
                 }
             }
             Text("从顶部“文件”菜单导入的文件位于 D 盘的 Downloads 文件夹。各容器共用 D 盘，请只运行可信程序。",

@@ -23,9 +23,11 @@ internal class WineSessions(
     private val changed: () -> Unit,
 ) {
     private val prefs = service.getSharedPreferences("wine", 0)
-    var count by mutableIntStateOf(prefs.getInt("count", 1))
-        private set
-    var selected by mutableIntStateOf(prefs.getInt("selected", 1).coerceIn(1, count))
+    private val library = WineLibrary(prefs)
+    private var containers by mutableStateOf(WineContainers.load(prefs))
+    val ids get() = containers.ids
+    val selected get() = containers.selected
+    var deleting by mutableStateOf<Int?>(null)
         private set
     var message by mutableStateOf<String?>(null)
         private set
@@ -76,9 +78,9 @@ internal class WineSessions(
         private set
     var addonRevision by mutableIntStateOf(0)
         private set
-    val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null || addonTask != null ||
+    val running get() = deleting != null || jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null || addonTask != null ||
         snapshotTask != null || officeProgress >= 0 || deploying != null || runnerTask != null || driverTask
-    fun installing(id: Int) = addonTask?.first == id || snapshotTask?.first == id || deploying == id || runnerTask?.first == id
+    fun installing(id: Int) = deleting == id || addonTask?.first == id || snapshotTask?.first == id || deploying == id || runnerTask?.first == id
     fun isOffice(id: Int) = wine.isOffice(id)
     fun containerName(id: Int) = if (isOffice(id)) "Office 容器 $id" else "容器 $id"
 
@@ -100,7 +102,7 @@ internal class WineSessions(
     }
 
     fun changeRunner(id: Int, version: WineRunner, uri: Uri?) {
-        if (id !in 1..count || runnerTask != null || installing(id) || running(id) || stopping(id)) return
+        if (id !in ids || runnerTask != null || installing(id) || running(id) || stopping(id)) return
         if (version == WineRunner.OFFICE && !isOffice(id)) return
         val state = WineState(profile(id), shortcutsFor(id))
         runnerTask = id to version
@@ -165,7 +167,7 @@ internal class WineSessions(
     }
 
     fun deploy(id: Int, selection: OfficeSelection) {
-        if (id !in 1..count || !isOffice(id) || deploying != null || installing(id) || stopping(id) || running(id)) return
+        if (id !in ids || !isOffice(id) || deploying != null || installing(id) || stopping(id) || running(id)) return
         deploying = id
         deploymentStatus = id to "正在检查 Office 离线源"
         message = null
@@ -192,15 +194,15 @@ internal class WineSessions(
     }
 
     fun createOffice() {
-        if (officeProgress >= 0 || !officeReady) return
-        val id = count + 1
+        if (!canCreate || !officeReady) return
+        val id = containers.last + 1
         officeProgress = 101
         officeStatus = null
         changed()
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { wine.container(id, createOffice = true) }
-                selectNew(id)
+                select(containers.add())
                 officeStatus = "已创建 Office 容器 $id，返回 Windows 应用后可安装离线 Office"
             } catch (e: CancellationException) {
                 throw e
@@ -219,9 +221,19 @@ internal class WineSessions(
     }
 
     private var recovered = false
-    fun recoverSnapshots() {
+    suspend fun recoverSnapshots() {
         if (recovered) return
-        for (id in 1..count) wine.snapshots.recover(id) { applyState(id, it) }
+        for (id in library.pending()) {
+            try {
+                wine.deleteContainer(id) {}
+                library.cleaned(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                message = "容器 $id 的文件清理未完成，下次启动会重试"
+            }
+        }
+        for (id in ids) wine.snapshots.recover(id) { applyState(id, it) }
         profiles.clear()
         detected.clear()
         versions.clear()
@@ -230,7 +242,7 @@ internal class WineSessions(
     }
 
     fun snapshot(id: Int, action: SnapshotAction, value: String) {
-        if (id !in 1..count || snapshotTask != null || installing(id) || running(id) || stopping(id)) return
+        if (id !in ids || snapshotTask != null || installing(id) || running(id) || stopping(id)) return
         if (pendingRunner(id)) return
         snapshotTask = id to action
         snapshotResult = null
@@ -263,7 +275,7 @@ internal class WineSessions(
     }
 
     fun changeAddon(id: Int, addon: WineAddon, remove: Boolean, uri: Uri?) {
-        if (id !in 1..count || addonTask != null || installing(id) || running(id) || stopping(id)) return
+        if (id !in ids || addonTask != null || installing(id) || running(id) || stopping(id)) return
         if (pendingRunner(id)) return
         addonTask = id to addon
         addonError = null
@@ -291,11 +303,40 @@ internal class WineSessions(
     fun stopping(id: Int) = id in stopping
     var shortcuts by mutableStateOf(shortcutsFor(selected))
         private set
-    private fun shortcutsFor(id: Int) = prefs.getStringSet("programs-$id", emptySet()).orEmpty().sorted()
+    private fun shortcutsFor(id: Int) = library.programs(id)
+    var hidden by mutableStateOf(library.hidden(selected))
+        private set
+
+    fun addShortcut(id: Int, path: String) {
+        if (id !in ids || installing(id) || stopping(id)) return
+        val added = library.add(id, path)
+        if (selected == id) {
+            shortcuts = shortcutsFor(id)
+            message = if (added) "已添加到程序坞" else "此应用已在程序坞中"
+        }
+    }
+
+    fun removeShortcut(id: Int, key: String) {
+        if (id != selected || installing(id)) return
+        if (key in shortcuts) {
+            library.remove(id, key)
+            shortcuts = shortcutsFor(id)
+        } else {
+            hidden = hidden + key
+            library.setHidden(id, hidden)
+        }
+        message = null
+    }
+
+    fun restoreShortcuts(id: Int) {
+        if (id != selected || installing(id)) return
+        hidden = emptySet()
+        library.setHidden(id, hidden)
+    }
 
     fun profile(id: Int) = profiles[id] ?: WineProfile.decode(prefs.getString("profile-$id", null))
     fun save(id: Int, profile: WineProfile) {
-        if (id !in 1..count || installing(id) || running(id) || stopping(id) || (profile.gpu && !gpuReady)) return
+        if (id !in ids || installing(id) || running(id) || stopping(id) || (profile.gpu && !gpuReady)) return
         if (profile.display == WineDisplay.WAYLAND && !wine.runners.wayland(runner(id))) return
         profiles[id] = profile
         prefs.edit().putString("profile-$id", profile.encode()).apply()
@@ -370,36 +411,71 @@ internal class WineSessions(
         devices.clear()
     }
 
-    private suspend fun start(id: Int, args: List<String>): Process = preparing.withLock {
+    private suspend fun start(id: Int, args: List<String>, directory: File?): Process = preparing.withLock {
         val config = profile(id)
         val active = devices[id] ?: withContext(Dispatchers.IO) {
             val container = wine.container(id)
             wine.configure(container, config)
             Devices(container, config)
         }.also { devices[id] = it }
-        withContext(Dispatchers.IO) { wine.launch(active.container, args) }
+        withContext(Dispatchers.IO) { wine.launch(active.container, args, directory) }
     }
 
-    private fun selectNew(id: Int) {
-        count = id
-        prefs.edit().putInt("count", count).apply()
-        choose(id)
+    val canCreate get() = officeProgress < 0 && deleting == null
+    fun create() {
+        if (canCreate) select(containers.add())
     }
 
     fun choose(id: Int) {
-        if (id !in 1..count + 1) return
-        if (id == count + 1) {
-            if (officeProgress < 0) selectNew(id)
-            return
-        }
-        selected = id
-        prefs.edit().putInt("selected", id).apply()
-        shortcuts = shortcutsFor(id)
+        if (id in ids && deleting == null) select(containers.copy(selected = id))
+    }
+
+    private fun select(value: WineContainers) {
+        value.write(prefs.edit()).apply()
+        containers = value
+        shortcuts = shortcutsFor(selected)
+        hidden = library.hidden(selected)
         message = null
     }
 
+    fun canDelete(id: Int) = id == selected && canCreate && !installing(id) && !running(id) && !stopping(id)
+
+    fun delete(id: Int) {
+        if (!canDelete(id)) return
+        val remaining = containers.remove(id)
+        deleting = id
+        message = "正在删除容器 $id"
+        changed()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    wine.deleteContainer(id) { library.retire(id, remaining) }
+                    library.cleaned(id)
+                }
+                message = "已删除容器 $id，共享 D 盘已保留"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = if (id in library.pending()) "容器 $id 已移除，下次启动会重试清理文件"
+                    else e.localizedMessage ?: "删除容器失败"
+            } finally {
+                containers = WineContainers.load(prefs)
+                if (id !in ids) {
+                    devices.remove(id)?.close()
+                    profiles.remove(id)
+                    detected.remove(id)
+                    versions.remove(id)
+                    shortcuts = shortcutsFor(selected)
+                    hidden = library.hidden(selected)
+                }
+                deleting = null
+                changed()
+            }
+        }
+    }
+
     fun shutdown(id: Int) {
-        if (id !in 1..count || !running(id) || stopping(id) || deploying == id) return
+        if (id !in ids || !running(id) || stopping(id) || deploying == id) return
         if (service.graphics.tabs.any { it.wineContainer == id && it.error == null }) {
             message = "请先保存文件并关闭容器 $id 的窗口"
             return
@@ -429,7 +505,7 @@ internal class WineSessions(
     }
 
     fun launch(id: Int, name: String?, source: Uri?) {
-        if (id !in 1..count || stopping(id) || installing(id)) return
+        if (id !in ids || stopping(id) || installing(id)) return
         if (pendingRunner(id)) {
             message = "请先准备此容器的 Wine 运行时"
             return
@@ -441,6 +517,7 @@ internal class WineSessions(
             try {
                 val imported = source?.let { FileExchange(service.contentResolver, wine.home).import(it).substringAfterLast('/') }
                 val app = imported ?: name
+                var directory: File? = null
                 val args = when {
                     app == null -> listOf("C:\\windows\\system32\\notepad.exe")
                     app == WINECFG -> listOf("C:\\windows\\system32\\winecfg.exe")
@@ -452,22 +529,21 @@ internal class WineSessions(
                     app == SEVEN_ZIP -> listOf("C:\\7-Zip\\7zFM.exe")
                     app == EXPLORER -> listOf("C:\\windows\\system32\\winefile.exe", "C:\\")
                     else -> {
-                        validateFileComponent(app)
-                        val path = "D:\\Downloads\\$app"
-                        when (app.substringAfterLast('.').lowercase()) {
-                            "msi" -> listOf("msiexec.exe", "/i", path)
-                            "exe" -> listOf(path)
-                            else -> error("请选择 EXE 或 MSI 文件")
+                        val file = withContext(Dispatchers.IO) {
+                            wine.files(id).executable(wineShortcutPath(app), allowMsi = true)
                         }
+                        directory = file.file.parentFile
+                        if (file.path.endsWith(".msi", true)) listOf("msiexec.exe", "/i", file.path)
+                        else listOf(file.path)
                     }
                 }
                 if (imported != null) {
-                    prefs.edit().putStringSet("programs-$id", shortcutsFor(id).toSet() + imported).apply()
+                    library.add(id, imported)
                     if (selected == id) shortcuts = shortcutsFor(id)
                 }
                 service.graphics.prepare()
                 service.graphics.activate()
-                val process = start(id, args)
+                val process = start(id, args, directory)
                 message = null
                 val result = try { runInterruptible(Dispatchers.IO) { process.waitFor() } }
                     finally { if (process.isAlive) process.destroy() }

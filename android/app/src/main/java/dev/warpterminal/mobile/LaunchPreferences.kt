@@ -13,11 +13,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
-internal class LaunchPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("graphics-launch", Context.MODE_PRIVATE)
+internal class LaunchPreferences(context: Context, preferencesName: String = "graphics-launch") {
+    private val prefs = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
     private val approvals = mutableStateMapOf<String, String>().apply {
         prefs.all.forEach { (key, value) -> if (key.startsWith("allow:") && value is String) put(key, value) }
     }
+    private val hidden = mutableStateMapOf<Boolean, Set<String>>().apply {
+        for (uml in listOf(true, false)) put(uml, prefs.getStringSet(hiddenKey(uml), null).orEmpty())
+    }
+
+    private fun hiddenKey(uml: Boolean) = if (uml) "hidden:uml" else "hidden:tawcroot"
+    fun hiddenApps(uml: Boolean) = hidden[uml].orEmpty()
+    fun setHiddenApps(uml: Boolean, apps: Set<String>) {
+        hidden[uml] = apps
+        prefs.edit().putStringSet(hiddenKey(uml), apps).apply()
+    }
+
     var chromium by mutableStateOf(ChromiumRendering.entries.find { it.name == prefs.getString("rendering", null) }
         ?: ChromiumRendering.AUTOMATIC)
         private set

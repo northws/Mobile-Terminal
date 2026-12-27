@@ -329,6 +329,22 @@ internal class WineRuntime(
         check(!active) { "容器仍有后台进程，请等待退出或通过任务管理器关闭后重试" }
     }
 
+    fun files(id: Int): WineFiles {
+        require(id > 0)
+        return WineFiles(File(containers, "$id/home/.wine/drive_c"), home)
+    }
+
+    suspend fun deleteContainer(id: Int, retire: () -> Unit) = prepare.withLock {
+        require(id > 0)
+        requireStopped(id)
+        retire()
+        val dir = File(containers, id.toString())
+        profiles.remove(dir)
+        dllOverrides.remove(dir)
+        for (suffix in listOf("", ".new", ".restoring", ".previous")) cleanWineTree(File(containers, "$id$suffix"))
+        cleanWineTree(File(base, "snapshots/$id"))
+    }
+
     suspend fun switchRunner(id: Int, version: WineRunner, state: WineState) {
         check(runners.installed(version)) { "请先安装 ${version.label}" }
         check(version != WineRunner.OFFICE || isOffice(id)) { "请新建专用 Office 容器" }
@@ -429,8 +445,11 @@ internal class WineRuntime(
     // An implicit Wine desktop is terminated by the Winlator build after startup.
     // Starting Explorer explicitly keeps its InputOnly clip window alive. Without
     // a desktop size, Wine still maps each top-level window separately.
-    fun launch(container: File, args: List<String>): Process =
-        run(container, listOf("C:\\windows\\system32\\explorer.exe", "/desktop") + args)
+    fun launch(container: File, args: List<String>, directory: File? = null): Process {
+        val builder = command(root, container, listOf("C:\\windows\\system32\\explorer.exe", "/desktop") + args)
+        if (directory != null) builder.directory(directory)
+        return builder.redirectOutput(File("/dev/null")).start()
+    }
 
     fun run(container: File, args: List<String>, server: Boolean = false, diagnostic: File? = null): Process {
         val builder = command(root, container, args, server)

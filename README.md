@@ -2,14 +2,22 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
-## beta 的 Wine 环境（实验）
+## v2.0.0 的 Wine 环境（实验）
 
-在 beta 构建中，Wine 与 tawcroot、UML 并列，首次使用无需安装 Debian。正式版 v1.2.1 尚未包含这个入口。
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v2.0.0) · [验证记录](docs/verification.md#v200-正式包)
+
+Wine 与 tawcroot、UML 并列，首次使用无需安装 Debian。升级正式版前请先备份重要文件、关闭会话并等待 UML 正常关机，然后覆盖安装。请保留原有磁盘。正式版与独立测试包各自保存数据。
 
 1. 选择「Wine → 下载并安装」，或用「导入离线包 ZIP」选择[本地生成的离线包](#wine-离线包和设备测试)。
 2. 在「Windows 应用」中选择容器或点「新建容器」。新建普通容器默认选中 Wine 11.23，点「下载并启用」，也可导入原始归档或选用内置版本。先用记事本检查窗口显示，再用「导入并运行 EXE 或 MSI」选择可信程序。
 3. 从顶部「文件」菜单导入的文件位于 `D:\Downloads`。各容器有独立的 Wine 前缀和 C 盘，共用 D 盘和显示服务。请只运行可信程序。
 4. 通过「设置 → 运行环境」切换到 Debian 后，Wine 保留已打开的窗口。要结束某个容器，请先在窗口内保存工作并关闭标签，再在「Windows 应用」中选中该容器，点「关闭容器」。文件和已导入的程序会保留。
+
+### 管理程序坞和 Wine 容器
+
+- **添加已在容器内的 EXE**。在「Windows 应用」选择已准备好的容器，点「从容器路径添加 EXE」。浏览 C 盘或共享 D 盘，也可以粘贴 `C:\Program Files\示例\app.exe` 或 `D:/Downloads/工具/程序.exe`，然后点「添加到程序坞」。添加时保留原文件位置，不会启动程序。点入口时会检查文件并使用程序所在目录启动。移动文件后请重新添加。系统文件选择器仍可导入并运行 EXE 或 MSI。
+- **移除入口**。在 Wine 程序坞点应用旁的 ×，在 tawcroot 或 UML 程序坞长按应用，确认移除。此操作不会卸载应用、删除文件或关闭窗口。Linux 环境可点「恢复已移除的应用」。Wine 各容器可单独恢复内置和 Office 入口，手动添加的 EXE 需重新选择路径。
+- **删除容器**。保存文件、关闭窗口并等待容器退出，在「容器设置」底部点「删除容器」，核对编号后确认。此操作永久删除该容器的 C 盘、注册表、设置、程序坞入口和全部快照。请先将需要的文件复制到 D 盘或导出。其他容器、共享 D 盘和已下载的公共组件会保留。删除最后一个容器会自动新建一个待准备的空容器。
 
 ### 按容器切换 Wine 和驱动
 
@@ -207,7 +215,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | --- | --- | --- |
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
-| Wine（beta） | ARM64，已在 Android 17 的 4 KiB 页设备上试用 | 基础包约 78 MiB，Wine 11.23 另需约 94 MiB，默认扩展解包后约 564 MiB，各容器共用。建议为首个容器预留 4 GiB。 |
+| Wine（实验） | ARM64，已在 Android 17 的 4 KiB 页设备上试用 | 基础包约 78 MiB，Wine 11.23 另需约 94 MiB，默认扩展解包后约 564 MiB，各容器共用。建议为首个容器预留 4 GiB。 |
 
 从 v0.2.15、v0.3.0、v0.4.0、v1.0.0、v1.0.1 或 v1.1.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
 
@@ -337,6 +345,7 @@ bash scripts/pack-wine --runner ge
 bash scripts/pack-wine --runner cachy
 bash scripts/pack-wine --drivers
 bash scripts/test-device --wine --runner
+bash scripts/test-device --wine --library
 bash scripts/test-device --wine
 bash scripts/test-device --wine --wayland
 bash scripts/test-device --wine --mixed
@@ -353,6 +362,8 @@ bash scripts/test-device --wine --office
 ```
 
 `--runner` 在 `build/` 保留上游原始 `.tar.xz` 或 `.tar.gz`。构建 Wine 工具后，`--drivers` 在 `build/wine-drivers/` 导出两版 Turnip 和一版 Mesa Xlib、许可与 `SHA256SUMS`。`--wine --runner` 使用临时前缀测试 Wine 11.23 的取消、失败重试、驱动校验、双后端绘制、进程保护、切换与快照恢复。用 `WARP_WINE_RUNNER_ARCHIVE` 指定现成的 Wine 11.23 包。
+
+用 `--wine --library` 验证 C、D 盘路径、程序坞移除与恢复、旧版容器编号迁移和删除中断清理。主机测试需要 UTF-8 文件系统编码，WSL 可用 `LC_ALL=C.UTF-8 bash scripts/test-host`。
 
 前三个打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档、两个 GPU 归档和九个扩展归档，分别生成 `build/wine-winlator.zip`、`build/wine-gpu.zip` 和 `build/wine-addons.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定 Winlator 缓存目录，用 `WARP_WINE_ZIP`、`WARP_WINE_GPU_ZIP` 和 `WARP_WINE_ADDONS_ZIP` 指向已有的离线包。`scripts/build-wine-addons` 在构建 APK 时另行下载并校验 WineHQ 共享包和字体资源，缓存目录可用 `WARP_WINE_ADDONS` 指定。构建主机需提供 Debian 的 `dpkg-deb`、`zstd` 和 `/usr/share/common-licenses`。
 

@@ -58,9 +58,9 @@ class WineSessionTest {
             wine.configure(second, if (mixed) profile.copy(display = WineDisplay.WAYLAND) else profile)
             val ime = if (!native) WineIme(wine, first, scope) else null
             lateinit var active: GraphicsView
-            suspend fun open(container: File, vararg app: String): GraphicsTab {
+            suspend fun open(container: File, vararg app: String, directory: File? = null): GraphicsTab {
                 val before = withContext(Dispatchers.Main) { sessions.tabs.toList() }
-                val process = wine.launch(container, app.toList())
+                val process = wine.launch(container, app.toList(), directory)
                 return withContext(Dispatchers.Main) {
                     withTimeout(40000) {
                         while (sessions.tabs.none { it !in before }) {
@@ -100,7 +100,11 @@ class WineSessionTest {
             }
             val notepad = """C:\windows\system32\notepad.exe"""
             try {
-                val a = open(first, notepad)
+                val local = wine.files(1).executable(notepad)
+                val a = open(first, local.path, directory = local.file.parentFile)
+                var retired = false
+                val blocked = runCatching { wine.deleteContainer(1) { retired = true } }
+                assertTrue(blocked.exceptionOrNull() is IllegalStateException && !retired)
                 val b = open(second, notepad)
                 val saved = File(wine.home, "Downloads/sample file.txt").apply { parentFile!!.mkdirs(); writeText("ready") }
                 val reportDrive = File(base, "drive.txt")
@@ -152,7 +156,8 @@ class WineSessionTest {
                     File(first, "home/.wine/drive_c/windows/system32/notepad.exe").inputStream()
                 }
                 assertEquals("~/Downloads/sample app.exe", imported)
-                val external = open(second, """D:\Downloads\sample app.exe""")
+                val shared = wine.files(2).executable("d:/downloads/sample app.exe")
+                val external = open(second, shared.path, directory = shared.file.parentFile)
                 close(external)
                 val manager = open(first, """C:\windows\system32\winefile.exe""", """C:\""")
                 close(manager)

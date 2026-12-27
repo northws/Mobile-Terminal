@@ -59,7 +59,7 @@ internal fun WineAddonSettings(service: TerminalService, start: (Intent) -> Unit
     SectionTitle("Winetricks · 可选扩展")
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (number in 1..sessions.count) {
+        for (number in sessions.ids) {
             FilterChip(id == number, { sessions.choose(number) }, { Text(sessions.containerName(number)) })
         }
     }

@@ -119,7 +119,7 @@ private fun AppTile(title: String, enabled: Boolean = true, open: () -> Unit,
 @Composable
 private fun TileButton(title: String, enabled: Boolean, open: () -> Unit, hold: (() -> Unit)?, icon: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).combinedClickable(enabled = enabled,
-        role = Role.Button, onClick = open, onLongClick = hold, onLongClickLabel = hold?.let { "图形显示方式" })
+        role = Role.Button, onClick = open, onLongClick = hold, onLongClickLabel = hold?.let { "应用选项" })
         .padding(horizontal = 3.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         icon()
         Spacer(Modifier.height(8.dp))
@@ -200,15 +200,34 @@ internal fun List<LinuxApp>.distinctLaunchers(): List<LinuxApp> {
 }
 
 @Composable
+internal fun DockRemoval(name: String, cancel: () -> Unit, remove: () -> Unit) {
+    AlertDialog(onDismissRequest = cancel, title = { Text("从程序坞移除？") },
+        text = { Text("仅移除「$name」的入口。应用和文件会保留，正在运行的窗口不受影响。") },
+        confirmButton = { TextButton(onClick = remove) { Text("移除") } },
+        dismissButton = { TextButton(onClick = cancel) { Text("取消") } })
+}
+
+@Composable
 internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit, graphics: GraphicsSessions, uml: UmlEnvironment?,
     terminalAvailable: Boolean, builtin: (Builtin) -> Unit, open: (LinuxApp) -> Unit, modifier: Modifier,
     builtins: List<Builtin> = Builtin.entries) {
     var query by rememberSaveable { mutableStateOf("") }
     val filter = query.trim()
-    val entries = remember(builtins, filter) { builtins.filter { it.title.contains(filter, ignoreCase = true) } }
+    val prefs = graphics.launchPreferences
+    val hidden = prefs.hiddenApps(uml != null)
+    var remove by remember(uml) { mutableStateOf<Pair<String, String>?>(null) }
+    remove?.let { (key, title) ->
+        DockRemoval(title, { remove = null }) {
+            prefs.setHiddenApps(uml != null, hidden + key)
+            remove = null
+        }
+    }
+    val entries = remember(builtins, filter, hidden) { builtins.filter {
+        "builtin:${it.name}" !in hidden && it.title.contains(filter, ignoreCase = true)
+    } }
     val bundled = remember(apps) { apps.orEmpty().filter { it.umlBuiltin != null } }
-    val matching = remember(apps, filter) { apps.orEmpty().filter {
-        it.umlBuiltin == null && it.displayName.contains(filter, ignoreCase = true)
+    val matching = remember(apps, filter, hidden) { apps.orEmpty().distinctLaunchers().filter {
+        it.umlBuiltin == null && it.id !in hidden && it.displayName.contains(filter, ignoreCase = true)
     } }
     Column(modifier.padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(Modifier.padding(vertical = 12.dp).widthIn(max = 640.dp).fillMaxWidth(),
@@ -220,12 +239,15 @@ internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
                     unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent))
         }
+        if (hidden.isNotEmpty()) TextButton(onClick = { prefs.setHiddenApps(uml != null, emptySet()) }) {
+            Text("恢复已移除的应用（${hidden.size}）")
+        }
         if (!terminalAvailable) Text("已打开 8 个终端，请先关闭一个终端再新建。", style = MaterialTheme.typography.bodySmall)
         if (scanFailed) TextButton(onClick = retry) { Text("读取图形应用失败，点击重试") }
         else if (apps == null) LinearProgressIndicator(Modifier.fillMaxWidth(.45f))
         if (apps != null && matching.isEmpty() && entries.isEmpty()) Text("未找到匹配的应用", Modifier.padding(16.dp))
         LinuxAppGrid(matching, graphics.appIcons, Modifier.widthIn(max = 1120.dp).fillMaxWidth().weight(1f),
-            open, entries, terminalAvailable, builtin, bundled, graphics, uml)
+            open, entries, terminalAvailable, builtin, bundled, graphics, uml) { key, title -> remove = key to title }
     }
 }
 
@@ -233,7 +255,7 @@ internal fun Dock(apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
 internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: Modifier,
     open: (LinuxApp) -> Unit, builtins: List<Builtin> = emptyList(), terminalAvailable: Boolean = true,
     builtin: (Builtin) -> Unit = {}, builtinApps: List<LinuxApp> = emptyList(),
-    dockGraphics: GraphicsSessions? = null, uml: UmlEnvironment? = null) {
+    dockGraphics: GraphicsSessions? = null, uml: UmlEnvironment? = null, remove: ((String, String) -> Unit)? = null) {
     val pixels = with(LocalDensity.current) { 56.dp.roundToPx().coerceAtMost(256) }
     val cache = remember(icons, pixels) { LruCache<LinuxApp, Bitmap>(64) }
     val builtinCache = uml?.desktop?.icons ?: remember { LruCache<String, Bitmap>(12) }
@@ -259,8 +281,14 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
                 else -> null
             }
             AppTile(entry.title, terminalAvailable || entry !in listOf(Builtin.Bash, Builtin.OpenCode, Builtin.Vim, Builtin.Command),
-                open = { builtin(entry) }, menu = if (uml == null || action == null || dockGraphics == null) null else { dismiss ->
-                    UmlDisplayMenu(entry.title, action, null, uml, dockGraphics.launchPreferences, dismiss)
+                open = { builtin(entry) }, menu = if (dockGraphics == null) null else { dismiss ->
+                    if (uml != null && action != null) {
+                        UmlDisplayMenu(entry.title, action, null, uml, dockGraphics.launchPreferences, dismiss)
+                    }
+                    if (remove != null) DropdownMenuItem(text = { Text("从程序坞移除") }, onClick = {
+                        dismiss()
+                        remove("builtin:${entry.name}", entry.title)
+                    })
                 }) {
                 val icon = bitmap
                 if (icon == null) BuiltinIcon(entry)
@@ -285,6 +313,10 @@ internal fun LinuxAppGrid(apps: List<LinuxApp>, icons: ShortcutIcon, modifier: M
             AppTile(app.displayName, open = { open(app) }, menu = if (dockGraphics == null) null else { dismiss ->
                 if (uml != null) UmlDisplayMenu(app.displayName, UmlAction.DESKTOP, app.id, uml, dockGraphics.launchPreferences, dismiss, app.desktopRendering)
                 else TawcDisplayMenu(app, dockGraphics, dismiss)
+                if (remove != null) DropdownMenuItem(text = { Text("从程序坞移除") }, onClick = {
+                    dismiss()
+                    remove(app.id, app.displayName)
+                })
             }) {
                 val icon = bitmap
                 if (icon != null) Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null, modifier = Modifier.size(56.dp))

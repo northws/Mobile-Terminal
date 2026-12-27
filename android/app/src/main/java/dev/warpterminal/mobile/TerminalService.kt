@@ -211,6 +211,9 @@ class TerminalService : Service() {
                 if (intent.getBooleanExtra(CREATE_OFFICE, false)) wineSessions.createOffice()
                 else wineSessions.installOffice(intent.data)
             }
+            WINE_DELETE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                wineSessions.delete(intent.getIntExtra(WINE_ID, 0))
+            }
             WINE_SNAPSHOT -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 val id = intent.getIntExtra(WINE_ID, 0)
                 SnapshotAction.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) }?.let {
@@ -821,6 +824,7 @@ class TerminalService : Service() {
     }
 
     companion object {
+        internal const val WINE_DELETE = "wine_delete"
         internal const val WINE_SNAPSHOT = "wine_snapshot"
         internal const val WINE_RUNNER = "wine_runner"
         internal const val DEPLOY_OFFICE = "deploy_office"
