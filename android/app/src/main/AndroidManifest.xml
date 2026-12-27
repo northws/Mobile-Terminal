@@ -40,7 +40,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-visible local Linux terminal and graphical sessions, and environment initialization" />
+                android:value="User-visible local Linux terminal, Wine containers and graphical sessions, and environment initialization" />
         </service>
     </application>
 </manifest>

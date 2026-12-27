@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+out="${WARP_ANDROID_ASSETS:-$artifacts/android-assets}/generated"
+mkdir -p "$out"
+bash "$root/scripts/build-wine-addons"
+aarch64-linux-gnu-gcc -Wall -Wextra -Werror -fPIC -O2 -shared -Wl,-z,max-page-size=16384 \
+    -o "$out/wine-pe.so" "$root/scripts/wine-pe.c"
+
+# Keep the user driver and Vulkan bridge on Winlator's Wine Unix ABI.
+work="${WARP_WINE_BUILD:-$artifacts/wine-$WINE_VERSION}"
+src="$work/wine-$WINE_VERSION"
+mkdir -p "$work/build-x"
+cd "$work"
+tarball="wine-$WINE_VERSION.tar.xz"
+if ! echo "$WINE_SOURCE_SHA256  $tarball" | sha256sum --check --status 2>/dev/null; then
+    curl -fL --proto '=https' --retry 3 "https://dl.winehq.org/wine/source/${WINE_VERSION%%.*}.x/$tarball" -o "$tarball.part"
+    echo "$WINE_SOURCE_SHA256  $tarball.part" | sha256sum -c -
+    mv "$tarball.part" "$tarball"
+fi
+[[ -x "$src/configure" ]] || tar xf "$tarball"
+for change in wine-wayland-clipboard wine-wayland-parent wine-vulkan-present wine-x11-resize; do
+    diff="$root/upstream/$change.patch"
+    if ! patch --dry-run --batch --force --reverse --fuzz=0 -d "$src" -p1 < "$diff" >/dev/null; then
+        patch --batch --forward --fuzz=0 -d "$src" -p1 < "$diff"
+    fi
+done
+(
+    cd build-x
+    if [[ ! -f Makefile ]]; then
+        "$src/configure" --enable-archs=x86_64,i386 --with-x --without-xinerama --with-wayland --disable-tests
+    fi
+    make -j"${WARP_JOBS:-8}" dlls/winewayland.drv/all dlls/winevulkan/winevulkan.so dlls/winex11.drv/winex11.so
+)
+driver=build-x/dlls/winewayland.drv
+stage=$(mktemp -d "$work/stage.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir -p "$stage"/{lib,system32,syswow64,licenses}
+strip --strip-unneeded -o "$stage/winewayland.so" "$driver/winewayland.so"
+strip --strip-unneeded -o "$stage/winevulkan.so" build-x/dlls/winevulkan/winevulkan.so
+strip --strip-unneeded -o "$stage/winex11.so" build-x/dlls/winex11.drv/winex11.so
+cp "$src/COPYING.LIB" "$stage/licenses/Wine-LGPL"
+bash "$root/scripts/build-wine-runners" "$work" "$stage"
+bash "$root/scripts/build-wine-turnip" "$work" "$stage"
+aarch64-linux-gnu-gcc -Wall -Wextra -Werror -fPIC -O2 -shared -Wl,-z,max-page-size=16384 -DMT_OFFICE \
+    -o "$stage/office/mt-pe.so" "$root/scripts/wine-pe.c"
+for lib in libwayland-client.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libxkbregistry.so.0 libxml2.so.2 liblzma.so.5 libffi.so.8; do
+    cp -L "/usr/lib/aarch64-linux-gnu/$lib" "$stage/lib/"
+done
+for pkg in libwayland-client0 libwayland-egl1 libxkbcommon0 libxkbregistry0 libxml2 liblzma5 libffi8; do
+    cp "/usr/share/doc/$pkg/copyright" "$stage/licenses/$pkg"
+done
+for target in system32 syswow64; do
+    arch=x86_64
+    if [[ $target == syswow64 ]]; then arch=i386; fi
+    cp "$driver/$arch-windows/winewayland.drv" "$stage/$target/"
+    "${arch/i386/i686}-w64-mingw32-gcc" -Os -Wall -Werror -s -shared -Wl,--kill-at,--enable-stdcall-fixup \
+        "$root/scripts/wine-xinput.c" "$root/scripts/wine-xinput.def" -o "$stage/$target/mt-xinput.dll"
+done
+x86_64-w64-mingw32-gcc -Os -Wall -Werror -s "$root/scripts/wine-ime.c" -o "$stage/mt-ime.exe"
+tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$stage" -cf "$out/wine-tools.tar" .

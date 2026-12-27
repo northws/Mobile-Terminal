@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Reuse unmodified, pinned Winlator archives. The Android installer checks them again.
+source "$(dirname "$0")/common"
+dir="${WARP_WINE_CACHE:-$cache/winlator/$WINLATOR_REV}"
+mkdir -p "$dir" "$artifacts"
+paths=()
+archive=wine-winlator.zip
+specs=("$WINLATOR_ROOT" "$WINLATOR_PATCH" "$WINLATOR_BOX" "$WINLATOR_PREFIX")
+if [[ $# == 1 && $1 == --gpu ]]; then
+    archive=wine-gpu.zip
+    specs=("$WINLATOR_DXVK" "$WINLATOR_VKD3D")
+elif [[ $# == 1 && $1 == --addons ]]; then
+    # Android accepts this ZIP or a single original .tzst from the package.
+    archive=wine-addons.zip
+    specs=("$WINLATOR_VCRUN2005" "$WINLATOR_VCRUN2010" "$WINLATOR_DIRECT3D" "$WINLATOR_DIRECTMUSIC"
+        "$WINLATOR_DIRECTPLAY" "$WINLATOR_DIRECTSHOW" "$WINLATOR_DIRECTSOUND" "$WINLATOR_WMDECODER" "$WINLATOR_XAUDIO")
+elif [[ $# == 1 && $1 == --office ]]; then
+    IFS=, read -r name bytes digest <<<"$WINE4OFFICE_PACKAGE"
+    file="$artifacts/$name"
+    if ! echo "$digest  $file" | sha256sum --check --status 2>/dev/null; then
+        curl --proto '=https' -fL --retry 3 --connect-timeout 20 \
+            "https://github.com/ttv20/wine4office/releases/download/$WINE4OFFICE_TAG/$name" -o "$file.part"
+        [[ $(stat -c %s "$file.part") == "$bytes" ]]
+        echo "$digest  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+    sha256sum "$file"
+    exit 0
+elif [[ $# == 1 && $1 == --drivers ]]; then
+    tools="${WARP_ANDROID_ASSETS:-$artifacts/android-assets}/generated/wine-tools.tar"
+    [[ -f $tools ]] || { echo 'Run scripts/build-wine first.' >&2; exit 1; }
+    dest="$artifacts/wine-drivers"
+    mkdir -p "$dest"
+    for version in "$UML_TURNIP_VERSION" "$WINE_TURNIP_VERSION"; do
+        location=turnip-$version
+        if [[ $version == "$UML_TURNIP_VERSION" ]]; then location=lib; fi
+        tar -xOf "$tools" "./$location/libvulkan_freedreno.so" > "$dest/turnip-$version.so"
+        tar -xOf "$tools" "./licenses/Mesa-$version" > "$dest/Mesa-$version.txt"
+    done
+    tar -xOf "$tools" ./office/libGL.so.1 > "$dest/mesa-xlib-$UML_MESA_VERSION.so"
+    tar -xOf "$tools" ./licenses/Mesa-Xlib > "$dest/Mesa-Xlib.txt"
+    (cd "$dest"; sha256sum "turnip-$UML_TURNIP_VERSION.so" "turnip-$WINE_TURNIP_VERSION.so" \
+        "mesa-xlib-$UML_MESA_VERSION.so" | tee SHA256SUMS)
+    exit 0
+elif [[ $# == 2 && $1 == --runner ]]; then
+    case "$2" in
+        wine) spec=$WINE_RUNNER_WINE ;;
+        proton) spec=$WINE_RUNNER_PROTON ;;
+        ge) spec=$WINE_RUNNER_GE ;;
+        cachy) spec=$WINE_RUNNER_CACHY ;;
+        *) echo 'Choose wine, proton, ge or cachy' >&2; exit 2 ;;
+    esac
+    IFS=, read -r path bytes digest <<<"$spec"
+    file="$artifacts/${path##*/}"
+    if ! echo "$digest  $file" | sha256sum --check --status 2>/dev/null; then
+        curl --proto '=https' -fL --retry 3 --connect-timeout 20 "https://github.com/$path" -o "$file.part"
+        [[ $(stat -c %s "$file.part") == "$bytes" ]]
+        echo "$digest  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+    sha256sum "$file"
+    exit 0
+elif (( $# )); then echo 'Usage: scripts/pack-wine [--gpu | --addons | --office | --drivers | --runner wine|proton|ge|cachy]'  >&2; exit 2; fi
+for spec in "${specs[@]}"; do
+    IFS=, read -r path bytes digest <<<"$spec"
+    file="$dir/${path##*/}"
+    if ! echo "$digest  $file" | sha256sum --check --status 2>/dev/null; then
+        curl --proto '=https' -fL --retry 3 --connect-timeout 15 \
+            "https://raw.githubusercontent.com/brunodev85/winlator-app/$WINLATOR_REV/app/src/main/assets/$path" -o "$file.part"
+        echo "$digest  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+    paths+=("$file")
+done
+python3 - "$artifacts/$archive" "${paths[@]}" <<'PY'
+import sys
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo
+out = Path(sys.argv[1])
+with ZipFile(out.with_suffix('.partial'), 'w') as archive:
+    for file in map(Path, sys.argv[2:]):
+        archive.writestr(ZipInfo(file.name), file.read_bytes())
+out.with_suffix('.partial').replace(out)
+PY
+sha256sum "$artifacts/$archive"

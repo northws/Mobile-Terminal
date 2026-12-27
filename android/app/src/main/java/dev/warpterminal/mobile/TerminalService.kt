@@ -77,11 +77,13 @@ class TerminalService : Service() {
     internal val umlRunning get() = backendChoice == LinuxBackendChoice.UML && uml.running()
     internal var backendChoice by mutableStateOf<LinuxBackendChoice?>(null)
         private set
-    internal val runtime: LinuxRuntime
+    internal val wine by lazy { WineRuntime(this) }
+    internal val runtime: RuntimeEnvironment
         get() = when (backendChoice) {
             LinuxBackendChoice.TAWCROOT -> linux
             LinuxBackendChoice.UML -> uml
-            null -> throw IllegalStateException("Choose a Linux backend before starting a session")
+            LinuxBackendChoice.WINE -> wine
+            null -> throw IllegalStateException("Choose a runtime before starting a session")
         }
     internal var backendSwitchError by mutableStateOf<String?>(null)
         private set
@@ -95,11 +97,16 @@ class TerminalService : Service() {
     private var shutdownWatcher: Job? = null
     internal val tabs = mutableStateListOf<TerminalTab>()
     internal val terminalAppTabs = mutableStateListOf<TerminalAppTab>()
+    internal val wineSessions by lazy { WineSessions(this, wine, scope, ::sessionEnded) }
     internal val graphics by lazy {
         GraphicsSessions(this, linux, scope, { nextId++ }, {
             selectTab(it)
             interrupted = false
-        }, ::graphicsChanged)
+        }, ::graphicsChanged).apply {
+            wineOwner = { pid ->
+                wine.windowOwner(pid) ?: if (backendChoice == LinuxBackendChoice.WINE) 0 else null
+            }
+        }
     }
     private val retiring = mutableSetOf<TerminalTab>()
     internal var installation by mutableStateOf<Installation>(Installation.Absent)
@@ -133,7 +140,7 @@ class TerminalService : Service() {
         backendChoice = LinuxBackendChoice.entries.firstOrNull {
             it.name == preferences.getString("backend", null)
         }
-        installation = Installation.Working("正在检查 Linux 环境", null)
+        installation = Installation.Working("正在检查运行环境", null)
         startup = scope.launch {
             val saved = backendChoice
             val (choice, ready, sudo) = withContext(Dispatchers.IO) {
@@ -141,6 +148,7 @@ class TerminalService : Service() {
                 val present = when (selected) {
                     LinuxBackendChoice.TAWCROOT -> linux.installed()
                     LinuxBackendChoice.UML -> uml.installed()
+                    LinuxBackendChoice.WINE -> wine.installed()
                     null -> false
                 }
                 Triple(selected, present, present && selected == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled())
@@ -149,6 +157,7 @@ class TerminalService : Service() {
             if (choice != saved) preferences.edit().putString("backend", choice?.name).apply()
             needsSudo = sudo
             installation = if (ready) Installation.Ready else Installation.Absent
+            prepareWineIfInstalled()?.join()
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Linux 终端", NotificationManager.IMPORTANCE_LOW),
@@ -166,10 +175,67 @@ class TerminalService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun prepareWineIfInstalled(): kotlinx.coroutines.Job? {
+        if (installation != Installation.Ready || backendChoice != LinuxBackendChoice.WINE) return null
+        installation = Installation.Working("正在检查 Wine 扩展", null)
+        return scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    wineSessions.recoverSnapshots()
+                    wine.prepareDefaults { installation = Installation.Working("正在准备 cjkfonts、Mono 和 Gecko", it) }
+                }
+                installation = Installation.Ready
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                installation = Installation.Failed(e.localizedMessage ?: "请重试安装 Wine 默认扩展")
+            } finally { finishIfIdle() }
+        }
+    }
+
     private fun dispatchStart(intent: Intent?) {
         val action = intent?.action
         when (action) {
-            INSTALL -> install()
+            INSTALL -> install(intent.data)
+            WINE_RUNNER -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val runner = WineRunner.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) } ?: return
+                wineSessions.changeRunner(intent.getIntExtra(WINE_ID, 0), runner, intent.data)
+            }
+            DEPLOY_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val edition = OfficeEdition.entries.firstOrNull { it.product == intent.getStringExtra(APP_ID) } ?: return
+                wineSessions.deploy(intent.getIntExtra(WINE_ID, 0), OfficeSelection(
+                    intent.getStringExtra(APP_FILE).orEmpty(), intent.getStringExtra(OFFICE_SOURCE).orEmpty(),
+                    intent.getStringExtra(OFFICE_VERSION).orEmpty(), intent.getStringExtra(OFFICE_LANGUAGE).orEmpty(), edition))
+            }
+            WINE_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                if (intent.getBooleanExtra(CREATE_OFFICE, false)) wineSessions.createOffice()
+                else wineSessions.installOffice(intent.data)
+            }
+            WINE_DELETE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                wineSessions.delete(intent.getIntExtra(WINE_ID, 0))
+            }
+            WINE_SNAPSHOT -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val id = intent.getIntExtra(WINE_ID, 0)
+                SnapshotAction.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) }?.let {
+                    wineSessions.snapshot(id, it, intent.getStringExtra(APP_NAME).orEmpty())
+                }
+            }
+            WINE_ADDON -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                WineAddon.entries.firstOrNull { it.verb == intent.getStringExtra(APP_ID) }?.let {
+                    wineSessions.changeAddon(intent.getIntExtra(WINE_ID, 0), it,
+                        intent.getBooleanExtra(REMOVE_ADDON, false), intent.data)
+                }
+            }
+            WINE_DRIVER -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val type = WineDriver.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) } ?: return
+                wineSessions.installDriver(type, intent.getStringExtra(DRIVER_HASH).orEmpty(), intent.data ?: return)
+            }
+            WINE_GPU -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                wineSessions.installGpu(intent.data)
+            }
+            WINE_APP -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                wineSessions.launch(intent.getIntExtra(WINE_ID, 1), intent.getStringExtra(APP_FILE), intent.data)
+            }
             SHUTDOWN_UML -> shutdownUml()
             START_DOCKER -> requestUml(UmlAction.DOCKER)
             UML_APP -> UmlAction.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) &&
@@ -201,14 +267,19 @@ class TerminalService : Service() {
         finishIfIdle()
     }
 
-    private fun install() {
+    private fun install(offline: android.net.Uri?) {
         if (backendChoice == null || installation is Installation.Working || installation == Installation.Ready) return
-        installation = Installation.Working("正在准备 Debian", null)
+        installation = Installation.Working("正在准备运行环境", null)
         scope.launch {
             try {
-                runtime.install { message, percent ->
+                val progress: (String, Float?) -> Unit = { message, percent ->
                     installation = Installation.Working(message, percent)
                 }
+                if (backendChoice == LinuxBackendChoice.WINE) {
+                    wine.installFrom(offline, progress)
+                    withContext(Dispatchers.IO) { wineSessions.recoverSnapshots() }
+                }
+                else runtime.install(progress)
                 installation = Installation.Ready
                 needsSudo = backendChoice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
                 openDock()
@@ -259,12 +330,13 @@ class TerminalService : Service() {
         backendChoice = choice
         preferences.edit().putString("backend", choice.name).apply()
         installation = if (runtime.installed()) Installation.Ready else Installation.Absent
+        prepareWineIfInstalled()
         needsSudo = choice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
         backendSwitchError = null
     }
 
     internal fun closeAndSwitch(choice: LinuxBackendChoice) {
-        if (graphics.activeCount > 0 || tabs.any { !it.rawConsole && !it.exited && !it.ready }) {
+        if (graphics.linuxCount > 0 || tabs.any { !it.rawConsole && !it.exited && !it.ready }) {
             backendSwitchError = "请先保存文件、关闭图形窗口并结束正在运行的终端程序。"
             return
         }
@@ -282,7 +354,7 @@ class TerminalService : Service() {
 
     private fun finishSwitchIfIdle() {
         val target = pendingBackend ?: return
-        if (uml.running() || tabs.any { !it.exited } || retiring.any { !it.exited } || graphics.activeCount > 0) return
+        if (uml.running() || tabs.any { !it.exited } || retiring.any { !it.exited } || graphics.linuxCount > 0) return
         pendingBackend = null
         if (tabs.any { it.mainConsole && it.error != null }) {
             backendSwitchError = "UML 异常退出，请查看控制台后再切换。"
@@ -299,27 +371,28 @@ class TerminalService : Service() {
             backendSwitchError = "请等待安装或图形检测完成。"
             return
         }
-        if (activeTabs || graphics.activeCount > 0 || uml.running()) {
+        if (activeTabs || graphics.linuxCount > 0 || uml.running()) {
             backendSwitchError = "请先正常关闭当前 Linux 会话和图形窗口，再切换环境。"
             return
         }
         if (choice == LinuxBackendChoice.UML && !umlSupported()) return
-        if (choice == LinuxBackendChoice.TAWCROOT && !graphics.restoreTawcDisplay()) {
+        if (choice != LinuxBackendChoice.UML && !graphics.restoreTawcDisplay()) {
             backendSwitchError = "请等待图形服务准备完成再切换环境。"
             return
         }
         tabs.clear()
         terminalAppTabs.clear()
         graphics.tabs.filter { it.error != null }.forEach(graphics::close)
-        restoreSelection()
         sudoInstallError = null
         triedSudoUpgrade = false
         backendChoice = choice
         preferences.edit().putString("backend", choice.name).apply()
         installation = if (runtime.installed()) Installation.Ready else Installation.Absent
+        prepareWineIfInstalled()
         needsSudo = choice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
         backendSwitchError = null
-        if (installation == Installation.Ready) openDock()
+        restoreSelection()
+        openDock()
     }
 
     private fun requestUml(action: UmlAction, desktopKey: String? = null) {
@@ -337,7 +410,7 @@ class TerminalService : Service() {
         scope.launch {
             try {
                 if (window) {
-                    graphics.prepare(enableX11 = !native)
+                    graphics.prepare(enableX11 = !native || wineSessions.running || graphics.activeCount > graphics.linuxCount)
                     graphics.activate()
                 }
                 if (tabs.none { it.id == id && !it.exited }) return@launch
@@ -433,7 +506,7 @@ class TerminalService : Service() {
 
     private fun shutdownUml() {
         if (!umlRunning || shutdownState.pending) return
-        if (graphics.activeCount > 0) {
+        if (graphics.linuxCount > 0) {
             pendingBackend = null
             Toast.makeText(this, UML_CLOSE_WINDOWS, Toast.LENGTH_LONG).show()
             return
@@ -448,7 +521,7 @@ class TerminalService : Service() {
         shutdownWatcher = scope.launch {
             try {
                 val session = awaitGuest(console.id) ?: throw IOException()
-                if (graphics.activeCount > 0) return@launch shutdownFailed(UmlShutdown.WINDOWS)
+                if (graphics.linuxCount > 0) return@launch shutdownFailed(UmlShutdown.WINDOWS)
                 val accepted = withContext(Dispatchers.IO) { uml.requestShutdown(session) }
                 if (shutdownConsole !== console) return@launch
                 if (!accepted) return@launch shutdownFailed(UmlShutdown.NOT_RECEIVED)
@@ -481,6 +554,7 @@ class TerminalService : Service() {
 
     internal fun addTab(app: TerminalApp? = null, directory: String = DEBIAN_HOME): Int? {
         if (backendChoice == null || pendingBackend != null || shutdownState.pending || installation != Installation.Ready) return null
+        val shell = runtime as? LinuxRuntime ?: return null
         val extraShell = backendChoice == LinuxBackendChoice.UML && uml.running()
         if (extraShell && (app != null || tabs.none { it.mainConsole && !it.exited })) return null
         if (backendChoice == LinuxBackendChoice.UML && !extraShell) {
@@ -498,7 +572,7 @@ class TerminalService : Service() {
         }
         if (tabs.size >= MAX_TABS) return null
         upgradeSudoIfOnline()
-        val tab = TerminalTab(nextId++, runtime, scope, app, ::terminalAppChanged, directory, extraShell, ::sessionEnded)
+        val tab = TerminalTab(nextId++, shell, scope, app, ::terminalAppChanged, directory, extraShell, ::sessionEnded)
         tabs.add(tab)
         selectTab(tab.id)
         interrupted = false
@@ -556,6 +630,7 @@ class TerminalService : Service() {
     }
 
     internal fun selectTab(id: Int) {
+        if (graphics.tabs.any { it.id == id && !visible(it) }) return
         recentTabs.remove(id)
         recentTabs.add(id)
         if (windowFor(id) == null) {
@@ -595,10 +670,14 @@ class TerminalService : Service() {
 
     internal fun labelFor(id: Int): String? = tabs.firstOrNull { it.id == id }?.label
         ?: terminalAppTabs.firstOrNull { it.id == id }?.title
-        ?: graphics.tabs.firstOrNull { it.id == id }?.title
+        ?: graphics.tabs.firstOrNull { it.id == id }?.tabLabel
+
+    private val GraphicsTab.tabLabel get() = wineContainer?.takeIf { it > 0 }?.let { "容器 $it · $title" } ?: title
+
+    private fun visible(tab: GraphicsTab) = (tab.wineContainer != null) == (backendChoice == LinuxBackendChoice.WINE)
 
     internal fun labels(): List<Pair<Int, String>> = (tabs.map { it.id to it.label } +
-        terminalAppTabs.map { it.id to it.title } + graphics.tabs.map { it.id to it.title }).sortedBy { it.first }
+        terminalAppTabs.map { it.id to it.title } + graphics.tabs.filter(::visible).map { it.id to it.tabLabel }).sortedBy { it.first }
 
     internal fun keyForTab(id: Int): String = windowKeys.getOrPut(id) { UUID.randomUUID().toString() }
 
@@ -661,21 +740,22 @@ class TerminalService : Service() {
         val openIds = labels().map { it.first }.toSet()
         windowKeys.keys.retainAll(openIds)
         windowTasks.keys.retainAll(openIds)
-        recentTabs.retainAll(openIds)
+        recentTabs.retainAll(openIds + graphics.tabs.map { it.id })
         if (selected !in openIds || windowFor(selected) != null) {
-            selected = recentTabs.lastOrNull { windowFor(it) == null }
+            selected = recentTabs.lastOrNull { it in openIds && windowFor(it) == null }
                 ?: openIds.lastOrNull { windowFor(it) == null } ?: 0
         }
         if (selected == 0) dockOpen = true
     }
 
     private fun graphicsChanged() {
+        wineSessions.releaseIdle()
         restoreSelection()
         sessionEnded()
     }
 
     private fun recordActive() {
-        preferences.edit().putBoolean("had_sessions", tabs.any { !it.exited } || graphics.activeCount > 0).apply()
+        preferences.edit().putBoolean("had_sessions", tabs.any { !it.exited } || graphics.activeCount > 0 || wineSessions.running).apply()
     }
 
     private fun sessionEnded() {
@@ -692,13 +772,13 @@ class TerminalService : Service() {
         if (tabs.removeAll { it.rawConsole && it.exited && it.error == null }) restoreSelection()
         finishSwitchIfIdle()
         recordActive()
-        if (tabs.any { !it.exited } || graphics.activeCount > 0 || graphics.installStatus != null) updateNotification()
+        if (tabs.any { !it.exited } || graphics.activeCount > 0 || wineSessions.running || graphics.installStatus != null) updateNotification()
         finishIfIdle()
     }
 
     private fun finishIfIdle() {
         if (installation !is Installation.Working && !installingSudo && graphics.installStatus == null &&
-            graphics.activeCount == 0 &&
+            graphics.activeCount == 0 && !wineSessions.running &&
             tabs.none { !it.exited } && retiring.none { !it.exited } && !umlRunning
         ) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -722,8 +802,9 @@ class TerminalService : Service() {
             .setContentText(when {
                 umlRunning && shutdownState.pending -> shutdownState.message
                 umlRunning -> "UML Linux 客体运行中 · $active 个会话"
-                active == 0 -> "正在准备 Linux 环境"
-                else -> "$active 个本地 Linux 会话"
+                wineSessions.running -> "Wine 正在运行 · $active 个会话"
+                active == 0 -> "正在准备运行环境"
+                else -> "$active 个本地会话"
             })
             .setContentIntent(reopen)
             .apply { if (umlRunning && !shutdownState.pending) addAction(android.R.drawable.ic_lock_power_off, "正常关机", shutdown) }
@@ -736,12 +817,29 @@ class TerminalService : Service() {
     override fun onDestroy() {
         tabs.forEach(TerminalTab::terminate)
         retiring.forEach(TerminalTab::terminate)
+        wineSessions.dispose()
         graphics.dispose()
         scope.cancel()
         super.onDestroy()
     }
 
     companion object {
+        internal const val WINE_DELETE = "wine_delete"
+        internal const val WINE_SNAPSHOT = "wine_snapshot"
+        internal const val WINE_RUNNER = "wine_runner"
+        internal const val DEPLOY_OFFICE = "deploy_office"
+        internal const val OFFICE_SOURCE = "office_source"
+        internal const val OFFICE_VERSION = "office_version"
+        internal const val OFFICE_LANGUAGE = "office_language"
+        internal const val WINE_OFFICE = "wine_office"
+        internal const val CREATE_OFFICE = "create_office"
+        internal const val WINE_APP = "wine_app"
+        internal const val WINE_ADDON = "wine_addon"
+        internal const val REMOVE_ADDON = "remove_addon"
+        internal const val WINE_DRIVER = "wine_driver"
+        internal const val DRIVER_HASH = "driver_hash"
+        internal const val WINE_GPU = "wine_gpu"
+        internal const val WINE_ID = "wine_id"
         internal const val INSTALL = "install"
         internal const val SHUTDOWN_UML = "shutdown_uml"
         internal const val UML_DESKTOP_KEY = "uml_desktop_key"

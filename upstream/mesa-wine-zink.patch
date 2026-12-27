@@ -1,0 +1,83 @@
+--- a/src/gallium/targets/libgl-xlib/meson.build
++++ b/src/gallium/targets/libgl-xlib/meson.build
+@@ -54,5 +54,5 @@
+     libgallium, libmesa, gallium_xlib_link_with,
+   ],
+-  dependencies : [dep_x11, dep_thread, dep_clock, dep_unwind, driver_swrast, driver_virgl, driver_asahi],
++  dependencies : [dep_x11, dep_thread, dep_clock, dep_unwind, driver_swrast, driver_virgl, driver_zink, driver_freedreno, idep_xmlconfig, driver_asahi],
+   install : true,
+   version : '1.5.0',
+--- a/src/gallium/targets/libgl-xlib/xlib.c
++++ b/src/gallium/targets/libgl-xlib/xlib.c
+@@ -35,4 +35,10 @@
+ #include "sw/xlib/xlib_sw_winsys.h"
+ 
++#include <fcntl.h>
++#include <unistd.h>
++#include "pipe/p_screen.h"
++#include "util/xmlconfig.h"
++#include "freedreno/drm/freedreno_drm_public.h"
++#include "zink/zink_public.h"
+ #include "target-helpers/inline_sw_helper.h"
+ #include "target-helpers/inline_debug_helper.h"
+@@ -52,4 +58,21 @@
+    struct sw_winsys *winsys;
+    struct pipe_screen *screen = NULL;
++
++   /* Only try the msm DRM path when explicitly requested. KGSL devices use Zink. */
++   const char *driver = getenv("GALLIUM_DRIVER");
++   if (driver && !strcmp(driver, "freedreno")) {
++      int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
++      if (fd < 0)
++         return NULL;
++      driOptionCache info = {0}, options = {0};
++      const struct pipe_screen_config config = { .options = &options, .options_info = &info };
++      driParseOptionInfo(&info, NULL, 0);
++      screen = fd_drm_screen_create(fd, NULL, &config);
++      close(fd);
++      if (options.info)
++         driDestroyOptionCache(&options);
++      driDestroyOptionInfo(&info);
++      return screen;
++   }
+ 
+    /* Create the underlying winsys, which performs presents to Xlib
+--- a/src/gallium/frontends/glx/xlib/xm_st.c
++++ b/src/gallium/frontends/glx/xlib/xm_st.c
+@@ -27,4 +27,5 @@
+ 
+ #include "xm_api.h"
++#include <X11/Xutil.h>
+ #include "xm_st.h"
+ 
+@@ -79,4 +80,30 @@
+    }
+ 
++   /* The DRM winsys has no Xlib front buffer. Map the rendered image for
++    * transfer to the rootless X server, just as for the shm Vulkan WSI. */
++   const char *driver = getenv("GALLIUM_DRIVER");
++   if (driver && !strcmp(driver, "freedreno")) {
++      struct xlib_drawable *ws = &xstfb->buffer->ws;
++      Display *dpy = xstfb->display->display;
++      struct pipe_transfer *transfer;
++      struct pipe_box full;
++      if (!pctx) pctx = xmesa_get_context(stfbi);
++      if (!pctx || !ws->drawable || !ws->visual) return false;
++      u_box_2d(0, 0, pres->width0, pres->height0, &full);
++      void *data = pctx->texture_map(pctx, pres, 0, PIPE_MAP_READ, &full, &transfer);
++      if (!data) return false;
++      XImage *image = XCreateImage(dpy, ws->visual, ws->depth, ZPixmap, 0, data,
++                                   pres->width0, pres->height0, 32, transfer->stride);
++      if (image) {
++         GC gc = XCreateGC(dpy, ws->drawable, 0, NULL);
++         XPutImage(dpy, ws->drawable, gc, image, 0, 0, 0, 0, pres->width0, pres->height0);
++         XFreeGC(dpy, gc);
++         image->data = NULL;
++         XDestroyImage(image);
++         XFlush(dpy);
++      }
++      pctx->texture_unmap(pctx, transfer);
++      return image != NULL;
++   }
+    xstfb->screen->flush_frontbuffer(xstfb->screen, pctx, pres, 0, 0, &xstfb->buffer->ws, box);
+    return true;

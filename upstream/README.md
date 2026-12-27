@@ -6,10 +6,12 @@
 |---|---|---|
 | [Warp](https://github.com/warpdotdev/warp) | `warp_terminal`、终端依赖和 Bash 资源 | AGPL-3.0，`warpui_core` 与 `warpui` 使用 MIT |
 | [TAWC](https://github.com/wmww/tawc) | `tawcroot`、Wayland 合成器、输入法桥接、Android XWayland 构建 | TAWC 自有代码使用 MIT，原生依赖按上游 `deps/deps.list` 锁定 |
+| [Winlator](https://github.com/brunodev85/winlator) 与 [winlator-app 运行时归档](https://github.com/brunodev85/winlator-app/tree/d8a1a25084afa1530e76cf2739b8aa730624b7f3/app/src/main/assets) | 独立的 Wine 根文件系统、补丁、Box64 和容器模板 | Winlator 项目采用 LGPL-2.1，运行时内各组件适用各自的许可证 |
+| [zstd-jni 1.5.7-4](https://github.com/luben/zstd-jni) | Android 安装器解压 Winlator 的 Zstandard 数据流 | [上游许可](https://github.com/luben/zstd-jni/blob/master/LICENSE) |
 | [KDE plasma-wayland-protocols v1.3.0](https://invent.kde.org/libraries/plasma-wayland-protocols/-/tree/0b07950714b3a36c9b9f71fc025fc7783e82926e) | `src/protocols/text-input-unstable-v2.xml`，以原文件和 SHA-256 固定 Qt 5 使用的 Wayland 协议 | MIT-CMU，随包附 `text-input-v2-LICENSE.txt` |
 | [TAWC 的 libhybris 分支](https://github.com/wmww/libhybris) | ARM64 Debian EGL、GLES 和图形平台桥接，提交 `ac17d9e228788f7da745609b7a6362d6242bbd71` 由 TAWC 清单锁定 | 随包附上游 Apache、BSD、GPL、ISC、LGPL 和 MIT 许可证 |
 | [Termux](https://github.com/termux/termux-app) | `terminal-emulator` 与 `TerminalRenderer` | Apache-2.0 |
-| [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) | Debian tar 归档读取 | Apache-2.0 |
+| [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) | Debian 和 Wine 的 tar 归档读取 | Apache-2.0 |
 | [Debian 镜像源码](https://github.com/debuerreotype/docker-debian-artifacts) | 首次安装所用 Debian 13 ARM64 基础文件 | Debian 各软件包的许可证见 guest 的 `/usr/share/doc` |
 | [linux-um-arm64](https://github.com/zalexdev/linux-um-arm64) | beta 的 UML ARM64 内核，提交 `32e5e10b81d8882bdaf77b71e4106a941840c750`，合并上游 Docker 配置 | GPL-2.0-only，随包记录对应源提交 |
 | [umnetx](https://github.com/AAQWQ11/umnetx) | beta 的 BESS 用户态网络桥，提交 `b8a0db56d827bd21f776cb5ef1835383bfcf1d9b` | GPL-2.0-or-later，本地补丁停用跟踪并将虚拟网关的显示连接转至私有 Unix 套接字 |
@@ -66,6 +68,53 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `libhybris-chromium-egl.patch` 为 Chromium 的硬件探测和启动提供 Android 离屏 EGL 显示。ANGLE 会在缺少 DRM render node 时传入空的 GBM 设备句柄。补丁仅在 Chromium 启动器启用此适配时接受该请求，并通过 `eglGetProcAddress` 返回桥接库的扩展查询和签名匹配的 EXT 入口。
 - `libhybris-chromium-x11-compositing.patch` 让 ANGLE 通过 libhybris 查询 X11 的 EGL visual。Chromium 硬件合成模式会选择与 XWayland 合成窗口匹配的 ARGB8888 visual。窗口桥接失败时返回 EGL 错误，让 Chromium 可以回退。通过 `chrome://gpu`、TAWC 标签的动态图像以及 WebGL 1 和 2 像素读回验证。[Chromium X11 visual 选择](https://chromium.googlesource.com/chromium/src/+/main/ui/gfx/x/visual_manager.cc)
 - `libhybris-chromium-wayland-compositing.patch` 为 Chromium 进程内 GPU 打开原生 Wayland EGL 显示。ANGLE 将非空显示句柄标记为 GBM 时，应用显式启用的桥接会忽略该句柄，使用独立连接初始化 EGL，再通过原生窗口所属的 Wayland 连接提交缓冲区。通过 `chrome://gpu`、`android_wlegl` 缓冲区提交和 WebGL 1、2 像素读回验证。[Chromium Wayland EGL 输出](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc)
+
+## beta 的 Wine 版本与驱动切换
+
+- `revisions.env` 记录归档路径、字节数、SHA-256 和源码提交。Android 下载与 `scripts/pack-wine --runner` 使用同一清单。下载 [Kron4ek Wine-Builds](https://github.com/Kron4ek/Wine-Builds/releases) 的 Wine 11.23 和 Wine-Proton 11.0-3 amd64-wow64、[GE-Proton 11-20](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-20) 和 [Proton-CachyOS 11.0 SLR](https://github.com/CachyOS/proton-cachyos/releases/tag/cachyos-11.0-20261204-slr) 的 x86_64 原始包。使用 [XZ for Java 1.10](https://tukaani.org/xz/java.html) 和 GZIPInputStream 流式解压。运行时归档不进入 APK。GE 和 CachyOS 只使用 `files/` 下的运行时。Proton 发行包内各组件分别适用自己的许可，转发归档时应保留许可和对应源码信息。
+- `scripts/build-wine-runners` 校验 [Wine 11.23](https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz)、[Valve Wine](https://github.com/ValveSoftware/wine/tree/957ac7cfa4f533fe995b3cccdddf9646b25f16f0) 和 [CachyOS Wine](https://github.com/CachyOS/wine-cachyos/tree/deb9b85fce70bf6198128499891cea28a2641978) 源码，构建版本对应的 Unix 模块，保留 `licenses/build11-LGPL`、`buildp-LGPL` 和 `buildc-LGPL`。分发这些修改过的 LGPL 模块时须一并提供对应源码与补丁或满足相应的源码提供义务。
+- `wine11-box64-preload.patch` 仅将完整的 64 KiB 单元标为预留区，避免 Box64 页边界触发 Wine 11.23 断言。`wine11-x11-resize.patch` 和 `wine11-wayland-parent.patch` 按新版接口适配屏幕和从属窗口。Wine 11.23 与 Valve Wine 共用剪贴板补丁，Valve 的 Wayland 模块链接对应发行包的 ntdll 和 win32u。`wine-cachyos-epoll.patch` 使 wineserver 使用已有的 epoll_wait 路径，避开 Box64 上出错的 epoll_pwait2。
+- `wine11-box64-vulkan.patch` 在 11.23 的 win32u 过滤 Box64 0.4.4 缺少封装的函数查询。真机在查询 `vkGetPhysicalDeviceCooperativeMatrixProperties2EXT` 时发生异常，导致 Explorer 和 DXVK 启动卡住。名单由 Wine 头文件 `USE_VK_FUNC` 与锁定的 Box64 二进制中的 Vulkan 名称差集确定。更新两端时需重新比对，复验 D3D11 读回和 D3D12 围栏。共享内存呈现沿用关闭 present_id 和 present_wait 的约束。
+- `scripts/build-wine-turnip` 还构建 [Mesa 26.3.3](https://archive.mesa3d.org/mesa-26.3.3.tar.xz)，两个版本在独立目录中构建、按 ICD 清单选择，均应用 Adreno 840 清屏补丁。`mesa-wine-zink.patch` 在 Mesa 22.3.6 Xlib 目标链接 Zink 和 Freedreno。Zink 通过 Turnip 使用 KGSL，原生 Freedreno 需要可访问的 MSM DRM 节点，渲染结果映射后用 XPutImage 呈现。APK 保留两版 Mesa、Mesa Xlib 和 libdrm 许可。用 `scripts/pack-wine --drivers` 导出校验清单和共享库。自定义驱动只接受用户指定的摘要，按内容分目录并以只读方式挂载，需手动选用。验证边界见[真机记录](../docs/verification.md)。
+
+## beta 的 Wine4Office 插件与 Bottles 选项
+
+- [Wine4Office 源码](https://github.com/ttv20/wine4office/tree/5e763e7f23ff2596292a0b0de64416b93411bd9a) 采用 LGPL-2.1-or-later。使用 [0.1.11 RC2 官方归档](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) 中的 Wine 11.14 x86_64 WoW64 构建。`revisions.env` 锁定源码提交、发布标签、文件名、字节数和 SHA-256。APK 不包含该归档、Linux 桌面管理器或任何 Microsoft Office 文件。重新分发插件时需保留许可和版权声明并履行对应源码提供义务。
+- Android 检查归档和版本，解压后单独存放，用 tawcroot 把专用运行时只读挂载到新容器的 `/opt/wine`。Box64 和根文件系统仍来自 Winlator。预置前缀关闭了 wineboot 更新，初始化时须同步两套 PE 模块和 WinSxS 中的 common-controls v6。旧 DLL 会使 Wine 11.14 属性页静默退出。专用前缀注册 Mono 10.1.0 共享路径，禁用 XVidMode，保留上游 X11 驱动，避免混用 Wine 10.10 的 Wayland 和 GPU 模块。测试范围见 [验证记录](../docs/verification.md)。
+- `scripts/build-wine-turnip` 复用 `revisions.env` 锁定的 Mesa 22.3.6 源码和 SHA-256，另行构建 Xlib GLX 与 Gallium softpipe，随 `wine-tools.tar` 保留 `licenses/Mesa-Xlib`。Winlator 根文件系统内的 `libGL` 链接不能满足 Click-to-Run 的要求，根窗口独立的 XWayland 也没有可用的服务端 GLX。部署时固定加载内置 softpipe。普通容器也可在图形设置中选择 Mesa Xlib。
+- `scripts/wine-pe.c` 的 Office 版本针对 Box64 下 App-V 加载 PE 文件的写入请求。在 `mprotect` 请求读、写、执行权限且内核返回 `EACCES` 时，用读写权限重试。x86 指令由 Box64 翻译，无需为这些页授予执行权限。仅部署期间参考 [Wine4Office 管理器](https://github.com/ttv20/wine4office/blob/5e763e7f23ff2596292a0b0de64416b93411bd9a/tools/wine4office-manager/wine4office_backend.py) 的 CLR 和 MSHTML 设置，日常启动保留 Mono。安装调用用户提供的 [Office 部署工具](https://learn.microsoft.com/zh-cn/microsoft-365-apps/deploy/office-deployment-tool-configuration-options)，使用本地安装源和临时配置，不打包 Microsoft 程序和数据。
+- [Bottles 容器详情、版本管理及任务管理器](https://github.com/bottlesdevs/Bottles/tree/07d6ff5360d7c2ca075e9929e0d8e44c4558ea65/bottles/frontend/views) 仅作交互参考。Android 端自行实现四个 Compose 入口及本地完整快照，未引入 GTK、Python 代码或 Bottles 的快照格式。
+
+## beta 的 Wine 扩展
+
+- [Winetricks 固定配方](https://github.com/Winetricks/winetricks/blob/cee3f9a8dccb085f0a432dfa27fc5a20064f2700/src/winetricks) 使用 LGPL-2.1-or-later。Winlator 根文件系统没有运行完整脚本的工具链。`scripts/build-wine-addons` 校验提交和文件哈希后只读取 `cjkfonts` 的 `fakechinese`、`fakejapanese`、`fakekorean`、`unifont` 四项依赖，生成 65 条映射。Android 将缺少的映射写入每个停止的前缀，保留用户原值。思源黑体 2.004R 采用 SIL OFL，GNU Unifont 13.0.06 使用带字体例外的 GPL。另三款字体取自 Debian 13，保留各包的 copyright 文件。
+- Wine 10.10 的 `mscoree` 和 `mshtml` 检测 [Wine Mono 10.1.0](https://dl.winehq.org/wine/wine-mono/10.1.0/) 和 [Wine Gecko 2.47.4](https://dl.winehq.org/wine/wine-gecko/2.47.4/)。Android 验证 APK 中共享包的长度与 SHA-256，用临时目录切换至 `/usr/share/wine`，由 Wine 自动发现双架构运行库。共享字体链接到 Wine 数据目录。许可与源码见 [wine-addons.txt](wine-addons.txt) 及 APK 内的 `assets/generated/winetricks/`。公开分发前须逐项核对许可证、署名和对应源码提供义务。
+- 其他运行库来自 [Winlator 11.3 的 wincomponents](https://github.com/brunodev85/winlator-app/tree/d8a1a25084afa1530e76cf2739b8aa730624b7f3/app/src/main/assets/wincomponents)。按 `revisions.env` 的文件名、长度及哈希下载或离线导入，按容器解包至系统目录和 WinSxS，并在下次启动时为对应 DLL 加入 `native,builtin` 加载顺序。第三方 Windows 二进制适用各自条款，APK 不包含这九个归档。离线包仅供有权使用这些组件的用户本地生成。设备测试用独立前缀验证回滚、注册表、GDI、MSHTML、Mono 和 VC100。
+
+## beta 的 Winlator 运行时与窗口归属
+
+`revisions.env` 的 `WINLATOR_REV` 固定 Winlator 11.3 对应的 winlator-app 提交，另按路径、字节数和 SHA-256 锁定 `rootfs.tzst`、`rootfs_patches.tzst`、`box64/box64-0.4.4.tzst` 和 `container_pattern.tzst`。在线安装与 `scripts/pack-wine` 生成的离线包使用同一清单。Android 端校验各归档，在暂存目录解包并探测 Wine 10.10 版本，通过后才启用。对外分发离线包前须逐项核对 Wine、Box64、字体、7-Zip 等组件的再分发条款、许可文本及对应源码要求。
+
+- `scripts/wine-pe.c` 只在 ARM64 glibc 客体中为 Box64 预加载。若内核以 `EACCES` 拒绝把页面设为可读可执行，兼容库以只读权限重试，供 Box64 读取模拟的 x86 代码。用 `wine --version` 和 `cmd /c ver` 检查启动。
+- `WineRuntime` 通过 `explorer.exe /desktop` 启动图形程序，不指定虚拟桌面尺寸。这样能保持容器的桌面进程和指针裁剪窗口，避免同一前缀的后续启动令首个窗口消失。容器无窗口后，用 `wineboot.exe -e -s` 请求正常结束会话。
+- 在 tawcroot 绑定的用户目录中，内核直接解析 `dosdevices` 链接。使用相对路径把 D 盘指向共享交换目录，把 Z 盘指向版本化运行时，避免把客体绝对路径解析到 Android 文件系统。用带空格文件名的 EXE 和记事本保存测试检查路径。
+- `tawc-wine-xres.patch` 启用 XRes，从 XWayland 查询本地客户端的 Unix PID，避免不同 Wine 容器上报相同的 Windows PID 时把窗口分错容器。查询失败时沿用窗口上报的 PID。更新此补丁后用 `bash scripts/build-graphics` 同时重建合成器和 XWayland，再用 `bash scripts/test-device --wine` 回归同名窗口的归属与关闭。
+
+### Wine 窗口缩放与兼容性
+
+- `SMITHAY_REV` 与 TAWC 的 `deps/deps.list` 对齐。`smithay-wm-state.patch` 在映射受管理的 X11 窗口时按 ICCCM 写入 `WM_STATE`，撤销映射时删除。未确认时 Wine 10.10 会一直等待映射序列号，忽略后续尺寸变化。
+- `tawc-wine-resize.patch` 依赖 `tawc-wine-xres.patch` 和此前的窗口补丁。JNI 注册及调整表面时传递独立缩放系数，0 沿用系统密度。合成器用同一比例配置主窗口、绘制和反算指针与触摸坐标，并确认 X11 最大化及全屏状态。共享内存格式没有 alpha 通道时，着色器强制不透明，避免原生 Wayland 的黑色被合成背景替代。修改后需同步重建合成器和 APK。
+- `wine-x11-resize.patch` 针对多个 Android 窗口共享一个 XWayland 输出。Wine 会按缓存的虚拟屏幕裁剪 GDI 表面并限制拖动范围。仅在设置 `WINE_TAWC_MAX_EDGE` 时使用设备长边（限制在 1024 到 8192 像素）作为两轴范围，避免聚焦小窗后大窗出现黑边。实际每个主窗口仍由 TAWC 配置。此模式不枚举 XRandR 模式，独占全屏兼容性待验。使用 `scripts/test-device --wine --resize` 和 `--wayland-resize` 同时检查尺寸、像素和点击，另用 `--mixed` 回归弹窗和多容器。
+- Box64 预设参考 [Winlator 的 Box64PresetManager](https://github.com/brunodev85/winlator-app/blob/d8a1a25084afa1530e76cf2739b8aa730624b7f3/app/src/main/java/com/winlator/box64/Box64PresetManager.java)。服务专用 rc 文件使用 [Box64 0.4.4 参数默认值](https://github.com/ptitSeb/box64/blob/v0.4.4/src/include/env.h)，避免应用的翻译策略阻塞 Wine 服务启动。升级时应复核默认值、Box64 对可执行文件名的匹配和各预设的启动测试。
+
+### Wine 双后端、GPU 和输入桥
+
+- `WINE_VERSION` 和 `WINE_SOURCE_SHA256` 锁定 [Wine 10.10 源码](https://dl.winehq.org/wine/source/10.x/wine-10.10.tar.xz)。用同版本构建 32 / 64 位 `winewayland.drv`、x86_64 Unix 侧的 `winex11.so`、`winewayland.so` 与 `winevulkan.so`。升级 Winlator 时要复核 Wine Unix ABI、Box64 包装函数及两个后端的测试。Wine 采用 LGPL-2.1-or-later。
+- `wine-wayland-clipboard.patch` 避免注册 Box64 0.4.4 无法转发的 `zwlr_data_control_manager_v1` 监听器，保留核心 `wl_data_device`。原生路径的剪贴板行为受合成器焦点限制。`wine-wayland-parent.patch` 在首次提交前按 `GW_OWNER` 设置 xdg_toplevel 父窗口，让保存提示随主标签显示。用 `scripts/test-device --wine --wayland` 和 `--mixed` 检查多容器、窗口归属、保存提示和中文输入。
+- `scripts/build-wine-turnip` 从锁定的 [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz) 交叉编译 glibc ARM64 Turnip，启用 KGSL、X11 和 Wayland。构建时校验 `wayland-protocols 1.49`。Winlator 的加载器缺少 Wayland 呈现函数，故使用构建机 ARM64 版 `libvulkan1`，打包前检查 Wayland 和 XCB 符号。预览包使用 Debian 13 的 1.4.309.0-1。Wine 工具归档的 `licenses/` 包含 Wine、Mesa 和所带 Debian 动态库的许可文本。
+- `mesa-wine-a840-clear.patch` 仅应用于 Wine 专用 Mesa 源码树，对 Adreno 840 的两个芯片 ID 关闭 `has_generic_clear`，改走 Turnip 的 CP blit 清屏路径。此前 DXVK 交替清空 RGBA8 纹理并复制到暂存资源时会偶发读到旧颜色。两种架构和两个窗口后端都用 2,048 次 D3D11 读回回归。更新 Mesa 时先复测上游默认行为。此补丁不改变 UML 的驱动。
+- `WINLATOR_DXVK` 和 `WINLATOR_VKD3D` 锁定同一 Winlator 提交下的 DXVK 2.4.1（zlib）与 VKD3D-Proton 2.14.1（LGPL-2.1 系列），独立导入。TAWC 使用共享内存输出，缺少 DRM 呈现完成事件。`wine-vulkan-present.patch` 隐藏 present ID 和 present wait 扩展，避免 DXVK 等待无法收到的通知。X11 路径强制即时呈现。用 `scripts/test-device --wine --gpu` 和 `--wayland-gpu` 对比 D3D11 连续帧、D3D12 队列及 DLL 恢复。分发前需核对依赖组件及对应源码义务。
+- `scripts/wine-ime.c` 通过私有管道接收 XWayland 侧提交的 UTF-16LE 文本，不借用剪贴板。原生路径使用 text-input-v3。`scripts/wine-xinput.c` 读取每个容器独立的 20 字节映射文件，只提供一个手柄槽。`WineAudio` 在每个容器的 `/tmp/a` 提供 Winlator ALSA 插件使用的本地流套接字，使用 Android AudioTrack 输出。组件测试使用合成手柄事件和静音 PCM。
 
 ## beta 的 UML 多核补丁，2026-12-19
 

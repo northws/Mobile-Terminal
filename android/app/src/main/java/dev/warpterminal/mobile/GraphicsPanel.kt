@@ -30,7 +30,8 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
     activate: (Int) -> Unit) {
     val appearance = LocalAppearance.current
     val touchpad = tab.touchpadOverride ?: appearance.touchpad
-    val wayland = service.backendChoice == LinuxBackendChoice.UML && service.uml.nativeWayland
+    val wineScale = tab.wineContainer?.let { service.wineSessions.profile(it).scale }
+    val wayland = wineScale == null && service.backendChoice == LinuxBackendChoice.UML && service.uml.nativeWayland
     val activity = LocalActivity.current
     val configuration = LocalConfiguration.current
     val raster = if (wayland && activity != null && android.os.Build.VERSION.SDK_INT >= 30) {
@@ -55,6 +56,9 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                         if (wayland) activity?.window else null).also { view = it }
                 },
                 modifier = Modifier.fillMaxSize(), update = {
+                    it.winePad = tab.wineContainer?.let { id -> service.wineSessions.pad(id) }
+                    it.wineIme = tab.wineContainer?.let { id -> service.wineSessions.input(id) }
+                    it.wineScale = tab.wineScaleOverride ?: wineScale ?: WineScale.SYSTEM
                     it.automaticIme = appearance.automaticIme
                     it.clipboardSync = appearance.clipboardSync
                     it.touchpad = touchpad
@@ -64,7 +68,15 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
         }
         FloatingControls(tab) { dismiss ->
             var switcher by remember { mutableStateOf(false) }
-            if (switcher) {
+            var scaling by remember { mutableStateOf(false) }
+            if (scaling && wineScale != null) {
+                DropdownMenuItem(text = { Text("返回窗口操作") }, onClick = { scaling = false })
+                for (scale in listOf(null) + WineScale.entries) {
+                    val label = scale?.label ?: "容器默认 · ${wineScale.label}"
+                    DropdownMenuItem(text = { Text(if (tab.wineScaleOverride == scale) "✓  $label" else label) },
+                        onClick = { tab.wineScaleOverride = scale; dismiss() })
+                }
+            } else if (switcher) {
                 DropdownMenuItem(text = { Text("返回窗口操作") }, onClick = { switcher = false })
                 service.labels().forEach { (id, title) ->
                     DropdownMenuItem(text = {
@@ -77,6 +89,9 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                     onClick = { dismiss(); view?.showKeyboard() })
                 DropdownMenuItem(text = { Text(if (touchpad) "切换到直接触控" else "切换到触控板模式") },
                     enabled = view != null, onClick = { tab.touchpadOverride = !touchpad; dismiss() })
+                if (wineScale != null) DropdownMenuItem(
+                    text = { Text("窗口缩放 · ${(tab.wineScaleOverride ?: wineScale).label}") },
+                    enabled = view != null, onClick = { scaling = true })
                 if (raster != 0) DropdownMenuItem(
                     text = { Text(if (tab.nativeResolution) "恢复自适应清晰度" else "使用原始清晰度") },
                     enabled = view != null, onClick = { tab.nativeResolution = !tab.nativeResolution; dismiss() })

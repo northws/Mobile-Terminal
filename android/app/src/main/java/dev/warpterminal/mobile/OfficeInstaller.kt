@@ -1,0 +1,98 @@
+package dev.warpterminal.mobile
+
+import android.content.Intent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun OfficeInstaller(service: TerminalService, id: Int, empty: Boolean, idle: Boolean, start: (Intent) -> Unit) {
+    val sessions = service.wineSessions
+    val busy = sessions.deploying == id
+    val status = sessions.deploymentStatus?.takeIf { it.first == id }?.second
+    if (!empty && status == null) return
+    var open by rememberSaveable { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val source by produceState<Pair<Boolean, List<OfficeMedia>>?>(null, idle, refresh, sessions.snapshotRevision) {
+        value = if (idle) withContext(Dispatchers.IO) {
+            service.wine.hasOfficeClient(id) to OfficeMedia.find(service.wine.home)
+        } else null
+    }
+    val existing = source?.first == true
+    val media = source?.second.orEmpty()
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Microsoft Office", style = MaterialTheme.typography.titleMedium)
+            if (status != null) Text(status, style = MaterialTheme.typography.bodyMedium)
+            when {
+                busy -> {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("安装窗口可能暂时关闭。请保持容器运行，等待安装结果。", style = MaterialTheme.typography.bodySmall)
+                }
+                !empty -> Unit
+                !idle -> Text("请先关闭此容器再安装 Office。")
+                source == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                existing -> {
+                    Text("检测到已有的 Click-to-Run 服务。请在新容器中使用离线源，原容器和 D 盘文件会保留。")
+                    FilledTonalButton(enabled = sessions.officeProgress < 0 && sessions.officeReady,
+                        onClick = { start(Intent(TerminalService.WINE_OFFICE).putExtra(TerminalService.CREATE_OFFICE, true)) }) {
+                        Text("新建 Office 容器")
+                    }
+                    if (sessions.officeProgress == 101) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    sessions.officeStatus?.let { Text(it) }
+                }
+                media.isEmpty() -> {
+                    Text("请将 Office 部署工具 setup.exe 和含 64 位离线文件的 Office 文件夹解压到 D:\\Downloads 或 D:\\Downloads\\Office。支持简体中文和英语。")
+                    TextButton(onClick = { refresh++ }) { Text("重新检测") }
+                }
+                else -> {
+                    Text("已找到 64 位离线源 · ${media.first().version}", style = MaterialTheme.typography.bodyMedium)
+                    Text("Office 支持仍在实验阶段。安装后，Word 登录窗口可能空白，Excel 可能提示修复。", style = MaterialTheme.typography.bodySmall)
+                    FilledTonalButton(enabled = sessions.deploying == null, onClick = { open = true }) { Text("安装离线 Office") }
+                }
+            }
+        }
+    }
+    if (!open || !idle || existing || media.isEmpty()) return
+    var index by rememberSaveable { mutableIntStateOf(0) }
+    val item = media.getOrElse(index) { media.first() }
+    var language by rememberSaveable(item.sourcePath, item.version, item.languages) { mutableStateOf(item.languages.first()) }
+    var edition by rememberSaveable { mutableStateOf<OfficeEdition?>(null) }
+    AlertDialog(onDismissRequest = { open = false }, title = { Text("安装离线 Office") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Office 容器 $id · 64 位")
+            Text(item.setupPath, style = MaterialTheme.typography.bodySmall)
+            if (media.size > 1) WineChoice("版本", item, media, true,
+                { it.version + " · " + it.sourcePath }) { index = media.indexOf(it) }
+            else Text("版本 ${item.version}")
+            WineChoice("语言", language, item.languages, true, { if (it == "zh-cn") "简体中文" else "英语" }) { language = it }
+            Text("选择与离线源和许可匹配的产品。安装需至少 8 GiB 可用空间。", style = MaterialTheme.typography.bodyMedium)
+            for (option in OfficeEdition.entries) {
+                Row(Modifier.fillMaxWidth().selectable(edition == option, role = Role.RadioButton) { edition = option }
+                    .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(edition == option, onClick = null)
+                    Spacer(Modifier.width(12.dp))
+                    Text(option.label)
+                }
+            }
+        }
+    }, confirmButton = {
+        Button(enabled = edition != null && sessions.deploying == null, onClick = {
+            open = false
+            start(Intent(TerminalService.DEPLOY_OFFICE).putExtra(TerminalService.WINE_ID, id)
+                .putExtra(TerminalService.APP_FILE, item.setupPath).putExtra(TerminalService.OFFICE_SOURCE, item.sourcePath)
+                .putExtra(TerminalService.OFFICE_VERSION, item.version).putExtra(TerminalService.OFFICE_LANGUAGE, language)
+                .putExtra(TerminalService.APP_ID, edition?.product))
+        }) { Text("开始安装") }
+    }, dismissButton = { TextButton(onClick = { open = false }) { Text("取消") } })
+}

@@ -1,5 +1,196 @@
 # Mobile Terminal 验证记录
 
+## beta 的 Wine 版本、驱动更新和双后端回归，2026-12-28
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）已覆盖安装 `dev.warpterminal.mobile.beta.preview`。本次预览 APK 为 1,494,896,187 字节，主机和设备上的 SHA-256 均为 `7f31656ea4cc5133c5436379c81a16e75e61e8f07f6cc1bd5d922bd82b9a834e`。升级前后的 Wine 偏好、三个原容器的 `user.reg` 和共享 D 盘的 Office 部署工具哈希相同。独立验证包、复制的离线介质和临时输入已清理。用户容器未安装 Office，未被切换运行时。
+
+### 主机
+
+- WSL Debian 13 使用 `-PwarpIsolatedTest=true`、缓存的 UML 生产盘和锁定的依赖完成干净构建。APK v2 签名、16 KiB 对齐、上游清单比对和 `scripts/verify-uml-apk.py --release` 通过。重新检查了六个新增源码补丁的反向和正向应用。
+- `scripts/test-host` 通过 90 项 JVM 和 7 项 Rust 测试。另跑 Xvfb 下的 XCB 呈现、Windows Node 上的 Electron 退出和 Chromium 共享图像用例。WSL 的 `doctor` 只检查到构建依赖，真机通过 Windows 无线 ADB 连接。未测模拟器。
+- 校验了 4 个 Wine 归档。导出两版 Turnip 和一版 Mesa Xlib 后，三个共享库均通过 `build/wine-drivers/SHA256SUMS` 复核。MinGW 分别编译 x86_64 和 i686 测试程序，本轮设备 GPU 测试执行 x86_64 版。
+
+### ARM64 真机
+
+| 测试范围 | 结果 |
+| --- | --- |
+| 独立测试包联网下载 | 设备从 GitHub 获取 Wine 11.23，98,499,932 字节，SHA-256 与清单相符。未逐个验证其余版本在设备上的联网下载。 |
+| 同一临时容器连续切换 | Wine 11.23 → Proton 11.0-3 → GE-Proton 11-20 → Proton-CachyOS 11.0 20261204 → Winlator Wine 10.10。每个版本分别在 XWayland 和原生 Wayland 上绘制并关闭记事本，共十次。保留 C 盘标记文件，自动快照恢复到 CachyOS。未测试 Steam 游戏。 |
+| 最终 APK 的 `WineRunnerTest` | 65.997 秒。损坏、取消和重试，从原始 XZ 包安装 Wine 11.23。用打包的真实驱动文件验证错误摘要、重新导入、识别和只读挂载。在两种后端绘制记事本，阻止运行中切换，切回 10.10 并还原快照，保留用户 DLL。未测试外部驱动的 HTTPS 直链。 |
+| `WineOfficeTest`、`WineOptionsTest` 和 `WineSessionTest` | Wine4Office 安装与图形用例、两个后端的设置和会话用例均通过。安装 Office 介质的结果另见下节。装过 Office 的临时前缀切到 Wine 11.23 加 Zink 后，Word 未显示可操作窗口。 |
+| Winlator Wine 10.10 加 Turnip 26.3.2 | 均衡预设，两个后端的 `WineDeviceTest` 均通过。另测 10.10 加 Zink 时，WGL 能初始化，但独立 OpenGL 探针未读回正确像素。建议 OpenGL 应用优先试 Wine 11.23。 |
+| Wine 11.23 加 Turnip 26.3.3 | Box64 默认预设，两份全新前缀自动完成 `WineDeviceTest`。XWayland 用时 53.314 秒，原生 Wayland 用时 51.474 秒。均通过 XInput、AudioTrack、D3D11 交替清屏与 2,048 次读回、50 帧呈现与 PixelCopy 绿蓝画面、D3D12 队列围栏、关闭后 DLL 恢复。XWayland 另验证 Zink 渲染器与绿色像素读回。 |
+| 驱动切换 | 在独立包用 Wine 11.23 分别验证两版 Turnip 的 XWayland D3D11、D3D12 和 OpenGL。渲染器为 `zink (Adreno (TM) 840)`。应用可使用 KGSL，访问 `/dev/dri/renderD128` 被拒绝，原生 Freedreno 路径只做了构建验证。 |
+
+运行限制包括 Box64 均衡预设下的偶发进程暂停。Wine 11.23 初次 XWayland 综合测试因音频进程暂停而超时，Wayland 轮次也有 D3D12 测试进程暂停。诊断时只针对核对过临时前缀路径的三个测试进程手动恢复。默认预设两次复测都没有人工干预。尚未确定暂停原因。未验证长期运行、所有 Proton 变体的 GPU 加速或真实 Office 文档编辑。
+
+## beta 的 Office 离线部署，2026-12-28
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，Adreno 840，4 KiB 页）覆盖升级了调试签名的 `dev.warpterminal.mobile.beta.preview`。当次 `build/mobile-terminal-arm64-wine-preview.apk` 为 1,488,588,143 字节，设备与主机 SHA-256 均为 `dbae193eaa325d9e95a23f6dacc46a8e06ccc3df30e893713a3eeef57586dc56`。升级前后 Wine 偏好、三个现有容器的 `user.reg` 和离线源 `setup.exe` 哈希一致。未使用模拟器。
+
+- 主机使用 WSL Debian 13、缓存的 UML 生产磁盘、锁定的组件和 `-PwarpIsolatedTest=true` 干净构建。v2 签名、16 KiB 对齐、上游清单和 `scripts/verify-uml-apk.py --release` 通过。`scripts/test-host` 通过 86 项 JVM、7 项 Rust 测试及 PTY、Wayland、Vulkan 等检查。WSL 补跑 XCB 像素测试，Windows Node.js 补跑 Electron 和 Chromium 用例，均通过。
+- Windows 无线 ADB 在预览包的临时目录执行 `WineOfficeTest`，覆盖损坏归档、中断重试、缺少安装源、普通容器拒绝部署、版本、Mono、记事本、winecfg 和任务管理器。`WineOptionsTest` 和 `WineSessionTest` 分别在 XWayland 与原生 Wayland 通过，覆盖双容器、D 盘、中文输入和保存确认。
+- 在独立测试包和临时前缀中复现。直接运行 `D:\Downloads\Office\Office\setup.exe` 时缺少 ODT 配置，返回 3。传入 `/configure` 后，缺少可用的 OpenGL 上下文导致 OfficeC2RClient 异常。加载 Mesa Xlib softpipe 后，使用同一份 64 位离线介质、简体中文、LTSC 2024 专业增强版 `16.0.17932.20884` 验证。一次无需干预的自动安装耗时 398 秒，退出码 0，临时 XML 已清理。检测到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。
+- 从带 Click-to-Run 残留的测试容器通过界面新建 Office 容器，识别了嵌套目录。选择产品后确认程序坞显示阶段、完成提示和应用列表。这轮手动恢复过测试容器中处于停止状态的 `svchost.exe`。早期排查中也遇到过 `conhost.exe` 暂停，原因待查。未给用户进程发送恢复信号。
+- 在 Box64 下，Office 的 App-V 加载需要针对 PE 页的写权限回退。Word 能到达登录窗口，但窗口内容空白，虚拟桌面也未解决。Excel 提示需要修复。未登录、激活或验证文档编辑。未替用户安装指定许可版本或修改现有前缀。其他产品和语言暂未做完整安装测试。
+
+## beta 的 Wine4Office 和 Windows 应用选项，2026-12-28
+
+在 beta 分支构建 v1.2.1 架构的独立预览包，覆盖安装到荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，Adreno 840，4 KiB 页）。设备上的 `dev.warpterminal.mobile.beta.preview` 主 APK 与构建产物的 SHA-256 相同。预览版使用调试签名。未发布正式包，未测试模拟器。
+
+| 本地产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,484,979,315 | `db25100806cd4bf8e30f3a6982bc59e5fd5a5a90c15a8d39525c7df2282b911d` |
+| `build/wine4office-0.1.11-rc.2-x86_64.tar.zst` | 407,177,222 | `7f7620bc556c6c4729bd05efc595d65e17dc3545850f64b901e93b2c98aabfc8` |
+
+### 构建与主机
+
+- WSL Debian 13 x86_64 的 `scripts/doctor` 确认构建依赖可用。真机使用 Windows 无线 ADB。`scripts/test-host` 通过 7 项 Rust 和 82 项 JVM 测试，以及 PTY、Wayland、Vulkan 等检查。单独挂载临时 X11 目录补跑 XCB 像素用例，在 Windows Node.js 补跑 Electron 与 Chromium 两项，均通过。新增的三项快照测试覆盖符号链接、恢复前备份、损坏副本和目录切换中断。
+- 使用已有图形构建缓存、锁定的共享组件和 UML 生产磁盘，执行 `-PwarpIsolatedTest=true` 干净构建。APK 通过 v2 签名、16 KiB 对齐、上游清单、内置归档和 `scripts/verify-uml-apk.py --release` 检查，含 9 个 UML 程序及 1,081,765,030 字节压缩磁盘。Wine4Office 归档独立提供。主机从 GitHub 官方发布资产取得该文件，`scripts/pack-wine --office` 复核缓存，传输至设备后再次校验。
+
+### ARM64 真机
+
+| 完整预览包用例 | 实测结果 |
+| --- | --- |
+| `WineOfficeTest` | 43.435 秒。损坏归档和取消后重试、独立前缀、旧容器保护、Wine 11.14 版本、CMD、Mono 编译器版本均通过。记事本、`winecfg.exe` 和 `taskmgr.exe` 均在专用容器打开，PixelCopy 取得非空画面，正常关闭。 |
+| `WineOptionsTest` | XWayland 19.087 秒、原生 Wayland 18.856 秒。两种后端均验证配置和任务管理器窗口画面、C 盘与 Liberation 字体恢复、共享 D 盘保留、自动备份与删除。 |
+| `WineAddonTest` | 20.990 秒，12 个扩展、32 / 64 位探针和默认组件通过。 |
+| `WineSessionTest` | XWayland 复测 41.521 秒、原生 Wayland 42.942 秒、混合双容器 41.411 秒，均通过。 |
+| 64 位 `WineDeviceTest` | XWayland 复测 19.089 秒、原生 Wayland 19.475 秒，D3D11、D3D12、音频、模拟手柄和 DLL 恢复均通过。 |
+| 64 位 `WineResizeTest` | XWayland 10.600 秒、原生 Wayland 10.534 秒，均通过。 |
+
+首次 XWayland 会话测试中 `cmd /c ver` 等待 40 秒超时。首次 XWayland 设备测试中，临时容器内的 `winedevice.exe` 和画面探针出现暂停状态。手动恢复这两个测试进程后，手柄、音频及画面切换断言仍失败。上表复测使用新临时容器，无手动干预。暂停原因尚未定位。开发时也发现 Winlator 模板的旧版 common-controls 会让 Wine 11.14 的配置属性页直接退出。为新容器同步两个架构的 WinSxS 模块后，配置窗口通过画面检查。
+
+完成临时容器测试后，通过预览包的本地安装逻辑导入官方归档，插件占用约 1.9 GiB。真机界面显示「选项」下依次为 `winecfg`、依赖项、快照和任务管理器。「依赖项」显示插件已安装并提供「新建 Office 容器」，「快照」显示当前容器编号。保留原来两个容器和选中的容器 2，未替用户创建额外容器。升级、插件安装和复测前后，Wine 偏好文件及两份 `user.reg` 哈希一致。原 C 盘和 UML 目录保留。已卸载独立开发测试包并清理设备上的临时归档和探针。
+
+本次实测的是官方归档离线安装。设备端在线下载尚未验证。专用容器只使用 XWayland 与内置渲染，通过注册表指向已有的 Mono 10.1.0。未提供 Microsoft Office 介质，尚未验证 Office 安装、快捷方式识别、激活、文档编辑、WebView2、Teams 或桌面集成。部分 Linux 图形和桌面服务库缺失，相关功能仍需实测。
+
+## beta 的 Wine 扩展，2026-12-28
+
+在 v1.2.1 架构的 beta 分支构建并覆盖安装 `dev.warpterminal.mobile.beta.preview`（Mobile Terminal (Test)）。真机 `base.apk` 与下表的 APK 哈希一致。离线 ZIP 只包含九个可选 Winlator 归档，推送后核对哈希。默认三个组件和可选的三款字体随 APK 提供。
+
+| 本地构建产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,484,849,295 | `958cd25ae5a1336442870044623add4acc8afab296f9fd408a5b951e13441408` |
+| `build/wine-addons.zip` | 41,247,716 | `7bdfdbfe9a14f54d28e4792c7c28c3b5c8dc24e50e3b93154924bdb576143674` |
+
+### 构建与主机
+
+- WSL Debian 13 x86_64 的 `scripts/doctor` 检查构建依赖通过。设备使用 Windows 无线 ADB。运行 `scripts/test-host`，7 项 Rust、79 项 JVM 及 PTY、Wayland、Vulkan 等检查通过。另在独立挂载下补跑 XCB 像素用例，在 Windows Node.js 下补跑 Electron 和 Chromium 用例，均通过。两种 MinGW 目标通过 `-Wall -Werror` 编译。
+- 使用锁定的上游文件及已有的图形构建缓存和 UML 生产磁盘，重新打包字体和运行库并执行 `-PwarpIsolatedTest=true` 干净构建。APK v2 调试签名、16 KiB 对齐、上游清单、四个内置归档的长度与 SHA-256 通过检查。`scripts/verify-uml-apk.py --release` 验证 9 个 UML 程序和 1,081,765,030 字节压缩磁盘。未测试模拟器，未发布正式签名包。
+
+### ARM64 真机
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页）。覆盖安装后进入 Wine，自动准备共享组件，占用约 564 MiB。确认「Windows 应用 → Wine 扩展 · Winetricks」进入设置并显示已安装。升级前后及回归测试结束后，原有 Wine 偏好文件、两个前缀的 `user.reg` 哈希一致。原有 C 盘和 UML 目录保留。启动各容器时再补齐缺失的字体映射。
+
+| 完整预览包用例 | 实测结果 |
+| --- | --- |
+| `WineAddonTest` | 通过，21.868 秒。安装和移除全部 12 项可选扩展，验证独立容器状态、整包与单文件导入、错误校验、取消、缺失 Gecko 文件修复、恢复原 DLL 和保留后续写入的文件。 |
+| 32 位和 64 位 Win32 探针 | 均通过 GDI 中日韩字形、Arial Unicode MS 和 Liberation 检查，加载 VC100 并查询导出，通过 MSHTML 创建 DOM 元素并确认加载 `xul.dll`。 |
+| Wine Mono 10.1.0 | 用内置 `mcs.exe` 编译 C# 程序，执行后确认 `Mono.Runtime`，退出码 0。 |
+| `WineSessionTest` | XWayland 42.306 秒、原生 Wayland 44.128 秒、混合双容器 42.673 秒，均通过。 |
+| 64 位 `WineDeviceTest` | XWayland 18.463 秒、原生 Wayland 17.724 秒，均通过 D3D11、D3D12、音频、模拟手柄和 DLL 恢复检查。 |
+| 64 位 `WineResizeTest` | XWayland 10.042 秒、原生 Wayland 10.089 秒，均通过。 |
+
+另用独立临时包在真机设置页安装内置 Liberation，在线下载、安装和移除 Visual C++ 2010。测试结束后卸载该临时包并清理测试输入。其余八个 Winlator 组件验证了离线安装与移除，尚未逐项验证在线下载和第三方应用功能。Winetricks 支持范围见 [README](../README.md#wine-扩展与-winetricks)。
+
+## beta 的 Wine 窗口跟随与容器选项，2026-12-27 至 12-28
+
+本轮基于 v1.2.1 的 beta 分支。独立调试包 `dev.warpterminal.mobile.beta.preview`（Mobile Terminal (Test)）已覆盖安装。设备端 `base.apk` 和构建产物的 SHA-256 一致。两个离线包沿用上一轮版本，推送后分别核对 SHA-256。
+
+| 构建产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,204,178,890 | `bd79e4776280f5a8cdc52cd1e479f48885f88961587e960d17000d2726207060` |
+
+### 主机和打包
+
+- WSL Debian 13 x86_64。使用锁定的 TAWC、Smithay、Wine 10.10 源码重建合成器和 Wine 显示驱动。复用前次 XWayland、Android 依赖和 UML 生产镜像。检查三份新补丁可反向应用。`scripts/doctor` 确认主机构建依赖齐全，设备连接使用 Windows 无线 ADB。
+- `scripts/test-host` 通过，含 7 项 Rust、PTY、Wayland、VA-API 和 Vulkan 等测试。私有 Xvfb 挂载下补跑 XCB 像素测试，Windows Node.js 补跑 Electron 退出和 Chromium 计数器，均通过。完整 APK 清理构建后，75 项 JVM 测试全部通过，含五字段旧容器迁移、3,600 种新增选项组合和环境变量验证。两个 MinGW 目标均通过 `-Wall -Werror` 编译。
+- `-PwarpIsolatedTest=true` 构建，APK v2 调试签名、16 KiB 对齐、版本清单和 `scripts/verify-uml-apk.py --release` 校验通过，含 9 个 UML 程序及 1,081,765,030 字节的压缩磁盘。未测试模拟器，未发布正式签名包。
+
+### ARM64 真机
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Adreno 840，Android 17 / API 37，4 KiB 页）。以下测试在同一完整预览包上通过 AndroidJUnitRunner 执行，使用独立临时容器。脚本参数见 [README](../README.md#wine-离线包和设备测试)。
+
+| 用例 | XWayland | 原生 Wayland |
+| --- | --- | --- |
+| 64 位 `WineResizeTest` | 通过，8.736 秒 | 通过，8.470 秒 |
+| 32 位 `WineResizeTest` | 通过，10.056 秒 | 通过，13.599 秒 |
+| 64 位 `WineDeviceTest`，均衡 | 通过，16.321 秒 | 通过，15.063 秒 |
+| 32 位 `WineDeviceTest`，均衡 | 通过，21.087 秒 | 通过，17.412 秒 |
+| `WineSessionTest`，多窗口 | 通过，39.449 秒 | 首轮等待新窗口 40 秒超时，复测连续通过，44.406 秒、51.099 秒 |
+
+- 混合后端双容器用例通过，39.919 秒。窗口用例检查三个记事本主窗口的归属、保存提示取消、D 盘写入、中文输入、7-Zip、导入 EXE 和文件管理器。
+- 修复前 XWayland 的 Win32 窗口停在 420 × 300。修复后，显示表面从 1000 × 730 变为 1500 × 940 再到 810 × 1030 时，系统密度 2.625 下对应外框 381 × 278、571 × 358、309 × 392。两个后端均检查 100%、150%、连续八次改变大小、以 125% 重新绑定、恢复系统缩放、标签与 PID 不变。Win32 客户区和 PixelCopy 四处采样均符合预期，鼠标事件命中右下角标记。
+- 在系统桌面实际拖小容器 2 的 XWayland 记事本自由窗口，编辑区、滚动条、状态栏随窗口边界移动。用悬浮菜单临时切到 150%，拖回大窗口，确认仍选中 150%。恢复容器默认比例后正常关闭空白记事本。卸载本轮隔离 QA 包，删除测试 ZIP 和探针，保留预览包数据。
+- 组件测试从 DXGI 读到 512 MiB 显存报告值，并核对 Windows 进程内的帧率上限 60 和 `DXVK_HUD=fps`。完成每组 2,048 次 D3D11 读回、50 帧呈现、D3D12 队列、音频数据、合成 XInput 和 DLL 恢复检查。没有测量实际游戏帧率、HUD 可读性、实体手柄或扬声器听感。
+- 另在 64 位 XWayland 上逐档测试，默认和性能一次通过。稳定预设的手柄探针、兼容预设的音频探针首轮各超时一次，同一 APK 复测分别在 16.648 秒和 14.991 秒通过。超时时曾观察到 Box64 子进程处于停止状态，原因尚未确定。原生 Wayland 多窗口首次等待超时也需继续观察。
+- XWayland 的虚拟屏幕按设备长边覆盖两个方向，依赖显示模式枚举的独占全屏游戏可能看到正方形分辨率。固定尺寸窗口、外接屏、折叠屏、多窗口同时使用不同缩放和 Android 系统分屏手势仍待验证。
+
+## beta 的 Wine 双后端和 GPU，2026-12-27
+
+在 v1.2.1 的 Wine 第三环境上增加原生 Wayland、容器显卡与输入选项。以下记录对应独立调试包 `dev.warpterminal.mobile.beta.preview`，桌面名 Mobile Terminal (Test)。
+
+| 产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,203,902,506 | `9c90dd06f6dcbb650e18c0b4319a416e01ac1571a6acc99c68ceeeaea410db88` |
+| `build/wine-winlator.zip` | 81,368,943 | `b774d22e695c88679611ef26b4b7a39c574f4d3d5e5013c6e026d91f9f827d69` |
+| `build/wine-gpu.zip` | 6,682,084 | `eab5f4df1a10b74e39d74925ede8e97d9202d66e5f2126a42b4458091f1dbff4` |
+
+### 构建与主机测试
+
+- WSL Debian 13 x86_64，`bash scripts/doctor` 通过。在空构建目录复用已校验的源码归档，编译 Wine 10.10、MinGW 输入桥、Mesa 26.3.2 的 glibc ARM64 KGSL Turnip。配合 Debian ARM64 Vulkan Loader 1.4.309.0-1 支持两种显示路径。使用既有 TAWC、XWayland 和 v1.2.1 的 UML 生产镜像，本轮没有从头重建整个 Debian 和 Android 原生依赖树。
+- 通过 `-PwarpIsolatedTest=true :app:clean :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest`。71 项 JVM 测试全部通过，含 Wine 包校验、失败重试及配置的 48 种选项组合。APK v2 调试签名、16 KiB 对齐、内置版本清单和 Wine 工具集通过检查。按 `scripts/verify-uml-apk.py ... --release` 复核生产镜像内容，9 个 UML 程序和 1,081,765,030 字节的压缩磁盘校验通过。基础运行时与 GPU 离线包均单独提供。
+- `bash scripts/test-host` 通过，含 7 项 Rust 单元测试、Bash / PTY、Wayland 传输、UML 和 Vulkan 检查。脚本跳过的 VA-API ABI、XCB 像素、Electron 退出和 Chromium 计数器测试已分别用锁定的 libva-dev 包、私有 Xvfb 挂载和 Windows Node.js 补跑通过。
+
+### ARM64 真机测试
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Adreno 840，Android 17 / API 37，4 KiB 页）。在 WSL 构建后通过 Windows 无线 ADB 覆盖安装。设备上的 APK 与离线包 SHA-256 均与上表一致。通过 AndroidJUnitRunner 分别运行下列测试，使用专用临时容器。命令行入口见 [README](../README.md#wine-离线包和设备测试)。
+
+| 完整预览包测试 | 用时 | 结果 |
+| --- | ---: | --- |
+| `WineSessionTest`，XWayland | 40.691 秒 | 通过 |
+| `WineSessionTest`，原生 Wayland | 47.308 秒 | 通过，确认 XWayland 未运行 |
+| `WineSessionTest`，容器 1 用 XWayland，容器 2 用原生 Wayland | 46.697 秒 | 通过 |
+| `WineDeviceTest`，64 位 XWayland | 16.042 秒 | 通过 |
+| `WineDeviceTest`，64 位原生 Wayland | 18.375 秒 | 通过 |
+| `WineDeviceTest`，32 位 XWayland | 24.359 秒 | 通过 |
+| `WineDeviceTest`，32 位原生 Wayland | 17.989 秒 | 通过 |
+
+- 三组窗口用例均运行 `cmd /c ver`，检查两个容器的三个记事本主窗口各自拥有独立标签和正确的 PID 归属。PixelCopy 检查窗口内容。取消关闭后保留原窗口，Ctrl+S 写回 D 盘。向 Android InputConnection 发送组合文本并提交中文，UTF-16 文件读回 `中文输入abc`。另打开并关闭 32 位 7-Zip、导入的带空格文件名的 EXE 和 Wine 文件管理器。
+- 组件测试先拒绝不完整的 GPU 包，再离线重试。D3D11 在同一纹理交替清屏并读回 2,048 次，每次比对 `ff00ff00` 或 `ffff0000`，交换链连续呈现 50 帧，Android 端按顺序读到绿色和蓝色。D3D12 设备、命令队列和围栏值 42 通过。切回 Wine 默认后逐一比对两个架构的 DLL，再次切换并确认自定义文件恢复。渲染由 Adreno 执行，最终呈现需要共享内存复制。
+- Windows waveOut 写入 48 kHz 双声道静音 PCM，Android AudioTrack 确认写入字节。合成 Android 手柄事件后，XInput 读到 A 键和左摇杆 X 值 16384。未连接实体手柄，尚未验证声音听感。
+- 旧驱动在高频读回时偶发返回上一次清屏的颜色。对 Wine 专用的 Mesa 26.3.2 应用 `mesa-wine-a840-clear.patch`，在两个 Adreno 840 型号上改走 CP blit 清屏。四组测试均运行相同的 2,048 轮读回，未改变其他 GPU 的配置。
+- 另以临时包名 `.beta.wineqa` 在独立安装中执行 `WineSwitchTest`，用时 14.852 秒。实际服务启动记事本，切到 tawcroot 和 UML 入口后返回，标签与 PID 均保留。关闭窗口后容器正常退出。此轮没有重新启动 Debian，临时包已移除。预览包通过 `WinePreviewGpuTest` 单独安装 GPU 组件，保留用户原来的容器和磁盘。
+
+尚未覆盖 Android 模拟器、16 KiB 页真机、其他 GPU、应用内在线下载、系统文件选择器、MSI、第三方输入法候选交互、FreeCAD 和 TrackMania Nations Forever。原生 Wayland 入口缺少指针锁定和相对移动协议，XInput 限单槽且无振动。D3D12 队列测试不能代表游戏呈现或性能。
+
+## beta 的 Wine 第三环境第一阶段，2026-12-27
+
+基于 v1.2.1（`9298f06`），使用 Winlator 11.3 的 Wine 10.10、Box64 0.4.4 及容器模板。当前显示路径为 Wine X11 驱动 → 无根 XWayland → TAWC Wayland 合成器 → Android 图形标签。Wine 使用自己的根文件系统和容器目录，无需先安装 Debian。
+
+### 构建与校验
+
+| 本地文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,199,103,029 | `5b39c6bc27c343fcc0f67584d1a144751ea4f3b7a6c43ac88557323200f7e1d3` |
+| `build/wine-winlator.zip` | 81,368,943 | `b774d22e695c88679611ef26b4b7a39c574f4d3d5e5013c6e026d91f9f827d69` |
+
+- 在 WSL Linux 构建 ARM64 调试包，包名 `dev.warpterminal.mobile.beta.preview`，显示名 Mobile Terminal (Test)。本轮重编 TAWC 合成器、启用 XRes 的 XWayland 和 Wine 客体兼容库。构建主机缺少部分 Mesa、Wayland 交叉开发依赖及 glslangValidator，复用 v1.2.1 的 UML 生产镜像、其他已构建库和图形资源。没有从零运行整套 `scripts/build-debug`。
+- Gradle 使用 `-PwarpIsolatedTest=true :app:clean :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest`。APK v2 调试签名、`zipalign -c -P 16 4`、9 个 UML 程序和 1,081,765,030 字节压缩磁盘哈希均通过。因为镜像不含调试样例，按 `scripts/verify-uml-apk.py ... --release` 检查镜像内容。未使用正式版证书。APK 内的上游版本清单与仓库一致，未打入 Winlator 归档。
+- `bash scripts/test-host` 通过，含 7 项 Rust 单元测试、会话和 PTY 检查、Wayland 传输、Vulkan 及 UML 回归。主机缺少对应依赖，跳过 VA-API ABI、Node.js 计数器和 XCB 像素测试。最终调试构建的 67 项 JVM 测试全部通过，其中 6 项覆盖 Wine 离线包顺序、缺件、重复、路径、大小、摘要和中断重试。
+
+### ARM64 真机
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，4 KiB 页）。通过已配对的无线 ADB 安装独立测试包，设备上的 APK、离线 ZIP 与表中哈希一致。在 WSL 构建后使用 Windows ADB 直接运行下列两组 instrumentation，另实测 `scripts/test-device --wine` 中的 ZIP 传输与校验步骤。
+
+- `WineSessionTest` 通过，用时 49.547 秒。独立临时目录离线安装，运行 `cmd /c ver`。容器 1、2、1 依次打开三个记事本主窗口，三个独立标签同时存在，PID 所属容器正确。对每个窗口用 PixelCopy 检查非单色画面。关闭有未保存内容的窗口，标签仍保留，按 Esc 取消后用 Ctrl+S 写回 `D:\Downloads\sample file.txt`，Android 端读回文本与预期一致。逐个关闭三个标签后，打开并关闭 Windows 版 7-Zip、导入的带空格文件名的记事本 EXE 和 Wine 文件管理器。
+- `WineSwitchTest` 通过，用时 119.803 秒。该项只对专用预览包启用 `-e winePreview true -e wineUml true`，在应用私有目录提供 `files/wine-test.zip`。先通过实际服务启动记事本，再切换至 tawcroot Debian 入口并返回。第二次切到 UML Debian，安装独立磁盘并启动到控制台及会话工具就绪。此时 Wine 进程仍存活，直接切回被阻止。正常关机后恢复同一 Wine 标签和 PID，关闭记事本后通过 `wineboot.exe -e -s` 正常结束容器。测试结束时默认环境为 Wine，未改动正式包。预览包保留约 1.0 GiB 的 Wine 运行时及容器和约 2.4 GiB 的 UML 数据。
+
+### 尚待验证与开发
+
+本轮没有启动 tawcroot Debian 的 Bash，没有跑 Android 模拟器、16 KiB 页设备或其他 Android 版本。尚未真机验收应用内在线下载、系统文件选择器、MSI、中文输入、7-Zip 压缩解压及导出、Activity 重建、FreeCAD 和 TrackMania Nations Forever。锁定归档未提供 `winewayland.drv`，原生 Wine Wayland 路径、DXVK / VKD3D、游戏加速、音频和手柄均为后续工作。容器共享 D 盘和 X11 显示服务，仅运行可信应用。
+
 ## beta 原生 Wayland 高刷新率
 
 ### 构建和设备

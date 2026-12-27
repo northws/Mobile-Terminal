@@ -1,0 +1,12 @@
+Wine 10.10 shared components and fonts
+
+Wine Mono 10.1.0 licensing is described in wine-mono-COPYING.
+https://dl.winehq.org/wine/wine-mono/10.1.0/wine-mono-10.1.0-src.tar.xz
+Wine Gecko 2.47.4 is distributed under MPL 2.0 and component licenses.
+https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-src.tar.xz
+Adobe Source Han Sans 2.004R is covered by the SIL Open Font License. See adobe-fonts-LICENSE.txt.
+GNU Unifont 13.0.06 by Roman Czyborra, Paul Hardy and contributors is distributed under GPL 2 or later with the GNU font embedding exception.
+https://unifoundry.com/pub/unifont/unifont-13.0.06/unifont-13.0.06.tar.gz
+The CJK font alias data is extracted from Winetricks by Dan Kegel, Austin English and contributors under LGPL 2.1 or later.
+https://github.com/Winetricks/winetricks/blob/cee3f9a8dccb085f0a432dfa27fc5a20064f2700/src/winetricks
+The separate copyright files describe Liberation, WenQuanYi Micro Hei and WenQuanYi Zen Hei. Their Debian sources are available from https://deb.debian.org/debian/pool/main/f/ under fonts-liberation, fonts-wqy-microhei and fonts-wqy-zenhei.

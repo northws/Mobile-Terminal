@@ -19,6 +19,36 @@ def sha256(stream):
 
 
 with ZipFile(apk) as package:
+    package.getinfo('assets/generated/wine-pe.so')
+    with package.open('assets/generated/wine-tools.tar') as stream, tarfile.open(fileobj=stream, mode='r|') as tools:
+        files = {part.name.removeprefix('./') for part in tools if part.isfile()}
+        for driver in ('winewayland.so', 'system32/winewayland.drv', 'syswow64/winewayland.drv',
+                       'runners/WINE_1123/win32u.so', 'runners/WINE_1123/ntdll.so', 'runners/WINE_1123/winewayland.so', 'runners/WINE_1123/winex11.so',
+                       'runners/PROTON_1103/winewayland.so', 'runners/CACHY_1204/wineserver',
+                       'turnip-26.3.2.json', 'turnip-26.3.3.json', 'turnip-26.3.3/libvulkan_freedreno.so',
+                       'winex11.so', 'office/libGL.so.1', 'office/mt-pe.so', 'licenses/Mesa-Xlib',
+                       'lib/libdrm.so.2', 'licenses/libdrm2', 'lib/libwayland-client.so.0', 'lib/libxkbcommon.so.0', 'mt-ime.exe',
+                       'lib/libvulkan_freedreno.so', 'lib/libvulkan.so.1', 'lib/libxcb-xfixes.so.0', 'winevulkan.so',
+                       'system32/mt-xinput.dll', 'syswow64/mt-xinput.dll'):
+            if driver not in files:
+                raise SystemExit('Missing Wine component: ' + driver)
+    if b'X-Resource' not in package.read('lib/arm64-v8a/libxwayland.so'):
+        raise SystemExit('Rebuild XWayland with XRes for Wine container identification')
+    addons = 'assets/generated/winetricks/'
+    bundled = set()
+    for name in ('defaults', 'liberation', 'wenquanyi', 'wenquanyizenhei'):
+        path = addons + name + '.tzst'
+        info = package.getinfo(path)
+        spec = package.read(addons + name + '.spec').decode().strip()
+        if info.compress_type != ZIP_STORED or spec != f'{name}.tzst,{info.file_size},{sha256(package.open(path))}':
+            raise SystemExit('Invalid bundled Wine extension: ' + name)
+        bundled.add(path)
+    if any((item not in bundled and item.endswith(('.tzst', '/wine-winlator.zip', '/wine-gpu.zip', '/wine-addons.zip')))
+           or ('wine4office-' in item and item.endswith('.tar.zst'))
+           for item in package.namelist()):
+        raise SystemExit('Do not bundle Winlator or Wine4Office runtime archives in the APK')
+    if not any(item.startswith('lib/arm64-v8a/libzstd-jni-') for item in package.namelist()):
+        raise SystemExit('Wine installer is missing the Zstandard decoder')
     assets = 'assets/generated/uml/'
     image = package.getinfo(assets + 'debian-docker.imgz')
     if apk.stat().st_size > sum(item.compress_size for item in package.infolist()) + 16 * 1024 * 1024:

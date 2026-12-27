@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Version-specific glibc/Box64 adapters. Never load Wine 10.10 Unix modules in 11.x.
+source "$(dirname "$0")/common"
+work=$1/versions
+stage=$2
+mkdir -p "$work" "$stage/runners/"{WINE_1123,PROTON_1103,CACHY_1204}
+cd "$work"
+fetch() {
+    local file=$1 hash=$2 url=$3
+    if ! echo "$hash  $file" | sha256sum -c --status 2>/dev/null; then
+        curl --proto '=https' --retry 3 -fsSL "$url" -o "$file.part"
+        echo "$hash  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+}
+prepare() {
+    local source=$1 archive=$2 target=$3 patch_name diff
+    shift 3
+    if [[ ! -f "$source/.unpacked" ]]; then
+        tar xf "$archive"
+        touch "$source/.unpacked"
+    fi
+    for patch_name in "$@"; do
+        diff="$root/upstream/$patch_name.patch"
+        if ! patch -d "$source" -p1 --batch --reverse --force --fuzz=0 --dry-run < "$diff" >/dev/null; then
+            patch -d "$source" -p1 --batch --forward --fuzz=0 < "$diff"
+        fi
+    done
+    if [[ ! -f "$target/Makefile" ]]; then
+        if [[ "$source" != wine-11.23 ]]; then
+            (cd "$source"; autoreconf -f; python3 dlls/winevulkan/make_vulkan -x vk.xml -X video.xml
+                tools/make_specfiles; tools/make_requests)
+        fi
+        mkdir -p "$target"
+        (cd "$target"; "../$source/configure" --enable-archs=x86_64,i386 --with-x --without-xinerama --with-wayland --disable-tests)
+    fi
+    cp "$source/COPYING.LIB" "$stage/licenses/$target-LGPL"
+}
+fetch wine-11.23.tar.xz "$WINE_1123_SOURCE_SHA256" https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz
+prepare wine-11.23 wine-11.23.tar.xz build11 wine11-box64-preload wine11-box64-vulkan wine11-x11-resize wine-wayland-clipboard wine11-wayland-parent
+make -C build11 -j"${WARP_JOBS:-8}" dlls/ntdll/ntdll.so dlls/win32u/win32u.so dlls/winewayland.drv/winewayland.so dlls/winex11.drv/winex11.so
+for item in ntdll/ntdll.so win32u/win32u.so winewayland.drv/winewayland.so winex11.drv/winex11.so; do
+    strip -o "$stage/runners/WINE_1123/${item##*/}" "build11/dlls/$item"
+done
+
+fetch proton-src.tar.gz "$WINE_PROTON_SOURCE_SHA256" "https://codeload.github.com/ValveSoftware/wine/tar.gz/$WINE_PROTON_WINE_REV"
+prepare "wine-$WINE_PROTON_WINE_REV" proton-src.tar.gz buildp wine-wayland-clipboard wine-wayland-parent
+# Link against the exact packaged ntdll and win32u for the Proton ABI.
+IFS=, read -r path bytes digest <<<"$WINE_RUNNER_PROTON"
+file=${path##*/}
+fetch "$file" "$digest" "https://github.com/$path"
+if [[ ! -f buildp/.imports ]]; then
+    for lib in win32u ntdll; do
+        tar -xOf "$file" "${file%.tar.xz}/lib/wine/x86_64-unix/$lib.so" > "buildp/dlls/$lib/$lib.so"
+    done
+    touch buildp/.imports
+fi
+make -C buildp -j"${WARP_JOBS:-8}" -o dlls/win32u/win32u.so -o dlls/ntdll/ntdll.so dlls/winewayland.drv/winewayland.so
+strip -o "$stage/runners/PROTON_1103/winewayland.so" buildp/dlls/winewayland.drv/winewayland.so
+
+fetch cachy-src.tar.gz "$WINE_CACHY_SOURCE_SHA256" "https://codeload.github.com/CachyOS/wine-cachyos/tar.gz/$WINE_CACHY_WINE_REV"
+prepare "wine-cachyos-$WINE_CACHY_WINE_REV" cachy-src.tar.gz buildc wine-cachyos-epoll
+make -C buildc -j"${WARP_JOBS:-8}" server/wineserver
+strip -o "$stage/runners/CACHY_1204/wineserver" buildc/server/wineserver

@@ -1,0 +1,10 @@
+--- a/dlls/winewayland.drv/wayland.c
++++ b/dlls/winewayland.drv/wayland.c
+@@ -182,6 +182,5 @@
+     else if (strcmp(interface, "zwlr_data_control_manager_v1") == 0)
+     {
+-        process_wayland.zwlr_data_control_manager_v1 =
+-            wl_registry_bind(registry, id, &zwlr_data_control_manager_v1_interface, 1);
++        /* Box64 0.4.4 only wraps the core wl_data_device listeners. */
+     }
+     else if (strcmp(interface, "wl_data_device_manager") == 0)
