@@ -1,0 +1,42 @@
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -619,6 +619,8 @@
+ NTSTATUS __wine_unix_lib_init(void)
+ {
+     Display *display;
++    const char *max_edge = getenv( "WINE_TAWC_MAX_EDGE" );
++    unsigned int edge = max_edge ? strtoul( max_edge, NULL, 10 ) : 0;
+     void *libx11 = dlopen( SONAME_LIBX11, RTLD_NOW|RTLD_GLOBAL );
+ 
+     if (!libx11)
+@@ -654,14 +656,22 @@
+ 
+     if (TRACE_ON(synchronous)) XSynchronize( display, True );
+ 
+-    xinerama_init( DisplayWidth( display, default_visual.screen ),
+-                   DisplayHeight( display, default_visual.screen ));
+-    X11DRV_Settings_Init();
+-
+-    /* initialize XVidMode */
+-    X11DRV_XF86VM_Init();
+-    /* initialize XRandR */
+-    X11DRV_XRandR_Init();
++    /* A single XRandR output follows the focused Android window. Do not
++     * crop the other hosts' GDI surfaces to its last size. This is only
++     * the virtual monitor extent; TAWC configures each real window. */
++    if (edge >= 1024 && edge <= 8192)
++    {
++        xinerama_init( edge, edge );
++        X11DRV_Settings_Init();
++    }
++    else
++    {
++        xinerama_init( DisplayWidth( display, default_visual.screen ),
++                       DisplayHeight( display, default_visual.screen ));
++        X11DRV_Settings_Init();
++        X11DRV_XF86VM_Init();
++        X11DRV_XRandR_Init();
++    }
+ #ifdef SONAME_LIBXCOMPOSITE
+     X11DRV_XComposite_Init();
+ #endif

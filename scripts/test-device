@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] ||
-        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|resize|wayland-resize|addons|options|wayland-options|office)$ ]] ||
+        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|gpu11|wayland-gpu11|resize|wayland-resize|addons|options|wayland-options|office|runner)$ ]] ||
         [[ ${1:-} == --uml && $# -eq 2 && ! $2 =~ ^--(docker-via-adb|docker-hello|gpu|vulkan|turnip|media)$ ]]; then
-    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --resize | --wayland-resize | --addons | --options | --wayland-options | --office] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
+    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --gpu11 | --wayland-gpu11 | --resize | --wayland-resize | --addons | --options | --wayland-options | --office | --runner] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -44,7 +44,7 @@ if [[ ${1:-} == --wine ]]; then
     if [[ ! -f "$archive" && -z ${WARP_WINE_ZIP:-} ]]; then bash "$root/scripts/pack-wine"; fi
     [[ -f "$archive" ]] || { echo "Wine ZIP not found: $archive" >&2; exit 1; }
     remote="/data/local/tmp/$package-wine-$$.zip"
-    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip files/wine-gpu-test.zip files/mt-test.exe files/mt-i686.exe files/mt-x86_64.exe files/wine-addons.zip files/mt-wo.zst' EXIT
+    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip files/wine-gpu-test.zip files/mt-test.exe files/mt-i686.exe files/mt-x86_64.exe files/wine-addons.zip files/mt-wo.zst files/mt-runner.tar.xz' EXIT
     push_probe() {
         local expected actual
         "$adb" push "$1" "$remote"
@@ -55,7 +55,15 @@ if [[ ${1:-} == --wine ]]; then
     }
     push_probe "$archive" wine-test.zip
     args=(-e wine true -e class dev.warpterminal.mobile.WineSessionTest)
-    if [[ ${2:-} == --office ]]; then
+    if [[ ${2:-} == --runner || ${2:-} == *gpu11 ]]; then
+        spec=${WINE_RUNNER_WINE%%,*}
+        file=${WARP_WINE_RUNNER_ARCHIVE:-$artifacts/${spec##*/}}
+        if [[ -z ${WARP_WINE_RUNNER_ARCHIVE:-} ]]; then bash "$root/scripts/pack-wine" --runner wine; fi
+        push_probe "$file" mt-runner.tar.xz
+    fi
+    if [[ ${2:-} == --runner ]]; then
+        args=(-e wineRunner true -e class dev.warpterminal.mobile.WineRunnerTest)
+    elif [[ ${2:-} == --office ]]; then
         office=${WARP_WINE_OFFICE_ARCHIVE:-$artifacts/${WINE4OFFICE_PACKAGE%%,*}}
         if [[ -z ${WARP_WINE_OFFICE_ARCHIVE:-} ]]; then bash "$root/scripts/pack-wine" --office; fi
         push_probe "$office" mt-wo.zst
@@ -72,19 +80,22 @@ if [[ ${1:-} == --wine ]]; then
             push_probe "$artifacts/mt-$arch.exe" "mt-$arch.exe"
         done
         args=(-e wineAddons true -e class dev.warpterminal.mobile.WineAddonTest)
-    elif [[ ${2:-} == --gpu || ${2:-} == --wayland-gpu ]]; then
+    elif [[ ${2:-} == --gpu || ${2:-} == --wayland-gpu || ${2:-} == *gpu11 ]]; then
         gpu=${WARP_WINE_GPU_ZIP:-$artifacts/wine-gpu.zip}
         if [[ ! -f $gpu && -z ${WARP_WINE_GPU_ZIP:-} ]]; then bash "$root/scripts/pack-wine" --gpu; fi
         push_probe "$gpu" wine-gpu-test.zip
-        args=(-e wineGpu true -e winePreset "${WARP_WINE_TEST_PRESET:-INTERMEDIATE}" -e class dev.warpterminal.mobile.WineDeviceTest)
+        preset=INTERMEDIATE
+        if [[ ${2:-} == *gpu11 ]]; then preset=DEFAULT; fi
+        args=(-e wineGpu true -e winePreset "${WARP_WINE_TEST_PRESET:-$preset}" -e class dev.warpterminal.mobile.WineDeviceTest)
     elif [[ ${2:-} == --resize || ${2:-} == --wayland-resize ]]; then
         args=(-e wineResize true -e class dev.warpterminal.mobile.WineResizeTest)
     fi
-    if [[ ${2:-} == *gpu || ${2:-} == *resize ]]; then
+    if [[ ${2:-} == *gpu11 ]]; then args+=(-e wineGpu11 true); fi
+    if [[ ${2:-} == *gpu11 || ${2:-} == *gpu || ${2:-} == *resize ]]; then
         arch=${WARP_WINE_TEST_ARCH:-x86_64}
         [[ $arch == x86_64 || $arch == i686 ]] || { echo 'Expected x86_64 or i686' >&2; exit 2; }
         "$arch-w64-mingw32-gcc" -Wall -Werror -Os -s "$root/scripts/test-wine.c" -o "$artifacts/mt-test.exe" \
-            -ld3d11 -ld3d12 -ldxguid -lxinput -lwinmm -lgdi32
+            -ld3d11 -ld3d12 -ldxguid -lxinput -lwinmm -lgdi32 -lopengl32
         push_probe "$artifacts/mt-test.exe" mt-test.exe
     fi
     if [[ ${2:-} == --wayland* ]]; then args+=(-e nativeWine true); fi

@@ -55,6 +55,12 @@ class WineSwitchTest {
             withContext(Dispatchers.Main) {
                 service.chooseBackend(LinuxBackendChoice.WINE, service.uml.resources)
                 assertEquals(Installation.Ready, service.installation)
+                if (service.wineSessions.pendingRunner(1)) {
+                    assertEquals(WineRunner.WINE_1123, service.wineSessions.runner(1))
+                    service.wineSessions.changeRunner(1, WineRunner.WINLATOR, null)
+                    withTimeout(45000) { while (service.wineSessions.runnerTask != null) delay(100) }
+                    assertEquals(WineRunner.WINLATOR, service.wineSessions.runner(1))
+                }
                 context.startForegroundService(intent.setAction(TerminalService.WINE_APP))
                 val sessions = service.graphics
                 withTimeout(45000) { while (sessions.tabs.isEmpty()) delay(100) }

@@ -4,6 +4,11 @@ internal enum class WineDisplay(val label: String) { X11("XWayland"), WAYLAND("�
 internal enum class WineRenderer(val label: String) {
     BUILTIN("Wine 默认"), DXVK("DXVK"), VKD3D("DXVK + VKD3D")
 }
+internal enum class WineGl(val label: String) {
+    DEFAULT("默认"), SOFTPIPE("Mesa softpipe · 软件"), ZINK("Zink · OpenGL 转 Turnip"),
+    FREEDRENO("Freedreno · 原生 DRM（实验）")
+}
+internal enum class WineTurnip(val version: String) { V2632("26.3.2"), V2633("26.3.3") }
 internal enum class WineScale(val factor: Float) {
     SYSTEM(0f), P100(1f), P125(1.25f), P150(1.5f), P175(1.75f), P200(2f), P250(2.5f), P300(3f);
     val label get() = if (this == SYSTEM) "跟随系统" else "${(factor * 100).toInt()}%"
@@ -69,15 +74,21 @@ internal data class WineProfile(
     val frameLimit: WineFrameLimit = WineFrameLimit.OFF,
     val memory: WineMemory = WineMemory.AUTO,
     val hud: WineHud = WineHud.OFF,
+    val gl: WineGl = WineGl.DEFAULT,
+    val turnip: WineTurnip = WineTurnip.V2632,
+    val vulkan: Boolean = false,
+    val turnipBuild: String = "",
+    val glBuild: String = "",
 ) {
     val gpu get() = renderer != WineRenderer.BUILTIN
+    val usesTurnip get() = gpu || vulkan || gl == WineGl.ZINK
     val dlls get() = buildList {
         if (gpu) addAll(listOf("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"))
         if (renderer == WineRenderer.VKD3D) addAll(listOf("d3d12", "d3d12core"))
         if (gamepad) addAll(pads)
     }
     fun encode() = listOf(display.name, renderer.name, sound, gamepad, chinese,
-        scale.name, preset.name, frameLimit.name, memory.name, hud.name).joinToString(",")
+        scale.name, preset.name, frameLimit.name, memory.name, hud.name, gl.name, turnip.name, vulkan, turnipBuild, glBuild).joinToString(",")
 
     fun environment(nativeDlls: List<String> = emptyList()) = buildMap {
         putAll(preset.environment())
@@ -94,13 +105,25 @@ internal data class WineProfile(
             put("DISPLAY", ":0")
             overrides.add("winewayland.drv=")
         }
-        if (gpu) {
-            put("VK_ICD_FILENAMES", "/opt/mt-gpu/turnip.json")
-            put("VK_DRIVER_FILES", "/opt/mt-gpu/turnip.json")
+        if (gl != WineGl.DEFAULT && display == WineDisplay.X11) {
+            val lib = if (glBuild.isEmpty()) "/opt/mt-tools/office" else WineDriver.GL.mount
+            put("LD_LIBRARY_PATH", "$lib:/opt/mt-tools/lib:/usr/lib")
+            put("GALLIUM_DRIVER", gl.name.lowercase())
+            if (gl == WineGl.SOFTPIPE) put("LIBGL_ALWAYS_SOFTWARE", "1")
+            put("XLIB_NO_SHM", "1")
+            put("XLIB_SKIP_ARGB_VISUALS", "1")
+        }
+        if (usesTurnip) {
+            val manifest = if (turnipBuild.isEmpty()) "/opt/mt-tools/turnip-${turnip.version}.json"
+                else "${WineDriver.TURNIP.mount}/turnip.json"
+            put("VK_ICD_FILENAMES", manifest)
+            put("VK_DRIVER_FILES", manifest)
             // TAWC exposes shm surfaces, not a DRM render node. Keep GPU rendering
             // and copy the final image through the CPU-visible WSI buffer.
             put("MESA_VK_WSI_DEBUG", "sw,noshm,buffer")
             if (display == WineDisplay.X11) put("MESA_VK_WSI_PRESENT_MODE", "immediate")
+        }
+        if (gpu) {
             val dxvk = buildList {
                 if (display == WineDisplay.X11) {
                     add("dxgi.syncInterval = 0")
@@ -138,13 +161,17 @@ internal data class WineProfile(
             // The original five fields are required. New preferences are optional and independent.
             fun <T : Enum<T>> option(index: Int, values: List<T>, fallback: T) =
                 values.firstOrNull { it.name == parts.getOrNull(index) } ?: fallback
+            fun build(index: Int) = parts.getOrNull(index)?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }.orEmpty()
             WineProfile(WineDisplay.valueOf(parts[0]), WineRenderer.valueOf(parts[1]),
                 parts[2].toBooleanStrict(), parts[3].toBooleanStrict(), parts[4].toBooleanStrict(),
                 option(5, WineScale.entries, WineScale.SYSTEM),
                 option(6, WineBoxPreset.entries, WineBoxPreset.DEFAULT),
                 option(7, WineFrameLimit.entries, WineFrameLimit.OFF),
                 option(8, WineMemory.entries, WineMemory.AUTO),
-                option(9, WineHud.entries, WineHud.OFF))
+                option(9, WineHud.entries, WineHud.OFF),
+                option(10, WineGl.entries, WineGl.DEFAULT),
+                option(11, WineTurnip.entries, WineTurnip.V2632),
+                parts.getOrNull(12)?.toBooleanStrictOrNull() ?: false, build(13), build(14))
         }.getOrElse { WineProfile() }
     }
 }

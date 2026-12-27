@@ -92,7 +92,9 @@ internal class WineArchive(private val parts: List<WineAsset> = listOf(
             require(pending.isEmpty()) { "Wine 离线包缺少运行组件" }
         } else {
             for (part in parts) {
-                val url = if (part.name == WineOffice.asset.name) {
+                val url = if (part.path.contains("/releases/download/")) {
+                    "https://github.com/${part.path}"
+                } else if (part.name == WineOffice.asset.name) {
                     "https://github.com/ttv20/wine4office/releases/download/${BuildConfig.WINE4OFFICE_TAG}/${part.name}"
                 } else "https://raw.githubusercontent.com/brunodev85/winlator-app/" +
                     BuildConfig.WINLATOR_REV + "/app/src/main/assets/" + part.path

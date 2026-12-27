@@ -124,6 +124,26 @@ internal class WineSnapshots(private val base: File) {
         cleanWineTree(File(folder(id), ".trash"))
     }
 
+    suspend fun switchRunner(id: Int, current: WineState, modify: suspend (File) -> Unit) {
+        val target = live(id)
+        val stage = File(target.parentFile, "$id.restoring")
+        val old = File(target.parentFile, "$id.previous")
+        check(!old.exists() && !File(target, ".restore-state").exists()) { "请先完成上次恢复" }
+        cleanWineTree(stage)
+        try {
+            val saved = create(id, "切换 Wine 前自动备份", current)
+            check(target.usableSpace > saved.bytes) { "可用空间不足以复制当前容器" }
+            copy(target, stage)
+            for (name in listOf("tmp/shm", "tmp/.X11-unix")) check(File(stage, name).mkdirs())
+            modify(stage)
+            currentCoroutineContext().ensureActive()
+            Files.move(target.toPath(), old.toPath(), ATOMIC_MOVE)
+            try {
+                Files.move(stage.toPath(), target.toPath(), ATOMIC_MOVE)
+            } finally { recover(id) { error("意外的快照恢复标记") } }
+        } finally { cleanWineTree(stage) }
+    }
+
     suspend fun restore(id: Int, key: String, current: WineState, apply: (WineState) -> Unit) {
         val dir = directory(id, key)
         val (info, hash) = read(dir)

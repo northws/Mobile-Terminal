@@ -26,7 +26,7 @@ internal fun WineOfficePlugin(sessions: WineSessions, start: (Intent) -> Unit) {
     OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Wine4Office ${WineOffice.VERSION} · 实验性", style = MaterialTheme.typography.titleMedium)
-            Text("专用 Wine 11.14 容器，使用 XWayland。插件不含 Microsoft Office，请自备安装程序和许可。建议预留 5 GiB，再为 Office 留出空间。",
+            Text("专用 Wine 11.14 容器，默认使用 XWayland。插件不含 Microsoft Office，请自备安装程序和许可。建议预留 5 GiB，再为 Office 留出空间。",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             when {
                 progress >= 100 -> {
@@ -57,7 +57,7 @@ internal fun WineSnapshotDialog(service: TerminalService, id: Int, start: (Inten
     val sessions = service.wineSessions
     val task = sessions.snapshotTask
     val active = sessions.running(id) || sessions.stopping(id) || sessions.installing(id)
-    val editable = !active && task == null
+    val editable = !active && !sessions.pendingRunner(id) && task == null
     var title by rememberSaveable(id) { mutableStateOf("") }
     var pending by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var action by rememberSaveable(id) { mutableStateOf(SnapshotAction.RESTORE) }
@@ -79,7 +79,8 @@ internal fun WineSnapshotDialog(service: TerminalService, id: Int, start: (Inten
             if (task != null) {
                 Text("正在为容器 ${task.first} ${task.second.label}快照")
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-            } else if (active) Text("请先保存文件并关闭容器，再管理快照。", color = MaterialTheme.colorScheme.primary)
+            } else if (sessions.pendingRunner(id)) Text("请先准备容器的 Wine 运行时。")
+            else if (active) Text("请先保存文件并关闭容器，再管理快照。", color = MaterialTheme.colorScheme.primary)
             sessions.snapshotResult?.takeIf { it.first == id }?.let { Text(it.second, color = MaterialTheme.colorScheme.primary) }
             OutlinedTextField(value = title, onValueChange = { title = it.take(64) }, label = { Text("快照名称") },
                 enabled = editable, singleLine = true, modifier = Modifier.fillMaxWidth())

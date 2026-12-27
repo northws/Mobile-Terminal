@@ -65,6 +65,45 @@ class WineProfileTest {
         }
     }
 
+    @Test fun driverVersionsArePerContainerAndIndependentOfDxvk() {
+        val old = WineProfile.decode("X11,DXVK,true,false,true")
+        assertEquals(WineTurnip.V2632, old.turnip)
+        for (version in WineTurnip.entries) for (gl in WineGl.entries) {
+            val profile = WineProfile(gl = gl, turnip = version, vulkan = true)
+            assertEquals(profile, WineProfile.decode(profile.encode()))
+            val env = profile.environment()
+            assertTrue(profile.dlls.isEmpty())
+            assertEquals("/opt/mt-tools/turnip-${version.version}.json", env["VK_DRIVER_FILES"])
+            assertEquals(env["VK_DRIVER_FILES"], env["VK_ICD_FILENAMES"])
+            assertEquals(gl == WineGl.ZINK, env["GALLIUM_DRIVER"] == "zink")
+            assertEquals(gl == WineGl.SOFTPIPE, env["LIBGL_ALWAYS_SOFTWARE"] == "1")
+            assertNull(profile.copy(display = WineDisplay.WAYLAND).environment()["GALLIUM_DRIVER"])
+        }
+    }
+
+    @Test fun customDriversMountOnlyWhenSelected() {
+        val profile = WineProfile(gl = WineGl.FREEDRENO, turnipBuild = "1".repeat(64), glBuild = "a".repeat(64))
+        assertEquals(profile, WineProfile.decode(profile.encode()))
+        val env = profile.environment()
+        assertEquals("freedreno", env["GALLIUM_DRIVER"])
+        assertNull(env["VK_DRIVER_FILES"])
+        assertTrue(env.getValue("LD_LIBRARY_PATH").startsWith("/opt/mt-gl:"))
+        assertEquals("/opt/mt-turnip/turnip.json", profile.copy(gl = WineGl.ZINK).environment()["VK_DRIVER_FILES"])
+        assertEquals("", WineProfile.decode(profile.copy(glBuild = "../bad").encode()).glBuild)
+    }
+
+    @Test fun runnerArchivesHaveDistinctAndPinnedLayouts() {
+        val runners = WineRunner.entries.filter { it.asset != null }
+        assertEquals(4, runners.size)
+        assertEquals(4, runners.map { it.directory }.distinct().size)
+        for (version in runners) {
+            assertTrue(version.asset!!.path.contains("/releases/download/"))
+            assertTrue(version.asset.bytes > 0)
+            assertEquals(version == WineRunner.GE_1120 || version == WineRunner.CACHY_1204,
+                version.directory.endsWith("/files"))
+        }
+    }
+
     @Test fun driversAreMutuallyExclusive() {
         val x11 = WineProfile().environment()
         val wayland = WineProfile(WineDisplay.WAYLAND).environment()

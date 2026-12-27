@@ -39,3 +39,8 @@ upstream/wine-wayland-parent.patch whitespace=-blank-at-eol
 upstream/wine-x11-resize.patch whitespace=-blank-at-eol
 upstream/text-input-unstable-v2.xml text eol=lf whitespace=-blank-at-eol
 upstream/text-input-v2-LICENSE.txt text eol=lf
+upstream/wine11-box64-vulkan.patch whitespace=-blank-at-eol
+upstream/wine11-x11-resize.patch whitespace=-blank-at-eol
+upstream/wine11-wayland-parent.patch whitespace=-blank-at-eol
+upstream/wine11-box64-preload.patch whitespace=-blank-at-eol
+upstream/mesa-wine-zink.patch whitespace=-blank-at-eol

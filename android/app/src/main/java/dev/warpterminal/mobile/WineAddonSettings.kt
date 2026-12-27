@@ -22,7 +22,7 @@ internal fun WineAddonSettings(service: TerminalService, start: (Intent) -> Unit
     val id = sessions.selected
     val task = sessions.addonTask
     val ready = service.installation == Installation.Ready
-    val active = sessions.running(id) || sessions.stopping(id) || sessions.installing(id)
+    val active = sessions.running(id) || sessions.stopping(id) || sessions.installing(id) || sessions.pendingRunner(id)
     var pending by rememberSaveable { mutableStateOf<WineAddon?>(null) }
     var target by rememberSaveable { mutableIntStateOf(id) }
     var importing by rememberSaveable { mutableStateOf<WineAddon?>(null) }

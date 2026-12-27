@@ -54,6 +54,25 @@ class WineSnapshotTest {
         assertFalse(File(temp.root, "containers/1.restoring").exists())
     }
 
+    @Test fun runnerChangeRestoresVersionAndRollsBackOnError() = runBlocking {
+        createPrefix()
+        val marker = File(live, ".runner")
+        marker.writeText("WINE_1123")
+        assertTrue(runCatching {
+            snapshots.switchRunner(1, state) { stage ->
+                File(stage, ".runner").writeText("GE_1120")
+                error("interrupted")
+            }
+        }.isFailure)
+        assertEquals("WINE_1123", marker.readText())
+        snapshots.switchRunner(1, state) { File(it, ".runner").writeText("GE_1120") }
+        assertEquals("GE_1120", marker.readText())
+        assertTrue(Files.isSymbolicLink(File(prefix, "d:").toPath()))
+        snapshots.restore(1, snapshots.list(1).first().key, state) { assertEquals(state, it) }
+        assertEquals("WINE_1123", marker.readText())
+        assertEquals("before", File(prefix, "user.reg").readText())
+    }
+
     @Test fun recoveryHandlesBothSidesOfPrefixSwap() = runBlocking {
         createPrefix()
         val saved = snapshots.create(1, "stable", state)

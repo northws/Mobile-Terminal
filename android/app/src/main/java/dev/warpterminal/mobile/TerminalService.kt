@@ -197,6 +197,10 @@ class TerminalService : Service() {
         val action = intent?.action
         when (action) {
             INSTALL -> install(intent.data)
+            WINE_RUNNER -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val runner = WineRunner.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) } ?: return
+                wineSessions.changeRunner(intent.getIntExtra(WINE_ID, 0), runner, intent.data)
+            }
             DEPLOY_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 val edition = OfficeEdition.entries.firstOrNull { it.product == intent.getStringExtra(APP_ID) } ?: return
                 wineSessions.deploy(intent.getIntExtra(WINE_ID, 0), OfficeSelection(
@@ -218,6 +222,10 @@ class TerminalService : Service() {
                     wineSessions.changeAddon(intent.getIntExtra(WINE_ID, 0), it,
                         intent.getBooleanExtra(REMOVE_ADDON, false), intent.data)
                 }
+            }
+            WINE_DRIVER -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                val type = WineDriver.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) } ?: return
+                wineSessions.installDriver(type, intent.getStringExtra(DRIVER_HASH).orEmpty(), intent.data ?: return)
             }
             WINE_GPU -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 wineSessions.installGpu(intent.data)
@@ -814,6 +822,7 @@ class TerminalService : Service() {
 
     companion object {
         internal const val WINE_SNAPSHOT = "wine_snapshot"
+        internal const val WINE_RUNNER = "wine_runner"
         internal const val DEPLOY_OFFICE = "deploy_office"
         internal const val OFFICE_SOURCE = "office_source"
         internal const val OFFICE_VERSION = "office_version"
@@ -823,6 +832,8 @@ class TerminalService : Service() {
         internal const val WINE_APP = "wine_app"
         internal const val WINE_ADDON = "wine_addon"
         internal const val REMOVE_ADDON = "remove_addon"
+        internal const val WINE_DRIVER = "wine_driver"
+        internal const val DRIVER_HASH = "driver_hash"
         internal const val WINE_GPU = "wine_gpu"
         internal const val WINE_ID = "wine_id"
         internal const val INSTALL = "install"

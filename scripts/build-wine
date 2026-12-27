@@ -39,6 +39,7 @@ strip --strip-unneeded -o "$stage/winewayland.so" "$driver/winewayland.so"
 strip --strip-unneeded -o "$stage/winevulkan.so" build-x/dlls/winevulkan/winevulkan.so
 strip --strip-unneeded -o "$stage/winex11.so" build-x/dlls/winex11.drv/winex11.so
 cp "$src/COPYING.LIB" "$stage/licenses/Wine-LGPL"
+bash "$root/scripts/build-wine-runners" "$work" "$stage"
 bash "$root/scripts/build-wine-turnip" "$work" "$stage"
 aarch64-linux-gnu-gcc -Wall -Wextra -Werror -fPIC -O2 -shared -Wl,-z,max-page-size=16384 -DMT_OFFICE \
     -o "$stage/office/mt-pe.so" "$root/scripts/wine-pe.c"

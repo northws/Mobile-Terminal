@@ -36,7 +36,7 @@ android {
         buildConfigField("String", "DEBIAN_URL", "\"$debianUrl\"")
         buildConfigField("String", "DEBIAN_SHA256", "\"${revisions.getValue("DEBIAN_SHA256")}\"")
         buildConfigField("long", "DEBIAN_BYTES", "${revisions.getValue("DEBIAN_BYTES")}L")
-        revisions.filterKeys { it.startsWith("WINLATOR_") || it.startsWith("WINE4OFFICE_") }.forEach { (key, value) ->
+        revisions.filterKeys { it.startsWith("WINLATOR_") || it.startsWith("WINE4OFFICE_") || it.startsWith("WINE_RUNNER_") }.forEach { (key, value) ->
             buildConfigField("String", key, "\"$value\"")
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -123,6 +123,7 @@ dependencies {
     implementation("androidx.profileinstaller:profileinstaller:1.4.0")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.tukaani:xz:1.10")
     implementation("com.github.luben:zstd-jni:1.5.7-4@aar")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")

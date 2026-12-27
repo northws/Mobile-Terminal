@@ -5,6 +5,41 @@
 #include <d3d12.h>
 #include <xinput.h>
 #include <stdio.h>
+#include <GL/gl.h>
+
+static int zink_readback(void)
+{
+    WNDCLASSA wc = { .style=CS_OWNDC, .lpfnWndProc=DefWindowProcA,
+        .hInstance=GetModuleHandleA(NULL), .lpszClassName="WineGLProbe" };
+    if (!RegisterClassA(&wc)) return 80;
+    HWND window = CreateWindowA(wc.lpszClassName, "Wine OpenGL", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                0, 0, 384, 256, NULL, NULL, wc.hInstance, NULL);
+    if (!window) return 81;
+    for (int i = 0; i < 12; ++i) {
+        MSG msg;
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+        Sleep(40);
+    }
+    HDC dc = GetDC(window);
+    PIXELFORMATDESCRIPTOR format = { .nSize=sizeof(format), .nVersion=1,
+        .dwFlags=PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, .iPixelType=PFD_TYPE_RGBA, .cColorBits=24 };
+    int id = ChoosePixelFormat(dc, &format);
+    if (!id || !SetPixelFormat(dc, id, &format)) return 82;
+    HGLRC context = wglCreateContext(dc);
+    if (!context || !wglMakeCurrent(dc, context)) return 83;
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    if (!renderer || !strstr(renderer, "zink") || !strstr(renderer, "Adreno")) return 84;
+    unsigned char rgba[4] = {0};
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();
+    glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    wglMakeCurrent(NULL, NULL);
+    wglDeleteContext(context);
+    ReleaseDC(window, dc);
+    DestroyWindow(window);
+    return rgba[1] == 255 && !rgba[0] && !rgba[2] ? 0 : 85;
+}
 
 static int gpu11(void)
 {
@@ -179,6 +214,7 @@ int main(int argc, char **argv)
     if (argc != 2) return 1;
     if (!strcmp(argv[1], "audio")) return audio();
     if (!strcmp(argv[1], "present")) return present();
+    if (!strcmp(argv[1], "gl")) return zink_readback();
     if (!strcmp(argv[1], "gpu11")) return gpu11();
     if (!strcmp(argv[1], "gpu12")) return gpu12();
     if (!strcmp(argv[1], "resize")) return resize_window();

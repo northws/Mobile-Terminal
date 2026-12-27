@@ -1,5 +1,29 @@
 # Mobile Terminal 验证记录
 
+## beta 的 Wine 版本、驱动更新和双后端回归，2026-12-28
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）已覆盖安装 `dev.warpterminal.mobile.beta.preview`。本次预览 APK 为 1,494,896,187 字节，主机和设备上的 SHA-256 均为 `7f31656ea4cc5133c5436379c81a16e75e61e8f07f6cc1bd5d922bd82b9a834e`。升级前后的 Wine 偏好、三个原容器的 `user.reg` 和共享 D 盘的 Office 部署工具哈希相同。独立验证包、复制的离线介质和临时输入已清理。用户容器未安装 Office，未被切换运行时。
+
+### 主机
+
+- WSL Debian 13 使用 `-PwarpIsolatedTest=true`、缓存的 UML 生产盘和锁定的依赖完成干净构建。APK v2 签名、16 KiB 对齐、上游清单比对和 `scripts/verify-uml-apk.py --release` 通过。重新检查了六个新增源码补丁的反向和正向应用。
+- `scripts/test-host` 通过 90 项 JVM 和 7 项 Rust 测试。另跑 Xvfb 下的 XCB 呈现、Windows Node 上的 Electron 退出和 Chromium 共享图像用例。WSL 的 `doctor` 只检查到构建依赖，真机通过 Windows 无线 ADB 连接。未测模拟器。
+- 校验了 4 个 Wine 归档。导出两版 Turnip 和一版 Mesa Xlib 后，三个共享库均通过 `build/wine-drivers/SHA256SUMS` 复核。MinGW 分别编译 x86_64 和 i686 测试程序，本轮设备 GPU 测试执行 x86_64 版。
+
+### ARM64 真机
+
+| 测试范围 | 结果 |
+| --- | --- |
+| 独立测试包联网下载 | 设备从 GitHub 获取 Wine 11.23，98,499,932 字节，SHA-256 与清单相符。未逐个验证其余版本在设备上的联网下载。 |
+| 同一临时容器连续切换 | Wine 11.23 → Proton 11.0-3 → GE-Proton 11-20 → Proton-CachyOS 11.0 20261204 → Winlator Wine 10.10。每个版本分别在 XWayland 和原生 Wayland 上绘制并关闭记事本，共十次。保留 C 盘标记文件，自动快照恢复到 CachyOS。未测试 Steam 游戏。 |
+| 最终 APK 的 `WineRunnerTest` | 65.997 秒。损坏、取消和重试，从原始 XZ 包安装 Wine 11.23。用打包的真实驱动文件验证错误摘要、重新导入、识别和只读挂载。在两种后端绘制记事本，阻止运行中切换，切回 10.10 并还原快照，保留用户 DLL。未测试外部驱动的 HTTPS 直链。 |
+| `WineOfficeTest`、`WineOptionsTest` 和 `WineSessionTest` | Wine4Office 安装与图形用例、两个后端的设置和会话用例均通过。安装 Office 介质的结果另见下节。装过 Office 的临时前缀切到 Wine 11.23 加 Zink 后，Word 未显示可操作窗口。 |
+| Winlator Wine 10.10 加 Turnip 26.3.2 | 均衡预设，两个后端的 `WineDeviceTest` 均通过。另测 10.10 加 Zink 时，WGL 能初始化，但独立 OpenGL 探针未读回正确像素。建议 OpenGL 应用优先试 Wine 11.23。 |
+| Wine 11.23 加 Turnip 26.3.3 | Box64 默认预设，两份全新前缀自动完成 `WineDeviceTest`。XWayland 用时 53.314 秒，原生 Wayland 用时 51.474 秒。均通过 XInput、AudioTrack、D3D11 交替清屏与 2,048 次读回、50 帧呈现与 PixelCopy 绿蓝画面、D3D12 队列围栏、关闭后 DLL 恢复。XWayland 另验证 Zink 渲染器与绿色像素读回。 |
+| 驱动切换 | 在独立包用 Wine 11.23 分别验证两版 Turnip 的 XWayland D3D11、D3D12 和 OpenGL。渲染器为 `zink (Adreno (TM) 840)`。应用可使用 KGSL，访问 `/dev/dri/renderD128` 被拒绝，原生 Freedreno 路径只做了构建验证。 |
+
+运行限制包括 Box64 均衡预设下的偶发进程暂停。Wine 11.23 初次 XWayland 综合测试因音频进程暂停而超时，Wayland 轮次也有 D3D12 测试进程暂停。诊断时只针对核对过临时前缀路径的三个测试进程手动恢复。默认预设两次复测都没有人工干预。尚未确定暂停原因。未验证长期运行、所有 Proton 变体的 GPU 加速或真实 Office 文档编辑。
+
 ## beta 的 Office 离线部署，2026-12-28
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，Adreno 840，4 KiB 页）覆盖升级了调试签名的 `dev.warpterminal.mobile.beta.preview`。当次 `build/mobile-terminal-arm64-wine-preview.apk` 为 1,488,588,143 字节，设备与主机 SHA-256 均为 `dbae193eaa325d9e95a23f6dacc46a8e06ccc3df30e893713a3eeef57586dc56`。升级前后 Wine 偏好、三个现有容器的 `user.reg` 和离线源 `setup.exe` 哈希一致。未使用模拟器。

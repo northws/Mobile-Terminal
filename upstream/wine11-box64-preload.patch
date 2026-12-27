@@ -1,0 +1,16 @@
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3507,6 +3507,13 @@
+         void *addr = preload_info[i].addr;
+         size_t size = preload_info[i].size;
+ 
++        /* Box64 may describe host reservations on page boundaries. Only
++         * mark complete Windows allocation units as already reserved. */
++        size_t skip = (-(UINT_PTR)addr) & granularity_mask;
++        if (size <= skip) continue;
++        addr = (char *)addr + skip;
++        size = (size - skip) & ~granularity_mask;
++        if (!size || (char *)addr + size <= (char *)low_64k) continue;
+         dos_space_start = min( dos_space_start, addr );
+         if (addr < low_64k)
+         {

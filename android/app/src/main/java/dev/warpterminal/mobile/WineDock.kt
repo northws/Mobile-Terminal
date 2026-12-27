@@ -40,7 +40,7 @@ internal fun WineInstall(error: String?, start: (Intent) -> Unit) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("安装 Wine", style = MaterialTheme.typography.headlineMedium)
-            Text("通过 Winlator 运行 Windows 应用，无需安装 Debian。下载约 78 MiB，建议为首个容器预留 2.5 GiB。自动安装 cjkfonts、Wine Mono 和 Gecko。")
+            Text("通过 Winlator 运行 Windows 应用，无需安装 Debian。基础包约 78 MiB，默认 Wine 11.23 另需下载约 94 MiB，建议为首个容器预留 4 GiB。自动安装 cjkfonts、Wine Mono 和 Gecko。")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = { start(Intent(TerminalService.INSTALL)) }) { Text("下载并安装") }
             OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("导入离线包 ZIP") }
@@ -54,7 +54,10 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
     val id = wine.selected
     val config = wine.profile(id)
     val office = wine.isOffice(id)
-    val enabled = !wine.stopping(id) && !wine.installing(id)
+    val runner = wine.runner(id)
+    val pending = wine.pendingRunner(id)
+    val unlocked = !wine.stopping(id) && !wine.installing(id)
+    val enabled = unlocked && !pending
     var snapshots by rememberSaveable(id) { mutableStateOf(false) }
     if (snapshots) WineSnapshotDialog(service, id, start) { snapshots = false }
     val programs by key(id) {
@@ -62,7 +65,7 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
             value = if (office) withContext(Dispatchers.IO) { service.wine.officePrograms(id).keys.toList() } else emptyList()
         }
     }
-    var showConfig by rememberSaveable { mutableStateOf(false) }
+    var showConfig by rememberSaveable(id) { mutableStateOf(pending) }
     val gpuPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) start(Intent(TerminalService.WINE_GPU).setData(uri))
     }
@@ -79,7 +82,7 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
         Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Windows 应用", style = MaterialTheme.typography.headlineMedium)
-            Text(if (office) "Wine4Office 11.14  ·  Box64 0.4.4" else "Wine 10.10  ·  Box64 0.4.4", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${runner.label}  ·  Box64 0.4.4" + if (pending) "  ·  待准备" else "", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (id in 1..wine.count) FilterChip(wine.selected == id, { wine.choose(id) }, { Text(wine.containerName(id)) })
                 TextButton(enabled = wine.officeProgress < 0, onClick = { wine.choose(wine.count + 1) }) { Text("新建容器") }
@@ -94,7 +97,8 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                 }
             }
             wine.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-            if (office) key(id) {
+            wine.runnerResult?.takeIf { it.first == id }?.let { Text(it.second, style = MaterialTheme.typography.bodyMedium) }
+            if (office && runner == WineRunner.OFFICE) key(id) {
                 OfficeInstaller(service, id, programs.isEmpty(), enabled && !wine.running(id), start)
             }
             OutlinedCard(Modifier.fillMaxWidth()) {
@@ -105,16 +109,21 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                             Text("${config.display.label} · ${config.scale.label} · ${config.renderer.label}",
                                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        TextButton(onClick = { showConfig = !showConfig }) { Text(if (showConfig) "收起设置" else "容器设置") }
+                        TextButton(onClick = { showConfig = !showConfig }, enabled = !pending) { Text(if (showConfig) "收起设置" else "容器设置") }
                     }
-                    if (showConfig) {
+                    if (showConfig || pending || wine.runnerTask?.first == id) {
+                        WineRunnerSettings(service, id, unlocked && !wine.running(id), start)
+                    }
+                    if (showConfig && !pending) {
                         val editable = enabled && !wine.running(id)
                         fun save(value: WineProfile) = wine.save(wine.selected, value)
                         HorizontalDivider()
                         if (!editable) WineHint("关闭所有窗口并结束容器后可修改设置。运行时可从悬浮菜单调整当前窗口的缩放。")
                         WineGroup("窗口与显示")
-                        WineChoice("显示后端", config.display, WineDisplay.entries, editable && !office, { it.label }) {
-                            save(config.copy(display = it))
+                        val wayland = service.wine.runners.wayland(runner)
+                        WineChoice("显示后端", config.display, WineDisplay.entries, editable, { it.label },
+                            { it == WineDisplay.X11 || wayland }) {
+                            save(config.copy(display = it, gl = if (it == WineDisplay.WAYLAND) WineGl.DEFAULT else config.gl))
                         }
                         WineChoice("窗口缩放", config.scale, WineScale.entries, editable, { it.label }) {
                             save(config.copy(scale = it))
@@ -122,14 +131,15 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                         WineHint("窗口随 Android 可用空间调整。比例越小，能显示的内容越多。100% 按屏幕像素显示。")
                         HorizontalDivider()
                         WineGroup("图形")
-                        WineChoice("Direct3D 渲染", config.renderer, WineRenderer.entries, editable && !office,
+                        WineDriverSettings(service, config, editable, start, ::save)
+                        WineChoice("Direct3D 渲染", config.renderer, WineRenderer.entries, editable,
                             { it.label }, { it == WineRenderer.BUILTIN || wine.gpuReady }) {
                             save(config.copy(renderer = it))
                         }
-                        if (office) WineHint("Wine4Office 使用 XWayland 和 Mesa 软件渲染。离线安装期间使用 Box64 默认预设。")
-                        else Text("DXVK 2.4.1 用于 Direct3D 8–11，VKD3D 2.14.1 增加 Direct3D 12 支持。Turnip 26.3.2 需要兼容的 Adreno GPU。",
+                        if (office) WineHint("Office 离线安装固定使用 Wine4Office、XWayland、软件渲染和 Box64 默认预设。")
+                        Text("DXVK 2.4.1 用于 Direct3D 8–11，VKD3D 2.14.1 增加 Direct3D 12 支持。DXVK 和 Zink 自动启用 Turnip，需要兼容的 Adreno GPU。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!office && !wine.gpuReady && wine.gpuProgress == null) {
+                        if (!wine.gpuReady && wine.gpuProgress == null) {
                             OutlinedButton(onClick = { start(Intent(TerminalService.WINE_GPU)) }) { Text("下载 GPU 组件 · 6.4 MiB") }
                             TextButton(onClick = { gpuPicker.launch(arrayOf("*/*")) }) { Text("导入 GPU 离线包 ZIP") }
                         }
@@ -162,6 +172,7 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                     }
                 }
             }
+            if (pending) return@Column
             Text("选项", style = MaterialTheme.typography.titleMedium)
             OutlinedCard(Modifier.fillMaxWidth()) {
                 WineOption("winecfg", "配置 Windows 版本、函数库和驱动器", enabled) { launch(WineSessions.WINECFG) }
@@ -209,7 +220,7 @@ private fun WineGroup(title: String) {
 }
 
 @Composable
-private fun WineHint(text: String) {
+internal fun WineHint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
@@ -236,7 +247,7 @@ internal fun <T> WineChoice(title: String, value: T, options: List<T>, enabled: 
 }
 
 @Composable
-private fun WineToggle(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+internal fun WineToggle(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, enabled, Role.Switch, change),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))

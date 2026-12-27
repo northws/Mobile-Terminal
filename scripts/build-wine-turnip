@@ -3,7 +3,6 @@
 source "$(dirname "$0")/common"
 work=$1
 stage=$2
-mesa=mesa-$UML_TURNIP_VERSION
 protocols=wayland-protocols-$WINE_PROTOCOLS_VERSION.tar.xz
 mkdir -p "$cache/virgl"
 fetch_source() {
@@ -15,15 +14,6 @@ fetch_source() {
     fi
 }
 cd "$work"
-fetch_source "$cache/virgl/$mesa.tar.xz" "$UML_TURNIP_SHA256" "https://archive.mesa3d.org/$mesa.tar.xz"
-[[ -f "$mesa/meson.build" ]] || tar xf "$cache/virgl/$mesa.tar.xz"
-fix="$root/upstream/mesa-wine-a840-clear.patch"
-if ! patch --dry-run --batch --force --reverse --fuzz=0 -d "$mesa" -p1 < "$fix" >/dev/null; then
-    patch --batch --forward --fuzz=0 -d "$mesa" -p1 < "$fix"
-fi
-mkdir -p "$mesa/subprojects/packagecache"
-fetch_source "$mesa/subprojects/packagecache/$protocols" "$WINE_PROTOCOLS_SHA256" \
-    "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/$WINE_PROTOCOLS_VERSION/downloads/$protocols"
 cat >linux.ini <<'EOF'
 [binaries]
 c = 'aarch64-linux-gnu-gcc'
@@ -39,15 +29,32 @@ endian = 'little'
 [properties]
 pkg_config_libdir = ['/usr/lib/aarch64-linux-gnu/pkgconfig','/usr/share/pkgconfig']
 EOF
-options=()
-if [[ -f tu/build.ninja ]]; then options+=(--reconfigure); fi
-meson setup "${options[@]}" tu "$mesa" --cross-file linux.ini --wrap-mode=nodownload \
-    -Dbuildtype=release -Dplatforms=wayland,x11 -Dfreedreno-kmds=kgsl -Dvulkan-drivers=freedreno \
-    -Dgallium-drivers= -Degl=disabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled \
-    -Dlibunwind=disabled -Dzstd=disabled -Dvalgrind=disabled -Dbuild-tests=false -Doptimization=2
-ninja -C tu -j"${WARP_JOBS:-8}" src/freedreno/vulkan/libvulkan_freedreno.so
-aarch64-linux-gnu-strip -o "$stage/lib/libvulkan_freedreno.so" tu/src/freedreno/vulkan/libvulkan_freedreno.so
-cp "$mesa/docs/license.rst" "$stage/licenses/Mesa"
+build_turnip() {
+    local version=$1 digest=$2 output=$3 lib=$4
+    local mesa=mesa-$version
+    mkdir -p "$stage/$lib"
+    fetch_source "$cache/virgl/$mesa.tar.xz" "$digest" "https://archive.mesa3d.org/$mesa.tar.xz"
+    [[ -f "$mesa/meson.build" ]] || tar xf "$cache/virgl/$mesa.tar.xz"
+    fix="$root/upstream/mesa-wine-a840-clear.patch"
+    if ! patch --dry-run --batch --force --reverse --fuzz=0 -d "$mesa" -p1 < "$fix" >/dev/null; then
+        patch --batch --forward --fuzz=0 -d "$mesa" -p1 < "$fix"
+    fi
+    mkdir -p "$mesa/subprojects/packagecache"
+    fetch_source "$mesa/subprojects/packagecache/$protocols" "$WINE_PROTOCOLS_SHA256" \
+        "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/$WINE_PROTOCOLS_VERSION/downloads/$protocols"
+    options=()
+    if [[ -f "$output/build.ninja" ]]; then options+=(--reconfigure); fi
+    meson setup "${options[@]}" "$output" "$mesa" --cross-file linux.ini --wrap-mode=nodownload \
+        -Dbuildtype=release -Dplatforms=wayland,x11 -Dfreedreno-kmds=kgsl -Dvulkan-drivers=freedreno \
+        -Dgallium-drivers= -Degl=disabled -Dglx=disabled -Dgbm=disabled -Dllvm=disabled \
+        -Dlibunwind=disabled -Dzstd=disabled -Dvalgrind=disabled -Dbuild-tests=false -Doptimization=2
+    ninja -C "$output" -j"${WARP_JOBS:-8}" src/freedreno/vulkan/libvulkan_freedreno.so
+    aarch64-linux-gnu-strip -o "$stage/$lib/libvulkan_freedreno.so" "$output"/src/freedreno/vulkan/libvulkan_freedreno.so
+    cp "$mesa/docs/license.rst" "$stage/licenses/Mesa-$version"
+    printf '{"file_format_version":"1.0.0","ICD":{"library_path":"/opt/mt-tools/%s/libvulkan_freedreno.so","api_version":"1.4.363"}}\n' "$lib" >"$stage/turnip-$version.json"
+}
+build_turnip "$UML_TURNIP_VERSION" "$UML_TURNIP_SHA256" tu lib
+build_turnip "$WINE_TURNIP_VERSION" "$WINE_TURNIP_SHA256" tu3 "turnip-$WINE_TURNIP_VERSION"
 cp -L /usr/lib/aarch64-linux-gnu/libxcb-xfixes.so.0 "$stage/lib/"
 cp /usr/share/doc/libxcb-xfixes0/copyright "$stage/licenses/libxcb-xfixes0"
 # Winlator ships a Vulkan loader with X11 WSI only. Wine resolves both entry points.
@@ -60,21 +67,27 @@ cp /usr/share/doc/libvulkan1/copyright "$stage/licenses/libvulkan1"
 
 # Wine4Office's Click-to-Run UI requires D3D backed by desktop OpenGL. The
 # Winlator root has a dangling libGL link and rootless XWayland has no GLX.
-# Keep this Xlib implementation private to the Office runner.
+# Select softpipe for deployment and Zink for optional OpenGL over Turnip.
 archive="mesa_$UML_MESA_VERSION.orig.tar.gz"
 fetch_source "$cache/virgl/$archive" "$UML_MESA_SHA256" "https://deb.debian.org/debian/pool/main/m/mesa/$archive"
 src="mesa-$UML_MESA_VERSION"
 [[ -f "$src/meson.build" ]] || tar xf "$cache/virgl/$archive"
+fix="$root/upstream/mesa-wine-zink.patch"
+if ! patch --dry-run --batch --force --reverse --fuzz=0 -d "$src" -p1 < "$fix" >/dev/null; then
+    patch --batch --forward --fuzz=0 -d "$src" -p1 < "$fix"
+fi
 options=()
 if [[ -f office-gl/build.ninja ]]; then options+=(--reconfigure); fi
 meson setup "${options[@]}" office-gl "$src" --cross-file linux.ini --wrap-mode=nodownload \
     -Dbuildtype=release -Db_ndebug=true -Doptimization=2 -Dplatforms=x11 -Dglx=xlib -Dshared-glapi=disabled \
-    -Dgallium-drivers=swrast -Dllvm=disabled -Dvulkan-drivers= -Dgbm=disabled -Degl=disabled \
+    -Dgallium-drivers=swrast,zink,freedreno -Ddri3=enabled -Dllvm=disabled -Dvulkan-drivers= -Dgbm=disabled -Degl=disabled \
     -Dgles1=disabled -Dgles2=disabled -Dglvnd=false -Dgallium-vdpau=disabled -Dgallium-va=disabled \
     -Dgallium-xa=disabled -Dgallium-nine=false -Dgallium-omx=disabled -Dgallium-opencl=disabled \
     -Dvalgrind=disabled -Dlibunwind=disabled -Dselinux=false -Dzstd=disabled -Dxlib-lease=disabled -Dbuild-tests=false
 target=src/gallium/targets/libgl-xlib/libGL.so.1.5.0
 ninja -C office-gl -j"${WARP_JOBS:-8}" "$target"
 mkdir -p "$stage/office"
+cp -L /usr/lib/aarch64-linux-gnu/libdrm.so.2 "$stage/lib/"
+cp /usr/share/doc/libdrm2/copyright "$stage/licenses/libdrm2"
 aarch64-linux-gnu-strip -o "$stage/office/libGL.so.1" "office-gl/$target"
 cp "$src/docs/license.rst" "$stage/licenses/Mesa-Xlib"

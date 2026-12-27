@@ -40,6 +40,20 @@ internal class WineSessions(
         private set
     var officeStatus by mutableStateOf<String?>(null)
         private set
+    var driverTask by mutableStateOf(false)
+        private set
+    var driverStatus by mutableStateOf<String?>(null)
+        private set
+    var driverRevision by mutableIntStateOf(0)
+        private set
+    var runnerTask by mutableStateOf<Pair<Int, WineRunner>?>(null)
+        private set
+    var runnerProgress by mutableIntStateOf(-1)
+        private set
+    var runnerResult by mutableStateOf<Pair<Int, String>?>(null)
+        private set
+    private val versions = mutableStateMapOf<Int, WineRunner>()
+    private val detected = mutableMapOf<Int, WineRunner?>()
     var deploying by mutableStateOf<Int?>(null)
         private set
     var deploymentStatus by mutableStateOf<Pair<Int, String>?>(null)
@@ -63,10 +77,68 @@ internal class WineSessions(
     var addonRevision by mutableIntStateOf(0)
         private set
     val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null || addonTask != null ||
-        snapshotTask != null || officeProgress >= 0 || deploying != null
-    fun installing(id: Int) = addonTask?.first == id || snapshotTask?.first == id || deploying == id
+        snapshotTask != null || officeProgress >= 0 || deploying != null || runnerTask != null || driverTask
+    fun installing(id: Int) = addonTask?.first == id || snapshotTask?.first == id || deploying == id || runnerTask?.first == id
     fun isOffice(id: Int) = wine.isOffice(id)
     fun containerName(id: Int) = if (isOffice(id)) "Office 容器 $id" else "容器 $id"
+
+    private fun detectedRunner(id: Int): WineRunner? {
+        versions[id]?.let { return it }
+        if (id !in detected) detected[id] = runCatching { wine.runnerFor(id) }.getOrNull()
+        return detected[id]
+    }
+
+    fun runner(id: Int): WineRunner = detectedRunner(id) ?: when {
+        isOffice(id) -> WineRunner.OFFICE
+        !wine.hasPrefix(id) -> WineRunner.WINE_1123
+        else -> WineRunner.WINLATOR
+    }
+
+    fun pendingRunner(id: Int): Boolean {
+        val version = runner(id)
+        return version != WineRunner.WINLATOR && (detectedRunner(id) == null || !wine.runners.installed(version))
+    }
+
+    fun changeRunner(id: Int, version: WineRunner, uri: Uri?) {
+        if (id !in 1..count || runnerTask != null || installing(id) || running(id) || stopping(id)) return
+        if (version == WineRunner.OFFICE && !isOffice(id)) return
+        val state = WineState(profile(id), shortcutsFor(id))
+        runnerTask = id to version
+        runnerProgress = 0
+        runnerResult = null
+        message = null
+        changed()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (!wine.runners.installed(version)) {
+                        val open = uri?.let { { service.contentResolver.openInputStream(it) ?: error("无法读取运行时归档") } }
+                        wine.installRunner(version, open) { runnerProgress = (it * 100).toInt() }
+                    }
+                    runnerProgress = 101
+                    wine.snapshots.recover(id) { applyState(id, it) }
+                    wine.switchRunner(id, version, state)
+                }
+                versions[id] = version
+                if (state.profile.display == WineDisplay.WAYLAND && !wine.runners.wayland(version)) {
+                    val config = state.profile.copy(display = WineDisplay.X11)
+                    profiles[id] = config
+                    prefs.edit().putString("profile-$id", config.encode()).apply()
+                }
+                runnerResult = id to "已启用 ${version.label}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                detected.remove(id)
+                runnerResult = id to (e.localizedMessage ?: "运行时安装失败，请重试")
+            } finally {
+                runnerProgress = -1
+                runnerTask = null
+                snapshotRevision++
+                changed()
+            }
+        }
+    }
 
     fun installOffice(uri: Uri?) {
         if (officeProgress >= 0 || officeReady) return
@@ -151,12 +223,15 @@ internal class WineSessions(
         if (recovered) return
         for (id in 1..count) wine.snapshots.recover(id) { applyState(id, it) }
         profiles.clear()
+        detected.clear()
+        versions.clear()
         shortcuts = shortcutsFor(selected)
         recovered = true
     }
 
     fun snapshot(id: Int, action: SnapshotAction, value: String) {
         if (id !in 1..count || snapshotTask != null || installing(id) || running(id) || stopping(id)) return
+        if (pendingRunner(id)) return
         snapshotTask = id to action
         snapshotResult = null
         val state = WineState(profile(id), shortcutsFor(id))
@@ -175,6 +250,9 @@ internal class WineSessions(
                 snapshotResult = id to (e.localizedMessage ?: "快照操作失败，请重试")
             } finally {
                 profiles.remove(id)
+                detected.remove(id)
+                versions.remove(id)
+                if (runnerResult?.first == id) runnerResult = null
                 if (id == selected) shortcuts = shortcutsFor(id)
                 snapshotTask = null
                 snapshotRevision++
@@ -186,6 +264,7 @@ internal class WineSessions(
 
     fun changeAddon(id: Int, addon: WineAddon, remove: Boolean, uri: Uri?) {
         if (id !in 1..count || addonTask != null || installing(id) || running(id) || stopping(id)) return
+        if (pendingRunner(id)) return
         addonTask = id to addon
         addonError = null
         addonProgress = 0
@@ -217,10 +296,39 @@ internal class WineSessions(
     fun profile(id: Int) = profiles[id] ?: WineProfile.decode(prefs.getString("profile-$id", null))
     fun save(id: Int, profile: WineProfile) {
         if (id !in 1..count || installing(id) || running(id) || stopping(id) || (profile.gpu && !gpuReady)) return
-        if (isOffice(id) && (profile.gpu || profile.display != WineDisplay.X11)) return
+        if (profile.display == WineDisplay.WAYLAND && !wine.runners.wayland(runner(id))) return
         profiles[id] = profile
         prefs.edit().putString("profile-$id", profile.encode()).apply()
         message = null
+    }
+
+    fun installDriver(type: WineDriver, hash: String, source: Uri) {
+        if (driverTask) return
+        driverTask = true
+        driverStatus = "正在获取和校验 ${type.label}"
+        changed()
+        scope.launch {
+            try {
+                val build = withContext(Dispatchers.IO) {
+                    if (source.scheme == "https") wine.drivers.download(type, hash, source.toString())
+                    else {
+                        require(source.scheme == "content")
+                        wine.drivers.install(type, hash) {
+                            service.contentResolver.openInputStream(source) ?: error("无法读取驱动")
+                        }
+                    }
+                }
+                driverRevision++
+                driverStatus = "已安装 ${type.label} ${build.label}，请在版本列表中选择。"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                driverStatus = e.localizedMessage ?: "驱动更新失败，请重试"
+            } finally {
+                driverTask = false
+                changed()
+            }
+        }
     }
 
     fun installGpu(source: Uri?) {
@@ -322,6 +430,10 @@ internal class WineSessions(
 
     fun launch(id: Int, name: String?, source: Uri?) {
         if (id !in 1..count || stopping(id) || installing(id)) return
+        if (pendingRunner(id)) {
+            message = "请先准备此容器的 Wine 运行时"
+            return
+        }
         jobs[id] = (jobs[id] ?: 0) + 1
         message = "正在启动容器 $id"
         changed()

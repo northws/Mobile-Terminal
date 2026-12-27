@@ -1,0 +1,103 @@
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -540,4 +540,7 @@
+                                               extensions.has_VK_KHR_external_semaphore_fd;
+ 
++    /* TAWC shm has no DRM presentation completion events. */
++    extensions.has_VK_KHR_present_id = extensions.has_VK_KHR_present_wait = 0;
++    extensions.has_VK_KHR_present_id2 = extensions.has_VK_KHR_present_wait2 = 0;
+     /* filter out unsupported client device extensions */
+ #define USE_VK_EXT(x) client_physical_device->extensions.has_ ## x = extensions.has_ ## x;
+@@ -589,4 +592,78 @@
+     free( host_physical_devices );
+     return res;
++}
++
++/* Box64 0.4.4 may fault when the loader returns a function without an
++ * ARM64 wrapper. Exclude queries missing from this pinned Box64 build. */
++static BOOL unsupported( const char *name )
++{
++    if (!strcmp( name, "vkCmdBeginConditionalRendering2EXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdBeginCustomResolveEXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdBeginGpaSampleAMD" )) return TRUE;
++    if (!strcmp( name, "vkCmdBeginGpaSessionAMD" )) return TRUE;
++    if (!strcmp( name, "vkCmdBeginPerTileExecutionQCOM" )) return TRUE;
++    if (!strcmp( name, "vkCmdBeginTransformFeedback2EXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdBindIndexBuffer3KHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdBindTileMemoryQCOM" )) return TRUE;
++    if (!strcmp( name, "vkCmdBindTransformFeedbackBuffers2EXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdBindVertexBuffers3KHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdBuildClusterAccelerationStructureIndirectNV" )) return TRUE;
++    if (!strcmp( name, "vkCmdBuildPartitionedAccelerationStructuresNV" )) return TRUE;
++    if (!strcmp( name, "vkCmdCopyGpaSessionResultsAMD" )) return TRUE;
++    if (!strcmp( name, "vkCmdCopyImageToMemoryKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdCopyMemoryIndirectKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdCopyMemoryKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdCopyMemoryToImageIndirectKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdCopyMemoryToImageKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdCopyQueryPoolResultsToMemoryKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdDecompressMemoryEXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdDecompressMemoryIndirectCountEXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdDispatchIndirect2KHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdDispatchTileQCOM" )) return TRUE;
++    if (!strcmp( name, "vkCmdDrawIndexedIndirect2KHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdDrawIndexedIndirectCount2KHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdDrawIndirect2KHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdDrawIndirectByteCount2EXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdDrawIndirectCount2KHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdDrawMeshTasksIndirect2EXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdDrawMeshTasksIndirectCount2EXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdEndGpaSampleAMD" )) return TRUE;
++    if (!strcmp( name, "vkCmdEndGpaSessionAMD" )) return TRUE;
++    if (!strcmp( name, "vkCmdEndPerTileExecutionQCOM" )) return TRUE;
++    if (!strcmp( name, "vkCmdEndTransformFeedback2EXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdFillMemoryKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdSetComputeOccupancyPriorityNV" )) return TRUE;
++    if (!strcmp( name, "vkCmdSetDispatchParametersARM" )) return TRUE;
++    if (!strcmp( name, "vkCmdSetPrimitiveRestartIndexEXT" )) return TRUE;
++    if (!strcmp( name, "vkCmdUpdateMemoryKHR" )) return TRUE;
++    if (!strcmp( name, "vkCmdWriteMarkerToMemoryAMD" )) return TRUE;
++    if (!strcmp( name, "vkCreateAccelerationStructure2KHR" )) return TRUE;
++    if (!strcmp( name, "vkCreateGpaSessionAMD" )) return TRUE;
++    if (!strcmp( name, "vkCreateMacOSSurfaceMVK" )) return TRUE;
++    if (!strcmp( name, "vkCreateMetalSurfaceEXT" )) return TRUE;
++    if (!strcmp( name, "vkDestroyGpaSessionAMD" )) return TRUE;
++    if (!strcmp( name, "vkGetClusterAccelerationStructureBuildSizesNV" )) return TRUE;
++    if (!strcmp( name, "vkGetDeviceFaultDebugInfoKHR" )) return TRUE;
++    if (!strcmp( name, "vkGetDeviceFaultReportsKHR" )) return TRUE;
++    if (!strcmp( name, "vkGetFenceWin32HandleKHR" )) return TRUE;
++    if (!strcmp( name, "vkGetGpaDeviceClockInfoAMD" )) return TRUE;
++    if (!strcmp( name, "vkGetGpaSessionResultsAMD" )) return TRUE;
++    if (!strcmp( name, "vkGetGpaSessionStatusAMD" )) return TRUE;
++    if (!strcmp( name, "vkGetLatencyTimingsLegacyNV" )) return TRUE;
++    if (!strcmp( name, "vkGetMemoryMetalHandleEXT" )) return TRUE;
++    if (!strcmp( name, "vkGetMemoryMetalHandlePropertiesEXT" )) return TRUE;
++    if (!strcmp( name, "vkGetPartitionedAccelerationStructuresBuildSizesNV" )) return TRUE;
++    if (!strcmp( name, "vkGetPhysicalDeviceCooperativeMatrixProperties2EXT" )) return TRUE;
++    if (!strcmp( name, "vkGetSleepStatusLegacyNV" )) return TRUE;
++    if (!strcmp( name, "vkImportFenceWin32HandleKHR" )) return TRUE;
++    if (!strcmp( name, "vkLatencySleepLegacyNV" )) return TRUE;
++    if (!strcmp( name, "vkQueueNotifyOutOfBandLegacyNV" )) return TRUE;
++    if (!strcmp( name, "vkQueueSetPerfHintQCOM" )) return TRUE;
++    if (!strcmp( name, "vkResetGpaSessionAMD" )) return TRUE;
++    if (!strcmp( name, "vkSetGpaDeviceClockModeAMD" )) return TRUE;
++    if (!strcmp( name, "vkSetLatencyMarkerLegacyNV" )) return TRUE;
++    if (!strcmp( name, "vkSetLatencySleepModeLegacyNV" )) return TRUE;
++    if (!strcmp( name, "vkShutdownLatencyDeviceLegacyNV" )) return TRUE;
++    return FALSE;
+ }
+ 
+@@ -618,5 +695,5 @@
+ 
+ #define USE_VK_FUNC( name )                                                                          \
+-    instance->obj.p_##name = (void *)p_vkGetInstanceProcAddr( instance->obj.host.instance, #name );  \
++    instance->obj.p_##name = unsupported( #name ) ? NULL : (void *)p_vkGetInstanceProcAddr( instance->obj.host.instance, #name );  \
+     if (!instance->obj.p_##name) TRACE( "Instance proc %s not found.\n", #name );
+     ALL_VK_INSTANCE_FUNCS
+@@ -797,5 +874,5 @@
+ 
+ #define USE_VK_FUNC( name )                                                          \
+-    device->p_##name = (void *)p_vkGetDeviceProcAddr( device->host.device, #name );  \
++    device->p_##name = unsupported( #name ) ? NULL : (void *)p_vkGetDeviceProcAddr( device->host.device, #name );  \
+     if (!device->p_##name) TRACE( "Device proc %s not found.\n", #name );
+     ALL_VK_DEVICE_FUNCS

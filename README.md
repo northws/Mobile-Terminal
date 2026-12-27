@@ -7,21 +7,42 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 在 beta 构建中，Wine 与 tawcroot、UML 并列，首次使用无需安装 Debian。正式版 v1.2.1 尚未包含这个入口。
 
 1. 选择「Wine → 下载并安装」，或用「导入离线包 ZIP」选择[本地生成的离线包](#wine-离线包和设备测试)。
-2. 在「Windows 应用」中选择容器或点「新建容器」。先用记事本检查窗口显示，再用「导入并运行 EXE 或 MSI」选择可信程序。
+2. 在「Windows 应用」中选择容器或点「新建容器」。新建普通容器默认选中 Wine 11.23，点「下载并启用」，也可导入原始归档或选用内置版本。先用记事本检查窗口显示，再用「导入并运行 EXE 或 MSI」选择可信程序。
 3. 从顶部「文件」菜单导入的文件位于 `D:\Downloads`。各容器有独立的 Wine 前缀和 C 盘，共用 D 盘和显示服务。请只运行可信程序。
 4. 通过「设置 → 运行环境」切换到 Debian 后，Wine 保留已打开的窗口。要结束某个容器，请先在窗口内保存工作并关闭标签，再在「Windows 应用」中选中该容器，点「关闭容器」。文件和已导入的程序会保留。
 
-普通容器使用 Winlator 11.3 的 Wine 10.10 和 Box64 0.4.4。进入「Windows 应用 → 容器设置」调整所选容器，设置自动保存，下次启动生效。运行中的容器须先关闭。
+### 按容器切换 Wine 和驱动
+
+在「Windows 应用 → 容器设置 → 运行时版本」选择版本。各容器共用 Winlator 11.3 根文件系统、Box64 0.4.4 和下载缓存，独立选择运行时。已创建的前缀保留原版本。升级 APK 不会自动迁移旧容器。可下载的版本由构建清单锁定，应用校验归档字节数、SHA-256 和加载器版本。
+
+| 运行时 | 首次获取 | 适用范围 |
+| --- | --- | --- |
+| Wine 11.23 | 约 94 MiB | 新普通容器的默认选择 |
+| Winlator Wine 10.10 | 基础包内置 | 离线使用和旧容器回退 |
+| Proton 11.0-3 | 约 75 MiB | Kron4ek 的 Wine-Proton WoW64 构建 |
+| GE-Proton 11-20 | 约 572 MiB | 从官方 x86_64 归档使用 Wine 运行时 |
+| Proton-CachyOS 11.0，20261204 | 约 334 MiB | 从官方 SLR x86_64 归档使用 Wine 运行时 |
+| Wine4Office 11.14 | 插件约 388 MiB | 仅限 Office 容器，离线部署需要切回此版本 |
+
+Proton 系列沿用应用自己的前缀管理和图形组件。没有运行 Steam、Proton 启动脚本、游戏专用修复脚本或反作弊服务。请单独验证目标程序。
+
+先保存工作并关闭目标容器。首次启用新版本时可以联网获取或点「导入离线归档并启用」。切换已有容器前会创建快照，在副本中替换 Wine 系统模块。请额外预留约两份容器空间和运行时解压空间。遇到兼容性问题可用「快照」恢复原前缀及版本。共享 D 盘和运行时文件不在快照内。其他容器可以继续运行。
+
+在「容器设置 → 图形」选择驱动。设置自动保存，下次启动生效。
 
 | 设置 | 可选项和适用范围 |
 | --- | --- |
 | 显示后端 | 默认 XWayland，也可选原生 Wayland。两个后端可在不同容器中并行，TAWC 将每个 Windows 主窗口显示为独立标签。 |
 | 窗口缩放 | 默认跟随系统。也可选 100%、125%、150%、175%、200%、250%、300%。100% 表示一个 Windows 逻辑像素对应一个 Android 屏幕像素。 |
 | Box64 预设 | 默认、稳定、兼容、均衡、性能。预设影响应用的动态翻译，Wine 系统服务使用默认参数。切换后出现闪退时可恢复默认。 |
-| Direct3D 渲染 | 默认 Wine 内置。兼容的 Adreno 设备可下载约 6.4 MiB 的 GPU 组件，或导入 `wine-gpu.zip`，再选 DXVK 2.4.1 或 DXVK + VKD3D-Proton 2.14.1。后者增加 D3D12 支持。两者均使用 Turnip 26.3.2。 |
+| Vulkan | 可单独启用 Turnip，内置 Mesa 26.3.2 和 26.3.3，支持 XWayland 和原生 Wayland。 |
+| OpenGL | XWayland 提供默认、Mesa softpipe、Zink 和实验性 Freedreno。KGSL 设备可选 Zink 通过 Turnip 加速。Freedreno 直连需要可读写的 MSM DRM 渲染节点和 Mesa 支持的 GPU。 |
+| Direct3D 渲染 | 默认 Wine 内置。兼容的 Adreno 设备可下载约 6.4 MiB 的 GPU 组件，或导入 `wine-gpu.zip`，再选 DXVK 2.4.1 或 DXVK + VKD3D-Proton 2.14.1。后者增加 D3D12 支持。两者自动启用所选的 Turnip。 |
 | DXVK 选项 | 选择 DXVK 或 DXVK + VKD3D 后，可设置 30、45、60、90、120 FPS 或不限，显存报告上限可选自动、512、1024、2048、4096 MiB，性能叠层可选关闭、帧率或详细统计。显存设置只改变报告值，不会预分配内存。DXVK 选项不控制 D3D12 的帧率。 |
 | 音频与手柄 | 默认开启 Windows 音频。外接手柄默认关闭，启用后向当前容器转发单个 XInput 手柄的按键、摇杆和扳机，不支持振动。 |
 | 中文输入 | XWayland 默认启用 Unicode 转发。原生 Wayland 使用输入法协议。候选词由 Android 输入法处理。 |
+
+「更新驱动」支持 HTTPS 直链或导入本地文件。请从可信发布者取得 SHA-256 和 ARM64 Linux glibc 共享库。Turnip 需要支持 KGSL、Xlib 和 Wayland 的 `libvulkan_freedreno.so`，Mesa Xlib 需要带有 softpipe、Zink 和 Freedreno 的 `libGL.so.1`。Android Bionic 驱动 ZIP 无法直接使用。应用检查摘要、ELF 头和组件标识，无法据此判断来源可信或保证运行兼容。导入后在版本列表里手动选用，出现异常可切回内置版本。选择具体 OpenGL 渲染器后才显示 Mesa Xlib 版本。Office 部署固定使用内置 softpipe。
 
 在标签页或独立窗口中调整 Android 窗口大小时，可调整大小的 Windows 主窗口会随可用区域重排。保存提示跟随主窗口。运行时可从悬浮菜单点「窗口缩放」临时修改当前窗口，选「容器默认」恢复。调整后不必重启程序。「恢复此容器的默认设置」只重置配置，保留应用与文件。
 
@@ -43,7 +64,7 @@ XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围
 ### Wine4Office 插件（实验）
 
 1. 打开「Windows 应用 → 依赖项 → 运行时插件」，选择「下载并安装」或「导入官方 .tar.zst 文件」。使用 [Wine4Office 0.1.11 RC2](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) 的 x86_64 归档，约 388 MiB。建议为插件与第一个专用容器预留 5 GiB，另备 Office 安装空间。
-2. 点「新建 Office 容器」，返回「Windows 应用」。新容器使用独立的 Wine 11.14 前缀、XWayland 和 Mesa 软件渲染。如果旧容器已有 Click-to-Run 服务，但安装没有完成，可在该容器的 Microsoft Office 卡片上直接新建。旧容器与共享 D 盘的文件都会保留。
+2. 点「新建 Office 容器」，返回「Windows 应用」。新容器使用独立的 Wine 11.14 前缀，默认使用 XWayland 和 Mesa 软件渲染。如果旧容器已有 Click-to-Run 服务，但安装没有完成，可在该容器的 Microsoft Office 卡片上直接新建。旧容器与共享 D 盘的文件都会保留。
 3. 准备自己有权使用的 64 位 Office 离线安装源。把 Office 部署工具 `setup.exe` 和整个 `Office` 目录放在 `D:\Downloads` 或 `D:\Downloads\Office` 下。也支持 `setup.exe` 与 `Data` 同级，例如 `D:\Downloads\Office\Office\setup.exe` 和 `D:\Downloads\Office\Office\Data\v64.cab`。保留 `Data` 下的版本子目录、CAB 和语言文件。只有在线引导程序 `OfficeSetup.exe` 时无法进行离线安装。
 4. 新容器创建后还需至少 8 GiB 可用空间。点「安装离线 Office」，核对路径、版本号和语言，选择与安装源和许可匹配的产品，点「开始安装」。目前识别简体中文和英语的 64 位安装源，产品列表不代表兼容性承诺。应用会生成临时 XML，用 `setup.exe /configure` 启动，安装期间使用 Box64 默认预设。直接双击部署工具不会传入这些配置。
 5. 安装窗口可能暂时消失。请在「Windows 应用」里查看阶段和等待时间，保持容器运行。安装器返回成功且检测到 Word 和 Excel 后，程序列表会更新。安装源缺文件时可补齐后点「重新检测」。若失败后留下 Click-to-Run 服务，请在新容器中重试。
@@ -186,7 +207,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | --- | --- | --- |
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
-| Wine（beta） | ARM64，已在 Android 17 的 4 KiB 页设备上试用 | 运行时单独下载约 78 MiB，默认扩展解包后约 564 MiB，各容器共用。建议为首个容器预留 2.5 GiB。 |
+| Wine（beta） | ARM64，已在 Android 17 的 4 KiB 页设备上试用 | 基础包约 78 MiB，Wine 11.23 另需约 94 MiB，默认扩展解包后约 564 MiB，各容器共用。建议为首个容器预留 4 GiB。 |
 
 从 v0.2.15、v0.3.0、v0.4.0、v1.0.0、v1.0.1 或 v1.1.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
 
@@ -303,13 +324,19 @@ unshare --mount --propagation private bash -c 'mount -t tmpfs -o mode=1777 tmpfs
 
 ### Wine 离线包和设备测试
 
-`scripts/build-debug` 和 `scripts/build-release` 调用 `scripts/build-wine` 构建 Wine 10.10 的 X11、Wayland 和 Vulkan 模块、输入桥及支持 Wayland 和 X11 的 glibc ARM64 Turnip。APK 包含这些工具，Winlator 基础运行时和可选的 DXVK、VKD3D 分开安装。驱动构建目录可用 `WARP_WINE_BUILD` 指定。建议用 Debian 13 x86_64，ARM64 Vulkan 加载器需要 XCB 和 Wayland 支持。
+`scripts/build-debug` 和 `scripts/build-release` 调用 `scripts/build-wine` 构建 Wine 10.10 的显示和 Vulkan 模块、Wine 11.23 与 Proton 系列的适配模块、输入桥、Mesa Xlib 和两版 glibc ARM64 Turnip。APK 包含这些工具，Winlator 基础运行时和可选的 DXVK、VKD3D 分开安装。驱动构建目录可用 `WARP_WINE_BUILD` 指定。建议用 Debian 13 x86_64，ARM64 Vulkan 加载器需要 XCB 和 Wayland 支持。
 
 ```sh
 bash scripts/pack-wine
 bash scripts/pack-wine --gpu
 bash scripts/pack-wine --addons
 bash scripts/pack-wine --office
+bash scripts/pack-wine --runner wine
+bash scripts/pack-wine --runner proton
+bash scripts/pack-wine --runner ge
+bash scripts/pack-wine --runner cachy
+bash scripts/pack-wine --drivers
+bash scripts/test-device --wine --runner
 bash scripts/test-device --wine
 bash scripts/test-device --wine --wayland
 bash scripts/test-device --wine --mixed
@@ -317,17 +344,21 @@ bash scripts/test-device --wine --resize
 bash scripts/test-device --wine --wayland-resize
 bash scripts/test-device --wine --gpu
 bash scripts/test-device --wine --wayland-gpu
+bash scripts/test-device --wine --gpu11
+bash scripts/test-device --wine --wayland-gpu11
 bash scripts/test-device --wine --addons
 bash scripts/test-device --wine --options
 bash scripts/test-device --wine --wayland-options
 bash scripts/test-device --wine --office
 ```
 
+`--runner` 在 `build/` 保留上游原始 `.tar.xz` 或 `.tar.gz`。构建 Wine 工具后，`--drivers` 在 `build/wine-drivers/` 导出两版 Turnip 和一版 Mesa Xlib、许可与 `SHA256SUMS`。`--wine --runner` 使用临时前缀测试 Wine 11.23 的取消、失败重试、驱动校验、双后端绘制、进程保护、切换与快照恢复。用 `WARP_WINE_RUNNER_ARCHIVE` 指定现成的 Wine 11.23 包。
+
 前三个打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档、两个 GPU 归档和九个扩展归档，分别生成 `build/wine-winlator.zip`、`build/wine-gpu.zip` 和 `build/wine-addons.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定 Winlator 缓存目录，用 `WARP_WINE_ZIP`、`WARP_WINE_GPU_ZIP` 和 `WARP_WINE_ADDONS_ZIP` 指向已有的离线包。`scripts/build-wine-addons` 在构建 APK 时另行下载并校验 WineHQ 共享包和字体资源，缓存目录可用 `WARP_WINE_ADDONS` 指定。构建主机需提供 Debian 的 `dpkg-deb`、`zstd` 和 `/usr/share/common-licenses`。
 
 `scripts/pack-wine --office` 校验并保留官方原始文件 `build/wine4office-0.1.11-rc.2-x86_64.tar.zst`。运行 `--office` 设备测试时也可通过 `WARP_WINE_OFFICE_ARCHIVE` 指向已有文件。此用例验证校验失败、取消、重试、专用前缀隔离、Wine 版本、Mono 和图形窗口。`--options` 与 `--wayland-options` 分别在两个后端验证快照恢复、依赖项和共享盘范围，并检查 `winecfg` 与任务管理器的实际画面。
 
-设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。接下来的两组 `WineResizeTest` 用 Win32 程序核对窗口外框、客户区、连续调整、缩放、重新绑定与鼠标命中，并通过 PixelCopy 核对重绘。两组 GPU 测试用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。`--addons` 同时编译 32 位和 64 位探针，检查安装中断、损坏归档、缺失修复、字体字形、VC100、Gecko DOM、Mono 编译执行和移除恢复。所有用例均使用独立临时容器。窗口尺寸及 GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。GPU 测试每次交替清屏并读回 2,048 次，默认使用均衡预设，可通过 `WARP_WINE_TEST_PRESET` 指定 `DEFAULT`、`STABILITY`、`CONSERVATIVE`、`INTERMEDIATE` 或 `PERFORMANCE`。
+设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。接下来的两组 `WineResizeTest` 用 Win32 程序核对窗口外框、客户区、连续调整、缩放、重新绑定与鼠标命中，并通过 PixelCopy 核对重绘。GPU 测试用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。`--addons` 同时编译 32 位和 64 位探针，检查安装中断、损坏归档、缺失修复、字体字形、VC100、Gecko DOM、Mono 编译执行和移除恢复。`--gpu11` 和 `--wayland-gpu11` 使用 Wine 11.23 与 Turnip 26.3.3，前者另检查 Zink 的 Adreno 渲染器和 OpenGL 清屏读回。所有用例均使用独立临时容器。窗口尺寸及 GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。GPU 测试每次交替清屏并读回 2,048 次。Wine 10.10 测试使用均衡预设，Wine 11.23 测试使用 Box64 默认预设，可通过 `WARP_WINE_TEST_PRESET` 指定 `DEFAULT`、`STABILITY`、`CONSERVATIVE`、`INTERMEDIATE` 或 `PERFORMANCE`。
 
 ### 与已安装版本并存的测试包
 

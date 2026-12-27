@@ -1,0 +1,7 @@
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -598,3 +598,3 @@
+     struct epoll_event events[128];
+-    int use_epoll_pwait2 = !!epoll_pwait2;
++    int use_epoll_pwait2 = 0;
+     if (use_epoll_pwait2 && epoll_pwait2( -1, events, 0, NULL, NULL ) == -1 && errno == ENOSYS)

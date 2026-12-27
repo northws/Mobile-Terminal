@@ -39,10 +39,16 @@ class WineDeviceTest {
             wine.installGpuArchive({ File(context.filesDir, "wine-gpu-test.zip").inputStream() }) {}
             assertTrue(wine.gpuInstalled())
             withContext(Dispatchers.Main) { sessions.prepare(!native); sessions.activate() }
-            val first = wine.container(1)
+            val updated = args.getString("wineGpu11") == "true"
+            val first = if (updated) {
+                wine.installRunner(WineRunner.WINE_1123, { File(context.filesDir, "mt-runner.tar.xz").inputStream() }) {}
+                wine.container(1, initial = WineRunner.WINE_1123)
+            } else wine.container(1)
             val profile = WineProfile(if (native) WineDisplay.WAYLAND else WineDisplay.X11,
                 WineRenderer.VKD3D, sound = true, gamepad = true,
                 preset = args.getString("winePreset")?.let(WineBoxPreset::valueOf) ?: WineBoxPreset.INTERMEDIATE,
+                turnip = if (updated) WineTurnip.V2633 else WineTurnip.V2632,
+                gl = if (updated && !native) WineGl.ZINK else WineGl.DEFAULT,
                 frameLimit = WineFrameLimit.FPS60,
                 memory = WineMemory.M512, hud = WineHud.FPS)
             val drive = File(first, "home/.wine/drive_c")
@@ -64,7 +70,9 @@ class WineDeviceTest {
                     val desktop = wine.launch(first, emptyList())
                     delay(2400)
                     check(desktop.isAlive) { "Explorer exited with ${desktop.exitValue()}" }
-                    for (mode in listOf("pad", "audio", "gpu11", "gpu12")) {
+                    val modes = listOf("pad", "audio", "gpu11", "gpu12") +
+                        if (updated && !native) listOf("gl") else emptyList()
+                    for (mode in modes) {
                         val p = wine.run(first, listOf("C:\\mt-test.exe", mode))
                         if (!p.waitFor(45, TimeUnit.SECONDS)) { failures.add("$mode timed out"); p.destroyForcibly(); continue }
                         if (p.exitValue() != 0) failures.add("$mode code=${p.exitValue()}")
