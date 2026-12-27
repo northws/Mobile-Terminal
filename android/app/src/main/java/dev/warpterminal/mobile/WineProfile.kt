@@ -79,10 +79,10 @@ internal data class WineProfile(
     fun encode() = listOf(display.name, renderer.name, sound, gamepad, chinese,
         scale.name, preset.name, frameLimit.name, memory.name, hud.name).joinToString(",")
 
-    fun environment() = buildMap {
+    fun environment(nativeDlls: List<String> = emptyList()) = buildMap {
         putAll(preset.environment())
         if (preset != WineBoxPreset.DEFAULT) put("BOX64_RCFILE", "/opt/mt-tools/mt-box64rc")
-        val overrides = mutableListOf("mscoree,mshtml,winemenubuilder.exe=", "winepulse.drv=")
+        val overrides = mutableListOf("winemenubuilder.exe=", "winepulse.drv=")
         if (!sound) overrides.add("winealsa.drv=")
         if (display == WineDisplay.WAYLAND) {
             put("XDG_RUNTIME_DIR", "/usr/share/warp-display")
@@ -122,6 +122,7 @@ internal data class WineProfile(
             put("VKD3D_DEBUG", "none")
             put("XDG_CACHE_HOME", "/home/xuser/.cache")
         }
+        if (nativeDlls.isNotEmpty()) overrides.add(nativeDlls.joinToString(",") + "=n,b")
         if (dlls.isNotEmpty()) overrides.add(dlls.joinToString(",") + "=n")
         put("WINEDLLOVERRIDES", overrides.joinToString(";"))
         put("ANDROID_ALSA_SERVER", "/tmp/a")

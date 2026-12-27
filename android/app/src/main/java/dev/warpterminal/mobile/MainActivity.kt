@@ -225,6 +225,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
     val selected = service.selected.takeIf { it != 0 && ready }
     val dock = ready && (service.dockOpen || selected == null)
     val settings = service.settingsOpen
+    var openWineAddons by rememberSaveable { mutableStateOf(false) }
     val gui = !dock && graphics.tabs.any { it.id == selected }
     var owner by rememberSaveable { mutableStateOf<Int?>(null) }
     val activeOwner = fullscreenOwner(owner, selected.takeUnless { dock || settings || gui })
@@ -323,12 +324,13 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                             onClick = { dismiss(); detach(selected) })
                         if (tawcBackend) DropdownMenuItem(text = { Text("创建桌面快捷方式") }, onClick = { dismiss(); shortcutTab = selected })
                     }
-                    IconButton(onClick = { service.settingsOpen = true }) { Glyph(Symbol.Settings, "设置") }
+                    IconButton(onClick = { openWineAddons = false; service.settingsOpen = true }) { Glyph(Symbol.Settings, "设置") }
                 }
             },
         )
         if (settings) {
             SettingsPage(service, if (ready) apps else emptyList(), scanError, { refresh++ }, appearance, changeAppearance,
+                openWineAddons = openWineAddons, start = start,
                 installGraphics = { start(Intent(TerminalService.INSTALL_GRAPHICS)) },
                 installSudo = { start(Intent(TerminalService.INSTALL_SUDO)) },
                 shutdownUml = { start(Intent(TerminalService.SHUTDOWN_UML)) })
@@ -357,8 +359,10 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 if (dock) {
                     if (service.interrupted) Text("上次会话已结束", Modifier.padding(horizontal = 16.dp))
                     service.sudoInstallError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-                    if (wineBackend) WineDock(service, start, Modifier.weight(1f))
-                    else Dock(apps, scanError, { refresh++ }, graphics, if (tawcBackend) null else service.uml,
+                    if (wineBackend) WineDock(service, start, Modifier.weight(1f)) {
+                        openWineAddons = true
+                        service.settingsOpen = true
+                    } else Dock(apps, scanError, { refresh++ }, graphics, if (tawcBackend) null else service.uml,
                         service.tabs.size < TerminalService.MAX_TABS,
                         builtin = { item ->
                             when (item) {

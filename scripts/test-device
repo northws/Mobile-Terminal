@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] ||
-        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|resize|wayland-resize)$ ]] ||
+        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|resize|wayland-resize|addons)$ ]] ||
         [[ ${1:-} == --uml && $# -eq 2 && ! $2 =~ ^--(docker-via-adb|docker-hello|gpu|vulkan|turnip|media)$ ]]; then
-    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --resize | --wayland-resize] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
+    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --resize | --wayland-resize | --addons] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -44,7 +44,7 @@ if [[ ${1:-} == --wine ]]; then
     if [[ ! -f "$archive" && -z ${WARP_WINE_ZIP:-} ]]; then bash "$root/scripts/pack-wine"; fi
     [[ -f "$archive" ]] || { echo "Wine ZIP not found: $archive" >&2; exit 1; }
     remote="/data/local/tmp/$package-wine-$$.zip"
-    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip files/wine-gpu-test.zip files/mt-test.exe' EXIT
+    trap '"$adb" shell rm -f "$remote"; "$adb" shell run-as "$package" rm -f files/wine-test.zip files/wine-gpu-test.zip files/mt-test.exe files/mt-i686.exe files/mt-x86_64.exe files/wine-addons.zip' EXIT
     push_probe() {
         local expected actual
         "$adb" push "$1" "$remote"
@@ -55,7 +55,17 @@ if [[ ${1:-} == --wine ]]; then
     }
     push_probe "$archive" wine-test.zip
     args=(-e wine true -e class dev.warpterminal.mobile.WineSessionTest)
-    if [[ ${2:-} == --gpu || ${2:-} == --wayland-gpu ]]; then
+    if [[ ${2:-} == --addons ]]; then
+        addons=${WARP_WINE_ADDONS_ZIP:-$artifacts/wine-addons.zip}
+        if [[ ! -f $addons && -z ${WARP_WINE_ADDONS_ZIP:-} ]]; then bash "$root/scripts/pack-wine" --addons; fi
+        push_probe "$addons" wine-addons.zip
+        for arch in i686 x86_64; do
+            "$arch-w64-mingw32-gcc" -Wall -Werror -Os -s "$root/scripts/test-wine-addons.c" \
+                -o "$artifacts/mt-$arch.exe" -lole32 -loleaut32 -luuid -lgdi32
+            push_probe "$artifacts/mt-$arch.exe" "mt-$arch.exe"
+        done
+        args=(-e wineAddons true -e class dev.warpterminal.mobile.WineAddonTest)
+    elif [[ ${2:-} == --gpu || ${2:-} == --wayland-gpu ]]; then
         gpu=${WARP_WINE_GPU_ZIP:-$artifacts/wine-gpu.zip}
         if [[ ! -f $gpu && -z ${WARP_WINE_GPU_ZIP:-} ]]; then bash "$root/scripts/pack-wine" --gpu; fi
         push_probe "$gpu" wine-gpu-test.zip

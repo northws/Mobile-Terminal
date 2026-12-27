@@ -30,7 +30,17 @@ with ZipFile(apk) as package:
                 raise SystemExit('Missing Wine component: ' + driver)
     if b'X-Resource' not in package.read('lib/arm64-v8a/libxwayland.so'):
         raise SystemExit('Rebuild XWayland with XRes for Wine container identification')
-    if any(item.endswith(('.tzst', '/wine-winlator.zip', '/wine-gpu.zip')) for item in package.namelist()):
+    addons = 'assets/generated/winetricks/'
+    bundled = set()
+    for name in ('defaults', 'liberation', 'wenquanyi', 'wenquanyizenhei'):
+        path = addons + name + '.tzst'
+        info = package.getinfo(path)
+        spec = package.read(addons + name + '.spec').decode().strip()
+        if info.compress_type != ZIP_STORED or spec != f'{name}.tzst,{info.file_size},{sha256(package.open(path))}':
+            raise SystemExit('Invalid bundled Wine extension: ' + name)
+        bundled.add(path)
+    if any(item not in bundled and item.endswith(('.tzst', '/wine-winlator.zip', '/wine-gpu.zip', '/wine-addons.zip'))
+           for item in package.namelist()):
         raise SystemExit('Do not bundle Winlator runtime archives in the APK')
     if not any(item.startswith('lib/arm64-v8a/libzstd-jni-') for item in package.namelist()):
         raise SystemExit('Wine installer is missing the Zstandard decoder')

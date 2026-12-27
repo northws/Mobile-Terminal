@@ -2,6 +2,7 @@
 source "$(dirname "$0")/common"
 out="${WARP_ANDROID_ASSETS:-$artifacts/android-assets}/generated"
 mkdir -p "$out"
+bash "$root/scripts/build-wine-addons"
 aarch64-linux-gnu-gcc -Wall -Wextra -Werror -fPIC -O2 -shared -Wl,-z,max-page-size=16384 \
     -o "$out/wine-pe.so" "$root/scripts/wine-pe.c"
 

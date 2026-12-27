@@ -157,6 +157,7 @@ class TerminalService : Service() {
             if (choice != saved) preferences.edit().putString("backend", choice?.name).apply()
             needsSudo = sudo
             installation = if (ready) Installation.Ready else Installation.Absent
+            prepareWineIfInstalled()?.join()
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Linux 终端", NotificationManager.IMPORTANCE_LOW),
@@ -174,10 +175,33 @@ class TerminalService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun prepareWineIfInstalled(): kotlinx.coroutines.Job? {
+        if (installation != Installation.Ready || backendChoice != LinuxBackendChoice.WINE) return null
+        installation = Installation.Working("正在检查 Wine 扩展", null)
+        return scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    wine.prepareDefaults { installation = Installation.Working("正在准备 cjkfonts、Mono 和 Gecko", it) }
+                }
+                installation = Installation.Ready
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                installation = Installation.Failed(e.localizedMessage ?: "请重试安装 Wine 默认扩展")
+            } finally { finishIfIdle() }
+        }
+    }
+
     private fun dispatchStart(intent: Intent?) {
         val action = intent?.action
         when (action) {
             INSTALL -> install(intent.data)
+            WINE_ADDON -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                WineAddon.entries.firstOrNull { it.verb == intent.getStringExtra(APP_ID) }?.let {
+                    wineSessions.changeAddon(intent.getIntExtra(WINE_ID, 0), it,
+                        intent.getBooleanExtra(REMOVE_ADDON, false), intent.data)
+                }
+            }
             WINE_GPU -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 wineSessions.installGpu(intent.data)
             }
@@ -275,6 +299,7 @@ class TerminalService : Service() {
         backendChoice = choice
         preferences.edit().putString("backend", choice.name).apply()
         installation = if (runtime.installed()) Installation.Ready else Installation.Absent
+        prepareWineIfInstalled()
         needsSudo = choice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
         backendSwitchError = null
     }
@@ -332,6 +357,7 @@ class TerminalService : Service() {
         backendChoice = choice
         preferences.edit().putString("backend", choice.name).apply()
         installation = if (runtime.installed()) Installation.Ready else Installation.Absent
+        prepareWineIfInstalled()
         needsSudo = choice == LinuxBackendChoice.TAWCROOT && !linux.sudoInstalled()
         backendSwitchError = null
         restoreSelection()
@@ -768,6 +794,8 @@ class TerminalService : Service() {
 
     companion object {
         internal const val WINE_APP = "wine_app"
+        internal const val WINE_ADDON = "wine_addon"
+        internal const val REMOVE_ADDON = "remove_addon"
         internal const val WINE_GPU = "wine_gpu"
         internal const val WINE_ID = "wine_id"
         internal const val INSTALL = "install"

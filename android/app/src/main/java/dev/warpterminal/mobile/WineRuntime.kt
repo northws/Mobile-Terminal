@@ -25,6 +25,8 @@ internal class WineRuntime(
     private val loader = File(context.applicationInfo.nativeLibraryDir, "libtawcroot.so")
     private val containers = File(base, "containers")
     private val prepare = Mutex()
+    private val addons = WineAddons(context, base, root)
+    private val dllOverrides = java.util.concurrent.ConcurrentHashMap<File, List<String>>()
     private val tools = File(base, "tools")
     private val gpu = File(base, "gpu-$revision")
     private val profiles = java.util.concurrent.ConcurrentHashMap<File, WineProfile>()
@@ -39,7 +41,7 @@ internal class WineRuntime(
     suspend fun installGpuArchive(offline: (() -> InputStream)?, progress: (Float) -> Unit) = prepare.withLock {
         if (gpuInstalled()) return@withLock
         val stage = File(base, "install-gpu")
-        clean(stage)
+        cleanWineTree(stage)
         val temp = File(stage, "gpu")
         check(temp.mkdirs())
         try {
@@ -49,9 +51,9 @@ internal class WineRuntime(
             }
             File(temp, "turnip.json").writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/opt/mt-tools/lib/libvulkan_freedreno.so","api_version":"1.4.363"}}""")
             currentCoroutineContext().ensureActive()
-            clean(gpu)
+            cleanWineTree(gpu)
             Os.rename(temp.path, gpu.path)
-        } finally { clean(stage) }
+        } finally { cleanWineTree(stage) }
     }
 
     private fun replaceFile(from: File, dest: File) {
@@ -66,7 +68,7 @@ internal class WineRuntime(
         val unix = File(root, "opt/wine/lib/wine/x86_64-unix/winewayland.so")
         if (marker.isFile && marker.readText() == toolsStamp && unix.isFile) return
         val temp = File(base, "tools.new")
-        clean(temp)
+        cleanWineTree(temp)
         check(temp.mkdirs())
         context.assets.open("generated/wine-tools.tar").use { extractLinuxTar(it, temp) }
         File(temp, "mt-box64rc").writeText(WineBoxPreset.serviceDefaults)
@@ -77,13 +79,17 @@ internal class WineRuntime(
             replaceFile(File(temp, "$dir/winewayland.drv"), File(root, "opt/wine/lib/wine/$arch-windows/winewayland.drv"))
         }
         for (name in listOf("opt/mt-tools", "opt/mt-gpu", "usr/share/warp-display", "usr/share/X11/xkb")) File(root, name).mkdirs()
-        clean(tools)
+        cleanWineTree(tools)
         Os.rename(temp.path, tools.path)
         marker.writeText(toolsStamp)
     }
 
     suspend fun configure(container: File, profile: WineProfile) = prepare.withLock {
         check(!profile.gpu || gpuInstalled()) { "请先安装 GPU 组件" }
+        addons.ensureDefaults {}
+        addons.recover(container)
+        addons.configureFonts(container)
+        dllOverrides[container] = addons.overrides(container)
         prepareTools()
         val windows = File(container, "home/.wine/drive_c/windows")
         replaceFile(File(tools, "mt-ime.exe"), File(windows, "mt-ime.exe"))
@@ -121,11 +127,14 @@ internal class WineRuntime(
     }
 
     internal suspend fun installArchive(offline: (() -> InputStream)?, progress: (String, Float?) -> Unit) = prepare.withLock {
-        if (installed()) return@withLock
+        if (installed()) {
+            addons.ensureDefaults { progress("正在准备 cjkfonts、Mono 和 Gecko", it) }
+            return@withLock
+        }
         check(loader.canExecute()) { "安装包缺少 ARM64 加载器" }
         base.mkdirs()
         val staging = File(base, "installing")
-        clean(staging)
+        cleanWineTree(staging)
         val candidate = File(staging, "root")
         check(candidate.mkdirs()) { "无法准备 Wine 安装目录" }
         try {
@@ -169,16 +178,25 @@ internal class WineRuntime(
                     check.inputStream.bufferedReader().use { it.readText() }.contains("wine-10.10")) { "Wine 加载器自检失败" }
             } finally { if (check.isAlive) check.destroyForcibly() }
             currentCoroutineContext().ensureActive()
+            WineAddons(context, base, candidate).ensureDefaults { progress("正在准备 cjkfonts、Mono 和 Gecko", it) }
+            currentCoroutineContext().ensureActive()
             File(candidate, ".ready").writeText(revision)
-            clean(root)
+            cleanWineTree(root)
             Os.rename(candidate.path, root.path)
-        } finally { clean(staging) }
+        } finally { cleanWineTree(staging) }
     }
 
-    // Files.walk never follows the Winlator root alias or dosdevices symlinks.
-    private fun clean(dir: File) {
-        if (dir.exists()) Files.walk(dir.toPath()).use { paths ->
-            paths.sorted(Comparator.reverseOrder()).forEach(Files::delete)
+    suspend fun prepareDefaults(progress: (Float) -> Unit = {}) = prepare.withLock {
+        check(installed()) { "Wine 未安装" }
+        addons.ensureDefaults(progress)
+    }
+
+    fun installedAddons(id: Int) = addons.installed(File(containers, id.toString()))
+
+    suspend fun changeAddon(id: Int, addon: WineAddon, remove: Boolean, source: (() -> InputStream)?, progress: (Float) -> Unit) {
+        val dir = container(id)
+        prepare.withLock {
+            addons.change(dir, addon, remove, source, progress)
         }
     }
 
@@ -188,7 +206,7 @@ internal class WineRuntime(
         val path = File(containers, id.toString())
         if (path.isDirectory) return@withLock path
         val temp = File(containers, "$id.new")
-        clean(temp)
+        cleanWineTree(temp)
         val user = File(temp, "home")
         val prefix = File(user, ".wine")
         val template = File(root, "home/xuser/.wine")
@@ -255,6 +273,7 @@ internal class WineRuntime(
     private fun command(fs: File, container: File?, args: List<String>, server: Boolean = false): ProcessBuilder {
         val cmd = mutableListOf(loader.path, "-s", "-r", fs.path)
         val profile = container?.let { profiles[it] }
+        val nativeDlls = container?.let { dllOverrides[it] }.orEmpty()
         fun bind(from: String, to: String) { cmd.addAll(listOf("-b", "$from:$to")) }
         for (path in listOf("/dev", "/proc", "/sys")) bind(path, path)
         if (container != null) {
@@ -284,7 +303,7 @@ internal class WineRuntime(
                 "ANDROID_SYSVSHM_SERVER" to "/tmp/.sysvshm", "BOX64_DYNACACHE" to "0", "BOX64_DYNAREC_NOHOSTEXT" to "lrcpc2",
                 "WINEDEBUG" to "-all",
             ))
-            environment().putAll((profile ?: WineProfile(sound = false)).environment())
+            environment().putAll((profile ?: WineProfile(sound = false)).environment(nativeDlls))
             if (profile?.display == WineDisplay.X11) {
                 // XWayland shares one rotating output. A container may have other windows
                 // larger than the focused one, including a 100% view in the other orientation.

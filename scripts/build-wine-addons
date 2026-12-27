@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# The shell script from upstream is a recipe source, never executed on host or guest.
+source "$(dirname "$0")/common"
+out="${WARP_ANDROID_ASSETS:-$artifacts/android-assets}/generated/winetricks"
+dir="${WARP_WINE_ADDONS:-$cache/wine-addons}"
+mkdir -p "$dir" "$out"
+fetch() {
+    local file="$dir/$1" sha="$2" url="$3"
+    if ! echo "$sha  $file" | sha256sum -c --status 2>/dev/null; then
+        curl -fL --proto '=https' --retry 3 --connect-timeout 20 "$url" -o "$file.part"
+        echo "$sha  $file.part" | sha256sum -c -
+        mv "$file.part" "$file"
+    fi
+}
+mono="wine-mono-$WINE_MONO_VERSION"
+gecko="wine-gecko-$WINE_GECKO_VERSION"
+hq=https://dl.winehq.org/wine
+fetch "$mono-x86.tar.xz" "$WINE_MONO_SHA256" "$hq/wine-mono/$WINE_MONO_VERSION/$mono-x86.tar.xz"
+fetch "$gecko-x86.tar.xz" "$WINE_GECKO_X86_SHA256" "$hq/wine-gecko/$WINE_GECKO_VERSION/$gecko-x86.tar.xz"
+fetch "$gecko-x86_64.tar.xz" "$WINE_GECKO_X64_SHA256" "$hq/wine-gecko/$WINE_GECKO_VERSION/$gecko-x86_64.tar.xz"
+fetch wine-mono-COPYING "$WINE_MONO_COPYING_SHA256" "https://raw.githubusercontent.com/wine-mono/wine-mono/$mono/COPYING"
+fetch winetricks "$WINETRICKS_SHA256" "https://raw.githubusercontent.com/Winetricks/winetricks/$WINETRICKS_REV/src/winetricks"
+fetch SourceHanSans.ttc.zip "$WINE_SOURCE_HAN_SHA256" https://github.com/adobe-fonts/source-han-sans/releases/download/2.004R/SourceHanSans.ttc.zip
+fetch adobe-fonts-LICENSE.txt "$WINE_SOURCE_HAN_LICENSE_SHA256" https://raw.githubusercontent.com/adobe-fonts/source-han-sans/2.004R/LICENSE.txt
+fetch unifont-13.0.06.ttf "$WINE_UNIFONT_SHA256" https://unifoundry.com/pub/unifont/unifont-13.0.06/font-builds/unifont-13.0.06.ttf
+stage=$(mktemp -d "$dir/stage.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+pack() {
+    local name=$1
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --mode='u+rwX,go+rX,go-w' -C "$stage/$name" -cf - . |
+        zstd -q -T2 -6 -o "$stage/$name.tzst"
+    mv "$stage/$name.tzst" "$out/"
+    echo "$name.tzst,$(stat -c %s "$out/$name.tzst"),$(sha256sum "$out/$name.tzst" | cut -d' ' -f1)" > "$out/$name.spec"
+}
+shared="$stage/defaults"
+mkdir -p "$shared"/{mono,gecko,fonts}
+tar -xf "$dir/$mono-x86.tar.xz" -C "$shared/mono"
+for arch in x86 x86_64; do tar -xf "$dir/$gecko-$arch.tar.xz" -C "$shared/gecko"; done
+unzip -p "$dir/SourceHanSans.ttc.zip" SourceHanSans.ttc > "$shared/fonts/sourcehansans.ttc"
+cp "$dir/unifont-13.0.06.ttf" "$shared/fonts/unifont.ttf"
+python3 - "$dir/winetricks" > "$shared/aliases.tsv" <<'PY'
+import re, sys
+from pathlib import Path
+script = Path(sys.argv[1]).read_text()
+def verb(name):
+    return script.split('load_' + name + '()\n{', 1)[1].split('\n}', 1)[0]
+verbs = re.findall(r'^    w_call (\w+)$', verb('cjkfonts'), re.M)
+assert verbs == ['fakechinese', 'fakejapanese', 'fakekorean', 'unifont']
+aliases = {}
+for name in verbs:
+    for alias, font in re.findall(r'^    w_register_font_replacement "([^"]+)" "([^"]+)"$', verb(name), re.M):
+        aliases[alias] = font
+assert len(aliases) == 65
+for alias, font in aliases.items():
+    print(alias, font, sep='\t')
+PY
+cp "$dir/adobe-fonts-LICENSE.txt" "$dir/wine-mono-COPYING" "$out"
+cp /usr/share/common-licenses/{GPL-2,LGPL-2.1,MPL-2.0} "$out/"
+cp "$root/upstream/wine-addons.txt" "$out/"
+pack defaults
+font() {
+    local name=$1 deb=$2 sha=$3 package=${2%%_*}
+    fetch "$deb" "$sha" "https://deb.debian.org/debian/pool/main/f/$package/$deb"
+    dpkg-deb -x "$dir/$deb" "$stage/$package"
+    mkdir -p "$stage/$name/Fonts"
+    find "$stage/$package/usr/share/fonts" -type f \( -name '*.ttf' -o -name '*.ttc' \) -exec cp {} "$stage/$name/Fonts/" \;
+    cp "$stage/$package/usr/share/doc/$package/copyright" "$out/$name-copyright.txt"
+    pack "$name"
+}
+font liberation fonts-liberation_2.1.5-3_all.deb "$WINE_LIBERATION_SHA256"
+font wenquanyi fonts-wqy-microhei_0.2.0-beta-4_all.deb "$WINE_MICROHEI_SHA256"
+font wenquanyizenhei fonts-wqy-zenhei_0.9.45-8_all.deb "$WINE_ZENHEI_SHA256"

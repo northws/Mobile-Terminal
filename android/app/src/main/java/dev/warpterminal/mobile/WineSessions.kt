@@ -38,7 +38,40 @@ internal class WineSessions(
         private set
     var gpuProgress by mutableStateOf<Int?>(null)
         private set
-    val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null
+    var addonTask by mutableStateOf<Pair<Int, WineAddon>?>(null)
+        private set
+    var addonProgress by mutableIntStateOf(0)
+        private set
+    var addonError by mutableStateOf<Pair<Pair<Int, WineAddon>, String>?>(null)
+        private set
+    var addonRevision by mutableIntStateOf(0)
+        private set
+    val running get() = jobs.isNotEmpty() || stopping.isNotEmpty() || gpuProgress != null || addonTask != null
+    fun installing(id: Int) = addonTask?.first == id
+    fun changeAddon(id: Int, addon: WineAddon, remove: Boolean, uri: Uri?) {
+        if (id !in 1..count || addonTask != null || running(id) || stopping(id)) return
+        addonTask = id to addon
+        addonError = null
+        addonProgress = 0
+        changed()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val open = uri?.let { { service.contentResolver.openInputStream(it) ?: error("无法读取扩展文件") } }
+                    wine.changeAddon(id, addon, remove, open) { addonProgress = (it * 100).toInt() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                addonError = (id to addon) to (e.localizedMessage ?: "扩展安装失败，请重试")
+            } finally {
+                addonRevision++
+                addonTask = null
+                changed()
+            }
+        }
+    }
+
     fun running(id: Int) = id in jobs || service.graphics.tabs.any { it.wineContainer == id && it.error == null }
     fun stopping(id: Int) = id in stopping
     var shortcuts by mutableStateOf(shortcutsFor(selected))
@@ -145,7 +178,7 @@ internal class WineSessions(
     }
 
     fun launch(id: Int, name: String?, source: Uri?) {
-        if (id !in 1..count || stopping(id)) return
+        if (id !in 1..count || stopping(id) || installing(id)) return
         jobs[id] = (jobs[id] ?: 0) + 1
         message = "正在启动容器 $id"
         changed()

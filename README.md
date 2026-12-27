@@ -27,6 +27,24 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 
 XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围，避免旋转、放大窗口或切换容器后裁掉新区域。按显示器分辨率选择独占全屏模式的应用可能读到正方形分辨率，建议优先使用窗口模式。GPU 输出经过共享内存复制。原生 Wayland 的相对鼠标移动和指针锁定仍有限制。游戏兼容性和性能取决于程序和设备，见[真机验证记录](docs/verification.md)。
 
+### Wine 扩展与 Winetricks
+
+选择 Wine 环境后，打开「设置 → Wine 扩展」，也可从「Windows 应用 → Wine 扩展 · Winetricks」直达。首次安装 Wine 或升级后第一次进入 Wine，应用会从 APK 安装下列共享组件，无需联网。每个新旧容器首次启动时补齐缺失的字体别名，保留原来的映射。
+
+| 默认组件 | 用途 |
+| --- | --- |
+| `cjkfonts` | 按 Winetricks 配方安装思源黑体 2.004R、GNU Unifont 13.0.06 和 65 个字体别名，覆盖简繁中文、日文、韩文。 |
+| Wine Mono 10.1.0 | 为兼容 .NET Framework 的程序提供托管运行时。 |
+| Wine Gecko 2.47.4 | 为使用 MSHTML 的 32 位和 64 位程序提供网页控件。WebView2 需要单独的运行时。 |
+
+关闭目标容器后再点「安装」或「移除」。其他容器可以继续运行。三个可选字体包随 APK 提供。其余九项从 Winlator 下载，也可选择「导入离线文件」直接使用 `wine-addons.zip` 或对应的 `.tzst`，每次只装所选组件。请确认你有权使用相应的第三方运行库。
+
+- **字体**包括 Liberation、文泉驿微米黑和文泉驿正黑。
+- **运行库与图形**包括 Visual C++ 2005、Visual C++ 2010、DirectX 辅助库（D3DX 和 D3DCompiler）以及 DirectPlay。
+- **音频与视频**包括 DirectSound、DirectMusic、DirectShow、Windows Media 解码器和 XAudio / XACT。DirectPlay、DirectMusic、Windows Media 解码器仅提供 32 位版本。
+
+安装器在 Android 端执行选定的 Winetricks 配方和 Winlator 组件安装，当前不支持任意 Winetricks 命令。安装前保存同名原文件，移除时保留应用后来修改过的文件。安装中断后，下一次启动容器或修改扩展时自动恢复，可重新安装。DXVK、VKD3D 仍在「容器设置」中管理。
+
 ## v1.2.1：自由窗口渲染、高刷新率与关机反馈
 
 [下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v1.2.1) · [验证记录](docs/verification.md#v121-正式包)
@@ -145,7 +163,7 @@ Debug 和 Release 的 `scripts/build-backend` 都以 `cargo build --release` 和
 | --- | --- | --- |
 | tawcroot | ARM64 Android 10 及以上 | 共享 Android 内核。首次联网安装 Debian 13，至少预留 600 MB，支持多标签、命令块和图形应用。 |
 | UML | ARM64 Android 11 及以上，4 或 16 KiB 系统页 | 离线安装 Debian 12 和独立内核，安装 APK 后另留至少 3 GiB。支持 Docker、原生 Wayland、Chromium 和 Electron 运行时。 |
-| Wine（beta） | ARM64，已在 Android 17 的 4 KiB 页设备上试用 | 运行时单独下载约 78 MiB，建议为首个容器预留 1.5 GiB。 |
+| Wine（beta） | ARM64，已在 Android 17 的 4 KiB 页设备上试用 | 运行时单独下载约 78 MiB，默认扩展解包后约 564 MiB，各容器共用。建议为首个容器预留 2.5 GiB。 |
 
 从 v0.2.15、v0.3.0、v0.4.0、v1.0.0、v1.0.1 或 v1.1.0 升级请先正常关闭会话、备份重要文件，再覆盖安装。正式包 `dev.warpterminal.mobile` 关闭调试，沿用 v0.2.15 的 Android Debug 签名证书。已有 tawcroot 环境和 UML 磁盘可继续使用。旧盘要获得新版 `uml-gpu` 的 Chromium 亲和性策略，请另行[更新客体工具](docs/uml-runtime.md)。`dev.warpterminal.mobile.beta` 和 `dev.warpterminal.mobile.beta.preview` 是独立应用，正式版不会接管其数据。请在卸载测试包前导出所需文件。
 
@@ -212,7 +230,7 @@ sudo apt-get install git curl unzip file make build-essential pkg-config python3
     openjdk-21-jdk-headless g++-aarch64-linux-gnu libc6-dev-arm64-cross \
     libfontconfig-dev libfontconfig-dev:arm64 libssl-dev libssl-dev:arm64 \
     meson ninja-build autoconf automake libtool libtool-bin bison flex gperf \
-    gettext libexpat1-dev libxml2-dev xsltproc xz-utils patch python3-mako \
+    gettext libexpat1-dev libxml2-dev xsltproc xz-utils zstd patch python3-mako \
     libx11-xcb-dev:arm64 libxcb-dri2-0-dev:arm64 libxcb-xfixes0-dev:arm64 \
     libxext-dev:arm64 libxcb-randr0-dev:arm64 libdrm-dev:arm64 libexpat1-dev:arm64 zlib1g-dev:arm64 \
     patchelf libvulkan-dev libwayland-dev libwayland-bin wayland-protocols \
@@ -267,6 +285,7 @@ unshare --mount --propagation private bash -c 'mount -t tmpfs -o mode=1777 tmpfs
 ```sh
 bash scripts/pack-wine
 bash scripts/pack-wine --gpu
+bash scripts/pack-wine --addons
 bash scripts/test-device --wine
 bash scripts/test-device --wine --wayland
 bash scripts/test-device --wine --mixed
@@ -274,11 +293,12 @@ bash scripts/test-device --wine --resize
 bash scripts/test-device --wine --wayland-resize
 bash scripts/test-device --wine --gpu
 bash scripts/test-device --wine --wayland-gpu
+bash scripts/test-device --wine --addons
 ```
 
-两条打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档和两个 GPU 归档，分别生成 `build/wine-winlator.zip` 和 `build/wine-gpu.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定缓存目录，用 `WARP_WINE_ZIP` 和 `WARP_WINE_GPU_ZIP` 指向已有离线包。
+三个打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档、两个 GPU 归档和九个扩展归档，分别生成 `build/wine-winlator.zip`、`build/wine-gpu.zip` 和 `build/wine-addons.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定 Winlator 缓存目录，用 `WARP_WINE_ZIP`、`WARP_WINE_GPU_ZIP` 和 `WARP_WINE_ADDONS_ZIP` 指向已有的离线包。`scripts/build-wine-addons` 在构建 APK 时另行下载并校验 WineHQ 共享包和字体资源，缓存目录可用 `WARP_WINE_ADDONS` 指定。构建主机需提供 Debian 的 `dpkg-deb`、`zstd` 和 `/usr/share/common-licenses`。
 
-设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。接下来的两组 `WineResizeTest` 用 Win32 程序核对窗口外框、客户区、连续调整、缩放、重新绑定与鼠标命中，并通过 PixelCopy 核对重绘。最后两组用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。所有用例均使用独立临时容器。窗口尺寸及 GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。GPU 测试每次交替清屏并读回 2,048 次，默认使用均衡预设，可通过 `WARP_WINE_TEST_PRESET` 指定 `DEFAULT`、`STABILITY`、`CONSERVATIVE`、`INTERMEDIATE` 或 `PERFORMANCE`。
+设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。接下来的两组 `WineResizeTest` 用 Win32 程序核对窗口外框、客户区、连续调整、缩放、重新绑定与鼠标命中，并通过 PixelCopy 核对重绘。两组 GPU 测试用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。`--addons` 同时编译 32 位和 64 位探针，检查安装中断、损坏归档、缺失修复、字体字形、VC100、Gecko DOM、Mono 编译执行和移除恢复。所有用例均使用独立临时容器。窗口尺寸及 GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。GPU 测试每次交替清屏并读回 2,048 次，默认使用均衡预设，可通过 `WARP_WINE_TEST_PRESET` 指定 `DEFAULT`、`STABILITY`、`CONSERVATIVE`、`INTERMEDIATE` 或 `PERFORMANCE`。
 
 ### 与已安装版本并存的测试包
 

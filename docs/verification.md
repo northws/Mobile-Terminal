@@ -1,5 +1,34 @@
 # Mobile Terminal 验证记录
 
+## beta 的 Wine 扩展，2026-12-28
+
+在 v1.2.1 架构的 beta 分支构建并覆盖安装 `dev.warpterminal.mobile.beta.preview`（Mobile Terminal (Test)）。真机 `base.apk` 与下表的 APK 哈希一致。离线 ZIP 只包含九个可选 Winlator 归档，推送后核对哈希。默认三个组件和可选的三款字体随 APK 提供。
+
+| 本地构建产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,484,849,295 | `958cd25ae5a1336442870044623add4acc8afab296f9fd408a5b951e13441408` |
+| `build/wine-addons.zip` | 41,247,716 | `7bdfdbfe9a14f54d28e4792c7c28c3b5c8dc24e50e3b93154924bdb576143674` |
+
+### 构建与主机
+
+- WSL Debian 13 x86_64 的 `scripts/doctor` 检查构建依赖通过。设备使用 Windows 无线 ADB。运行 `scripts/test-host`，7 项 Rust、79 项 JVM 及 PTY、Wayland、Vulkan 等检查通过。另在独立挂载下补跑 XCB 像素用例，在 Windows Node.js 下补跑 Electron 和 Chromium 用例，均通过。两种 MinGW 目标通过 `-Wall -Werror` 编译。
+- 使用锁定的上游文件及已有的图形构建缓存和 UML 生产磁盘，重新打包字体和运行库并执行 `-PwarpIsolatedTest=true` 干净构建。APK v2 调试签名、16 KiB 对齐、上游清单、四个内置归档的长度与 SHA-256 通过检查。`scripts/verify-uml-apk.py --release` 验证 9 个 UML 程序和 1,081,765,030 字节压缩磁盘。未测试模拟器，未发布正式签名包。
+
+### ARM64 真机
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页）。覆盖安装后进入 Wine，自动准备共享组件，占用约 564 MiB。确认「Windows 应用 → Wine 扩展 · Winetricks」进入设置并显示已安装。升级前后及回归测试结束后，原有 Wine 偏好文件、两个前缀的 `user.reg` 哈希一致。原有 C 盘和 UML 目录保留。启动各容器时再补齐缺失的字体映射。
+
+| 完整预览包用例 | 实测结果 |
+| --- | --- |
+| `WineAddonTest` | 通过，21.868 秒。安装和移除全部 12 项可选扩展，验证独立容器状态、整包与单文件导入、错误校验、取消、缺失 Gecko 文件修复、恢复原 DLL 和保留后续写入的文件。 |
+| 32 位和 64 位 Win32 探针 | 均通过 GDI 中日韩字形、Arial Unicode MS 和 Liberation 检查，加载 VC100 并查询导出，通过 MSHTML 创建 DOM 元素并确认加载 `xul.dll`。 |
+| Wine Mono 10.1.0 | 用内置 `mcs.exe` 编译 C# 程序，执行后确认 `Mono.Runtime`，退出码 0。 |
+| `WineSessionTest` | XWayland 42.306 秒、原生 Wayland 44.128 秒、混合双容器 42.673 秒，均通过。 |
+| 64 位 `WineDeviceTest` | XWayland 18.463 秒、原生 Wayland 17.724 秒，均通过 D3D11、D3D12、音频、模拟手柄和 DLL 恢复检查。 |
+| 64 位 `WineResizeTest` | XWayland 10.042 秒、原生 Wayland 10.089 秒，均通过。 |
+
+另用独立临时包在真机设置页安装内置 Liberation，在线下载、安装和移除 Visual C++ 2010。测试结束后卸载该临时包并清理测试输入。其余八个 Winlator 组件验证了离线安装与移除，尚未逐项验证在线下载和第三方应用功能。Winetricks 支持范围见 [README](../README.md#wine-扩展与-winetricks)。
+
 ## beta 的 Wine 窗口跟随与容器选项，2026-12-27 至 12-28
 
 本轮基于 v1.2.1 的 beta 分支。独立调试包 `dev.warpterminal.mobile.beta.preview`（Mobile Terminal (Test)）已覆盖安装。设备端 `base.apk` 和构建产物的 SHA-256 一致。两个离线包沿用上一轮版本，推送后分别核对 SHA-256。

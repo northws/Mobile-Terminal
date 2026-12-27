@@ -69,6 +69,12 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - `libhybris-chromium-x11-compositing.patch` 让 ANGLE 通过 libhybris 查询 X11 的 EGL visual。Chromium 硬件合成模式会选择与 XWayland 合成窗口匹配的 ARGB8888 visual。窗口桥接失败时返回 EGL 错误，让 Chromium 可以回退。通过 `chrome://gpu`、TAWC 标签的动态图像以及 WebGL 1 和 2 像素读回验证。[Chromium X11 visual 选择](https://chromium.googlesource.com/chromium/src/+/main/ui/gfx/x/visual_manager.cc)
 - `libhybris-chromium-wayland-compositing.patch` 为 Chromium 进程内 GPU 打开原生 Wayland EGL 显示。ANGLE 将非空显示句柄标记为 GBM 时，应用显式启用的桥接会忽略该句柄，使用独立连接初始化 EGL，再通过原生窗口所属的 Wayland 连接提交缓冲区。通过 `chrome://gpu`、`android_wlegl` 缓冲区提交和 WebGL 1、2 像素读回验证。[Chromium Wayland EGL 输出](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc)
 
+## beta 的 Wine 扩展
+
+- [Winetricks 固定配方](https://github.com/Winetricks/winetricks/blob/cee3f9a8dccb085f0a432dfa27fc5a20064f2700/src/winetricks) 使用 LGPL-2.1-or-later。Winlator 根文件系统没有运行完整脚本的工具链。`scripts/build-wine-addons` 校验提交和文件哈希后只读取 `cjkfonts` 的 `fakechinese`、`fakejapanese`、`fakekorean`、`unifont` 四项依赖，生成 65 条映射。Android 将缺少的映射写入每个停止的前缀，保留用户原值。思源黑体 2.004R 采用 SIL OFL，GNU Unifont 13.0.06 使用带字体例外的 GPL。另三款字体取自 Debian 13，保留各包的 copyright 文件。
+- Wine 10.10 的 `mscoree` 和 `mshtml` 检测 [Wine Mono 10.1.0](https://dl.winehq.org/wine/wine-mono/10.1.0/) 和 [Wine Gecko 2.47.4](https://dl.winehq.org/wine/wine-gecko/2.47.4/)。Android 验证 APK 中共享包的长度与 SHA-256，用临时目录切换至 `/usr/share/wine`，由 Wine 自动发现双架构运行库。共享字体链接到 Wine 数据目录。许可与源码见 [wine-addons.txt](wine-addons.txt) 及 APK 内的 `assets/generated/winetricks/`。公开分发前须逐项核对许可证、署名和对应源码提供义务。
+- 其他运行库来自 [Winlator 11.3 的 wincomponents](https://github.com/brunodev85/winlator-app/tree/d8a1a25084afa1530e76cf2739b8aa730624b7f3/app/src/main/assets/wincomponents)。按 `revisions.env` 的文件名、长度及哈希下载或离线导入，按容器解包至系统目录和 WinSxS，并在下次启动时为对应 DLL 加入 `native,builtin` 加载顺序。第三方 Windows 二进制适用各自条款，APK 不包含这九个归档。离线包仅供有权使用这些组件的用户本地生成。设备测试用独立前缀验证回滚、注册表、GDI、MSHTML、Mono 和 VC100。
+
 ## beta 的 Winlator 运行时与窗口归属
 
 `revisions.env` 的 `WINLATOR_REV` 固定 Winlator 11.3 对应的 winlator-app 提交，另按路径、字节数和 SHA-256 锁定 `rootfs.tzst`、`rootfs_patches.tzst`、`box64/box64-0.4.4.tzst` 和 `container_pattern.tzst`。在线安装与 `scripts/pack-wine` 生成的离线包使用同一清单。Android 端校验各归档，在暂存目录解包并探测 Wine 10.10 版本，通过后才启用。对外分发离线包前须逐项核对 Wine、Box64、字体、7-Zip 等组件的再分发条款、许可文本及对应源码要求。

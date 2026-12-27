@@ -92,7 +92,7 @@ android {
         compose = true
         buildConfig = true
     }
-    androidResources.noCompress += "imgz"
+    androidResources.noCompress += listOf("imgz", "tzst")
     packaging {
         jniLibs.useLegacyPackaging = true
         listOf("tawcroot", "uml", "uml16k", "stub", "stub16k", "umnetx", "umlconsole", "virgl", "vulkan_freedreno", "waypipe").forEach {

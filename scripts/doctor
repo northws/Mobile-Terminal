@@ -8,7 +8,7 @@ require() {
     fi
 }
 [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || { echo "Build host must be Linux x86_64."; missing=1; }
-for tool in git java glslangValidator xz cargo rustup aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-strip \
+for tool in git java glslangValidator xz zstd dpkg-deb cargo rustup aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-strip \
     make patch pkg-config python3 e2fsck resize2fs unzip curl gzip losetup apt-get cpio bc meson ninja autoreconf libtool bison flex gperf patchelf wayland-scanner file \
     x86_64-w64-mingw32-gcc i686-w64-mingw32-gcc aarch64-linux-gnu-nm strip; do
     require "$tool"

@@ -34,7 +34,7 @@ internal fun WineInstall(error: String?, start: (Intent) -> Unit) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("安装 Wine", style = MaterialTheme.typography.headlineMedium)
-            Text("通过 Winlator 运行 Windows 应用，无需安装 Debian。下载约 78 MiB，建议为首个容器预留 1.5 GiB。")
+            Text("通过 Winlator 运行 Windows 应用，无需安装 Debian。下载约 78 MiB，建议为首个容器预留 2.5 GiB。自动安装 cjkfonts、Wine Mono 和 Gecko。")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = { start(Intent(TerminalService.INSTALL)) }) { Text("下载并安装") }
             OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("导入离线包 ZIP") }
@@ -43,7 +43,7 @@ internal fun WineInstall(error: String?, start: (Intent) -> Unit) {
 }
 
 @Composable
-internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifier: Modifier) {
+internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifier: Modifier, addons: () -> Unit) {
     val wine = service.wineSessions
     val config = wine.profile(wine.selected)
     var showConfig by rememberSaveable { mutableStateOf(false) }
@@ -88,6 +88,7 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                         }
                         TextButton(onClick = { showConfig = !showConfig }) { Text(if (showConfig) "收起设置" else "容器设置") }
                     }
+                    TextButton(onClick = addons) { Text("Wine 扩展 · Winetricks") }
                     if (showConfig) {
                         val editable = !wine.running(wine.selected) && !wine.stopping(wine.selected)
                         fun save(value: WineProfile) = wine.save(wine.selected, value)
@@ -146,13 +147,13 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                 Text(if (it == 100) "正在解包 GPU 组件" else "正在获取并校验 GPU 组件 · $it%")
                 LinearProgressIndicator(progress = { it / 100f }, modifier = Modifier.fillMaxWidth())
             }
-            Button(enabled = !wine.stopping(wine.selected), onClick = { importing = wine.selected; picker.launch(arrayOf("*/*")) }) {
+            Button(enabled = !wine.stopping(wine.selected) && !wine.installing(wine.selected), onClick = { importing = wine.selected; picker.launch(arrayOf("*/*")) }) {
                 Text("导入并运行 EXE 或 MSI")
             }
             HorizontalDivider()
             Text("应用", style = MaterialTheme.typography.titleMedium)
             for (name in listOf(null, WineSessions.SEVEN_ZIP, WineSessions.EXPLORER) + wine.shortcuts) {
-                OutlinedCard(onClick = { launch(name) }, enabled = !wine.stopping(wine.selected), modifier = Modifier.fillMaxWidth()) {
+                OutlinedCard(onClick = { launch(name) }, enabled = !wine.stopping(wine.selected) && !wine.installing(wine.selected), modifier = Modifier.fillMaxWidth()) {
                     Text(name ?: "记事本", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }

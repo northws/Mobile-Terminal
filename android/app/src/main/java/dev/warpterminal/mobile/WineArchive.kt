@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.currentCoroutineContext
@@ -15,6 +16,35 @@ internal class WineAsset(spec: String) {
     val name = path.substringAfterLast('/')
     val bytes = fields[1].toLong()
     private val digest = fields[2]
+
+    // The optional component picker accepts either one original .tzst or the complete
+    // pack-wine --addons ZIP. Skip only bounded, stored entries. Extract no ZIP paths.
+    suspend fun importAddon(input: InputStream, dir: File, progress: (Long) -> Unit) {
+        input.buffered().use { stream ->
+            stream.mark(4)
+            val zip = stream.read() == 0x50 && stream.read() == 0x4b
+            stream.reset()
+            if (!zip) return copy(stream, dir, progress)
+            ZipInputStream(stream).use { archive ->
+                val remaining = WineAddon.entries.mapNotNull { it.asset }.associateBy { it.name }.toMutableMap()
+                var found = false
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val entry = archive.nextEntry ?: break
+                    val part = remaining.remove(entry.name)
+                    require(part != null && entry.method == ZipEntry.STORED && entry.size == part.bytes) {
+                        "请选择匹配的 wine-addons.zip 或 $name"
+                    }
+                    if (entry.name == name) {
+                        copy(archive, dir, progress)
+                        found = true
+                    }
+                    archive.closeEntry()
+                }
+                require(found) { "离线包缺少 $name" }
+            }
+        }
+    }
 
     suspend fun copy(input: InputStream, dir: File, progress: (Long) -> Unit) {
         val sha = MessageDigest.getInstance("SHA-256")

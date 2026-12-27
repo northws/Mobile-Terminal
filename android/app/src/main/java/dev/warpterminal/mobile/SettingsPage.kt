@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 private enum class Section(val label: String, val icon: ImageVector) {
     Appearance("外观与输入", Icons.Default.Edit),
     Linux("运行环境", Icons.Default.Home),
+    Wine("Wine 扩展", Icons.Default.Build),
     Resources("资源与磁盘", Icons.Default.Build),
     Ports("端口映射", Icons.Default.Share),
     Gpu("图形与显示", Icons.Default.PlayArrow),
@@ -49,18 +50,20 @@ private fun Notice(text: String, error: Boolean = false) {
 @Composable
 internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanFailed: Boolean, retry: () -> Unit,
     appearance: Appearance, change: (Appearance) -> Unit, installGraphics: () -> Unit,
+    openWineAddons: Boolean, start: (android.content.Intent) -> Unit,
     installSudo: () -> Unit, shutdownUml: () -> Unit) {
     val backend = service.backendChoice
     val sections = Section.entries.filter {
         when (it) {
             Section.Resources, Section.Ports -> backend == LinuxBackendChoice.UML
+            Section.Wine -> backend == LinuxBackendChoice.WINE
             Section.Apps -> backend == LinuxBackendChoice.TAWCROOT
             Section.Gpu -> backend != null && backend != LinuxBackendChoice.WINE
             Section.Linux -> backend != null
             else -> true
         }
     }
-    var section by rememberSaveable { mutableStateOf(Section.Appearance) }
+    var section by rememberSaveable { mutableStateOf(if (openWineAddons) Section.Wine else Section.Appearance) }
     val current = section.takeIf { it in sections } ?: Section.Appearance
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -99,6 +102,7 @@ internal fun SettingsPage(service: TerminalService, apps: List<LinuxApp>?, scanF
                         when (current) {
                             Section.Appearance -> AppearanceControls(appearance, change)
                             Section.Linux -> EnvironmentSettings(service, installGraphics, installSudo, shutdownUml)
+                            Section.Wine -> WineAddonSettings(service, start)
                             Section.Resources -> ResourceSettings(service, shutdownUml)
                             Section.Ports -> PortSettings(service, shutdownUml)
                             Section.Gpu -> DisplaySettings(service, shutdownUml)
@@ -172,7 +176,7 @@ private fun EnvironmentSettings(service: TerminalService, installGraphics: () ->
             supportingContent = { Text("${uml.resources.cpus} 核 · ${uml.resources.memoryMiB} MiB · ${uml.resources.diskGiB} GiB 磁盘") })
         if (uml.running()) ShutdownAction(service, shutdownUml)
     } else if (service.backendChoice == LinuxBackendChoice.WINE) {
-        Notice("Wine 10.10 · Box64 0.4.4 · XWayland。切换到 Debian 后，Windows 应用继续在后台运行。")
+        Notice("Wine 10.10 · Box64 0.4.4 · XWayland 或原生 Wayland。切换到 Debian 后，Windows 应用继续在后台运行。")
     } else {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (service.needsSudo) OutlinedButton(onClick = installSudo, enabled = !service.installingSudo) {
