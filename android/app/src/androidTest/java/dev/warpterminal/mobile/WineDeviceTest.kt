@@ -41,7 +41,10 @@ class WineDeviceTest {
             withContext(Dispatchers.Main) { sessions.prepare(!native); sessions.activate() }
             val first = wine.container(1)
             val profile = WineProfile(if (native) WineDisplay.WAYLAND else WineDisplay.X11,
-                WineRenderer.VKD3D, sound = true, gamepad = true)
+                WineRenderer.VKD3D, sound = true, gamepad = true,
+                preset = args.getString("winePreset")?.let(WineBoxPreset::valueOf) ?: WineBoxPreset.INTERMEDIATE,
+                frameLimit = WineFrameLimit.FPS60,
+                memory = WineMemory.M512, hud = WineHud.FPS)
             val drive = File(first, "home/.wine/drive_c")
             val originals = listOf("system32", "syswow64").flatMap { arch ->
                 profile.dlls.map { File(drive, "windows/$arch/$it.dll") }

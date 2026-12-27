@@ -1,5 +1,38 @@
 # Mobile Terminal 验证记录
 
+## beta 的 Wine 窗口跟随与容器选项，2026-12-27 至 12-28
+
+本轮基于 v1.2.1 的 beta 分支。独立调试包 `dev.warpterminal.mobile.beta.preview`（Mobile Terminal (Test)）已覆盖安装。设备端 `base.apk` 和构建产物的 SHA-256 一致。两个离线包沿用上一轮版本，推送后分别核对 SHA-256。
+
+| 构建产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `build/mobile-terminal-arm64-wine-preview.apk` | 1,204,178,890 | `bd79e4776280f5a8cdc52cd1e479f48885f88961587e960d17000d2726207060` |
+
+### 主机和打包
+
+- WSL Debian 13 x86_64。使用锁定的 TAWC、Smithay、Wine 10.10 源码重建合成器和 Wine 显示驱动。复用前次 XWayland、Android 依赖和 UML 生产镜像。检查三份新补丁可反向应用。`scripts/doctor` 确认主机构建依赖齐全，设备连接使用 Windows 无线 ADB。
+- `scripts/test-host` 通过，含 7 项 Rust、PTY、Wayland、VA-API 和 Vulkan 等测试。私有 Xvfb 挂载下补跑 XCB 像素测试，Windows Node.js 补跑 Electron 退出和 Chromium 计数器，均通过。完整 APK 清理构建后，75 项 JVM 测试全部通过，含五字段旧容器迁移、3,600 种新增选项组合和环境变量验证。两个 MinGW 目标均通过 `-Wall -Werror` 编译。
+- `-PwarpIsolatedTest=true` 构建，APK v2 调试签名、16 KiB 对齐、版本清单和 `scripts/verify-uml-apk.py --release` 校验通过，含 9 个 UML 程序及 1,081,765,030 字节的压缩磁盘。未测试模拟器，未发布正式签名包。
+
+### ARM64 真机
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Adreno 840，Android 17 / API 37，4 KiB 页）。以下测试在同一完整预览包上通过 AndroidJUnitRunner 执行，使用独立临时容器。脚本参数见 [README](../README.md#wine-离线包和设备测试)。
+
+| 用例 | XWayland | 原生 Wayland |
+| --- | --- | --- |
+| 64 位 `WineResizeTest` | 通过，8.736 秒 | 通过，8.470 秒 |
+| 32 位 `WineResizeTest` | 通过，10.056 秒 | 通过，13.599 秒 |
+| 64 位 `WineDeviceTest`，均衡 | 通过，16.321 秒 | 通过，15.063 秒 |
+| 32 位 `WineDeviceTest`，均衡 | 通过，21.087 秒 | 通过，17.412 秒 |
+| `WineSessionTest`，多窗口 | 通过，39.449 秒 | 首轮等待新窗口 40 秒超时，复测连续通过，44.406 秒、51.099 秒 |
+
+- 混合后端双容器用例通过，39.919 秒。窗口用例检查三个记事本主窗口的归属、保存提示取消、D 盘写入、中文输入、7-Zip、导入 EXE 和文件管理器。
+- 修复前 XWayland 的 Win32 窗口停在 420 × 300。修复后，显示表面从 1000 × 730 变为 1500 × 940 再到 810 × 1030 时，系统密度 2.625 下对应外框 381 × 278、571 × 358、309 × 392。两个后端均检查 100%、150%、连续八次改变大小、以 125% 重新绑定、恢复系统缩放、标签与 PID 不变。Win32 客户区和 PixelCopy 四处采样均符合预期，鼠标事件命中右下角标记。
+- 在系统桌面实际拖小容器 2 的 XWayland 记事本自由窗口，编辑区、滚动条、状态栏随窗口边界移动。用悬浮菜单临时切到 150%，拖回大窗口，确认仍选中 150%。恢复容器默认比例后正常关闭空白记事本。卸载本轮隔离 QA 包，删除测试 ZIP 和探针，保留预览包数据。
+- 组件测试从 DXGI 读到 512 MiB 显存报告值，并核对 Windows 进程内的帧率上限 60 和 `DXVK_HUD=fps`。完成每组 2,048 次 D3D11 读回、50 帧呈现、D3D12 队列、音频数据、合成 XInput 和 DLL 恢复检查。没有测量实际游戏帧率、HUD 可读性、实体手柄或扬声器听感。
+- 另在 64 位 XWayland 上逐档测试，默认和性能一次通过。稳定预设的手柄探针、兼容预设的音频探针首轮各超时一次，同一 APK 复测分别在 16.648 秒和 14.991 秒通过。超时时曾观察到 Box64 子进程处于停止状态，原因尚未确定。原生 Wayland 多窗口首次等待超时也需继续观察。
+- XWayland 的虚拟屏幕按设备长边覆盖两个方向，依赖显示模式枚举的独占全屏游戏可能看到正方形分辨率。固定尺寸窗口、外接屏、折叠屏、多窗口同时使用不同缩放和 Android 系统分屏手势仍待验证。
+
 ## beta 的 Wine 双后端和 GPU，2026-12-27
 
 在 v1.2.1 的 Wine 第三环境上增加原生 Wayland、容器显卡与输入选项。以下记录对应独立调试包 `dev.warpterminal.mobile.beta.preview`，桌面名 Mobile Terminal (Test)。

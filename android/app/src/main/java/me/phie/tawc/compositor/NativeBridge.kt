@@ -33,8 +33,9 @@ internal object NativeBridge {
     external fun nativeReserveLaunchHost(id: String, desktopId: String, pointer: Int): String?
     external fun nativeUpdateLaunch(id: String, sid: Int, exited: Boolean)
     external fun nativeReleaseLaunchHost(id: String)
-    external fun nativeRegisterActivitySurface(id: String, surface: Surface, width: Int, height: Int, bufferScale: Int)
-    external fun nativeOnActivitySurfaceChanged(id: String, width: Int, height: Int)
+    external fun nativeRegisterActivitySurface(id: String, surface: Surface, width: Int, height: Int,
+        bufferScale: Int, layoutScale: Float)
+    external fun nativeOnActivitySurfaceChanged(id: String, width: Int, height: Int, layoutScale: Float)
     external fun nativeSetBufferScale(id: String, scale: Int)
     external fun nativeSetOutputRefreshRate(mhz: Int)
     external fun nativeOnActivitySurfaceDestroyed(id: String)

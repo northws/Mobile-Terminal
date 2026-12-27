@@ -43,6 +43,15 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         }
     }
     private var ready = false
+    var wineScale = WineScale.SYSTEM
+        set(value) {
+            if (field == value) return
+            field = value
+            if (ready && NativeBridge.isAttached(this)) {
+                removeCallbacks(resize)
+                post(resize)
+            }
+        }
     var rasterScale = 0
         set(value) {
             if (field == value) return
@@ -67,7 +76,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
 
     private val resize = Runnable {
         if (ready && NativeBridge.isAttached(this)) {
-            NativeBridge.nativeOnActivitySurfaceChanged(windowId, surfaceWidth, surfaceHeight)
+            NativeBridge.nativeOnActivitySurfaceChanged(windowId, surfaceWidth, surfaceHeight, wineScale.factor)
         }
     }
     private var input: TawcInputConnection? = null
@@ -176,7 +185,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
         } else {
             ready = true
             NativeBridge.attach(this)
-            NativeBridge.nativeRegisterActivitySurface(windowId, holder.surface, width, height, rasterScale)
+            NativeBridge.nativeRegisterActivitySurface(windowId, holder.surface, width, height, rasterScale, wineScale.factor)
             updateFocus()
         }
     }

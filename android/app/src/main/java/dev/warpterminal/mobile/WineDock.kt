@@ -8,6 +8,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,49 +68,6 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                 for (id in 1..wine.count) FilterChip(wine.selected == id, { wine.choose(id) }, { Text("容器 $id") })
                 TextButton(onClick = { wine.choose(wine.count + 1) }) { Text("新建容器") }
             }
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("容器 ${wine.selected}", style = MaterialTheme.typography.titleMedium)
-                            Text("${config.display.label} · ${config.renderer.label}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        TextButton(onClick = { showConfig = !showConfig }) { Text(if (showConfig) "收起设置" else "容器设置") }
-                    }
-                    if (showConfig) {
-                        val editable = !wine.running(wine.selected) && !wine.stopping(wine.selected)
-                        fun save(value: WineProfile) = wine.save(wine.selected, value)
-                        HorizontalDivider()
-                        if (!editable) Text("请先关闭窗口并结束容器，再修改设置。")
-                        Text("显示后端", style = MaterialTheme.typography.labelLarge)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (display in WineDisplay.entries) FilterChip(config.display == display,
-                                { save(config.copy(display = display)) }, { Text(display.label) }, enabled = editable)
-                        }
-                        Text("Direct3D 渲染", style = MaterialTheme.typography.labelLarge)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (renderer in WineRenderer.entries) FilterChip(config.renderer == renderer,
-                                { save(config.copy(renderer = renderer)) }, { Text(renderer.label) },
-                                enabled = editable && (renderer == WineRenderer.BUILTIN || wine.gpuReady))
-                        }
-                        Text("DXVK 2.4.1 用于 Direct3D 8–11，VKD3D 2.14.1 增加 Direct3D 12 支持。Turnip 26.3.2 需要兼容的 Adreno GPU。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!wine.gpuReady && wine.gpuProgress == null) {
-                            OutlinedButton(onClick = { start(Intent(TerminalService.WINE_GPU)) }) { Text("下载 GPU 组件 · 6.4 MiB") }
-                            TextButton(onClick = { gpuPicker.launch(arrayOf("*/*")) }) { Text("导入 GPU 离线包 ZIP") }
-                        }
-                        WineToggle("播放 Windows 音频", config.sound, editable) { save(config.copy(sound = it)) }
-                        WineToggle("外接手柄 · XInput", config.gamepad, editable) { save(config.copy(gamepad = it)) }
-                        if (config.display == WineDisplay.X11) {
-                            WineToggle("中文输入 · Unicode 转发", config.chinese, editable) { save(config.copy(chinese = it)) }
-                        } else Text("中文输入由 Wayland 输入法协议处理。", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            wine.gpuProgress?.let {
-                Text(if (it == 100) "正在解包 GPU 组件" else "正在获取并校验 GPU 组件 · $it%")
-                LinearProgressIndicator(progress = { it / 100f }, modifier = Modifier.fillMaxWidth())
-            }
             if (wine.running(wine.selected)) {
                 val windows = service.graphics.tabs.count { it.wineContainer == wine.selected && it.error == null }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -116,10 +77,78 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                     }
                 }
             }
+            wine.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("容器 ${wine.selected}", style = MaterialTheme.typography.titleMedium)
+                            Text("${config.display.label} · ${config.scale.label} · ${config.renderer.label}",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { showConfig = !showConfig }) { Text(if (showConfig) "收起设置" else "容器设置") }
+                    }
+                    if (showConfig) {
+                        val editable = !wine.running(wine.selected) && !wine.stopping(wine.selected)
+                        fun save(value: WineProfile) = wine.save(wine.selected, value)
+                        HorizontalDivider()
+                        if (!editable) WineHint("关闭所有窗口并结束容器后可修改设置。运行时可从悬浮菜单调整当前窗口的缩放。")
+                        WineGroup("窗口与显示")
+                        WineChoice("显示后端", config.display, WineDisplay.entries, editable, { it.label }) {
+                            save(config.copy(display = it))
+                        }
+                        WineChoice("窗口缩放", config.scale, WineScale.entries, editable, { it.label }) {
+                            save(config.copy(scale = it))
+                        }
+                        WineHint("窗口随 Android 可用空间调整。比例越小，能显示的内容越多。100% 按屏幕像素显示。")
+                        HorizontalDivider()
+                        WineGroup("图形")
+                        WineChoice("Direct3D 渲染", config.renderer, WineRenderer.entries, editable,
+                            { it.label }, { it == WineRenderer.BUILTIN || wine.gpuReady }) {
+                            save(config.copy(renderer = it))
+                        }
+                        Text("DXVK 2.4.1 用于 Direct3D 8–11，VKD3D 2.14.1 增加 Direct3D 12 支持。Turnip 26.3.2 需要兼容的 Adreno GPU。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!wine.gpuReady && wine.gpuProgress == null) {
+                            OutlinedButton(onClick = { start(Intent(TerminalService.WINE_GPU)) }) { Text("下载 GPU 组件 · 6.4 MiB") }
+                            TextButton(onClick = { gpuPicker.launch(arrayOf("*/*")) }) { Text("导入 GPU 离线包 ZIP") }
+                        }
+                        if (config.gpu) {
+                            WineChoice("DXVK 帧率上限", config.frameLimit, WineFrameLimit.entries, editable, { it.label }) {
+                                save(config.copy(frameLimit = it))
+                            }
+                            WineChoice("报告显存上限", config.memory, WineMemory.entries, editable, { it.label }) {
+                                save(config.copy(memory = it))
+                            }
+                            WineChoice("DXVK 性能叠层", config.hud, WineHud.entries, editable, { it.label }) {
+                                save(config.copy(hud = it))
+                            }
+                            WineHint("这些选项用于 DXVK。显存上限只影响应用读到的数值，不会预留设备内存。")
+                        }
+                        HorizontalDivider()
+                        WineGroup("运行与输入")
+                        WineChoice("Box64 预设", config.preset, WineBoxPreset.entries, editable, { it.label }) {
+                            save(config.copy(preset = it))
+                        }
+                        WineHint("性能预设可能导致部分应用异常。遇到闪退时可切回默认或尝试稳定预设。")
+                        WineToggle("播放 Windows 音频", config.sound, editable) { save(config.copy(sound = it)) }
+                        WineToggle("外接手柄 · XInput", config.gamepad, editable) { save(config.copy(gamepad = it)) }
+                        if (config.display == WineDisplay.X11) {
+                            WineToggle("中文输入 · Unicode 转发", config.chinese, editable) { save(config.copy(chinese = it)) }
+                        } else WineHint("中文输入由 Wayland 输入法协议处理。")
+                        TextButton(onClick = { save(WineProfile()) }, enabled = editable && config != WineProfile()) {
+                            Text("恢复此容器的默认设置")
+                        }
+                    }
+                }
+            }
+            wine.gpuProgress?.let {
+                Text(if (it == 100) "正在解包 GPU 组件" else "正在获取并校验 GPU 组件 · $it%")
+                LinearProgressIndicator(progress = { it / 100f }, modifier = Modifier.fillMaxWidth())
+            }
             Button(enabled = !wine.stopping(wine.selected), onClick = { importing = wine.selected; picker.launch(arrayOf("*/*")) }) {
                 Text("导入并运行 EXE 或 MSI")
             }
-            wine.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
             HorizontalDivider()
             Text("应用", style = MaterialTheme.typography.titleMedium)
             for (name in listOf(null, WineSessions.SEVEN_ZIP, WineSessions.EXPLORER) + wine.shortcuts) {
@@ -129,6 +158,38 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
             }
             Text("从顶部“文件”菜单导入的文件位于 D 盘的 Downloads 文件夹。各容器共用 D 盘，请只运行可信程序。",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun WineGroup(title: String) {
+    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun WineHint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun <T> WineChoice(title: String, value: T, options: List<T>, enabled: Boolean,
+    label: (T) -> String, available: (T) -> Boolean = { true }, select: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f))
+        Box {
+            TextButton(onClick = { open = true }, enabled = enabled) {
+                Text(label(value))
+                Icon(Icons.Default.ArrowDropDown, contentDescription = title)
+            }
+            DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+                for (item in options) DropdownMenuItem(
+                    text = { Text(label(item)) }, enabled = available(item),
+                    trailingIcon = { if (value == item) Icon(Icons.Default.Check, contentDescription = "已选择") },
+                    onClick = { open = false; select(item) },
+                )
+            }
         }
     }
 }

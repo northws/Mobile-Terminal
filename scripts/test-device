@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] ||
-        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu)$ ]] ||
+        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|resize|wayland-resize)$ ]] ||
         [[ ${1:-} == --uml && $# -eq 2 && ! $2 =~ ^--(docker-via-adb|docker-hello|gpu|vulkan|turnip|media)$ ]]; then
-    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
+    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --resize | --wayland-resize] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -59,12 +59,16 @@ if [[ ${1:-} == --wine ]]; then
         gpu=${WARP_WINE_GPU_ZIP:-$artifacts/wine-gpu.zip}
         if [[ ! -f $gpu && -z ${WARP_WINE_GPU_ZIP:-} ]]; then bash "$root/scripts/pack-wine" --gpu; fi
         push_probe "$gpu" wine-gpu-test.zip
+        args=(-e wineGpu true -e winePreset "${WARP_WINE_TEST_PRESET:-INTERMEDIATE}" -e class dev.warpterminal.mobile.WineDeviceTest)
+    elif [[ ${2:-} == --resize || ${2:-} == --wayland-resize ]]; then
+        args=(-e wineResize true -e class dev.warpterminal.mobile.WineResizeTest)
+    fi
+    if [[ ${2:-} == *gpu || ${2:-} == *resize ]]; then
         arch=${WARP_WINE_TEST_ARCH:-x86_64}
         [[ $arch == x86_64 || $arch == i686 ]] || { echo 'Expected x86_64 or i686' >&2; exit 2; }
         "$arch-w64-mingw32-gcc" -Wall -Werror -Os -s "$root/scripts/test-wine.c" -o "$artifacts/mt-test.exe" \
-            -ld3d11 -ld3d12 -ldxguid -lxinput -lwinmm
+            -ld3d11 -ld3d12 -ldxguid -lxinput -lwinmm -lgdi32
         push_probe "$artifacts/mt-test.exe" mt-test.exe
-        args=(-e wineGpu true -e class dev.warpterminal.mobile.WineDeviceTest)
     fi
     if [[ ${2:-} == --wayland* ]]; then args+=(-e nativeWine true); fi
     if [[ ${2:-} == --mixed ]]; then args+=(-e mixedWine true); fi

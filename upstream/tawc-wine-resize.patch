@@ -1,0 +1,281 @@
+--- a/compositor/src/lib.rs
++++ b/compositor/src/lib.rs
+@@ -472,6 +472,7 @@
+     width: i32,
+     height: i32,
+     buffer_scale: i32,
++    layout_scale: f32,
+ ) {
+     cache_jni_globals(&mut env);
+     let activity_id = jstring_to_id(&mut env, activity_id);
+@@ -495,6 +496,7 @@
+         width: w,
+         height: h,
+         buffer_scale,
++        layout_scale: window_scale(layout_scale),
+     });
+ }
+ 
+@@ -505,10 +507,13 @@
+     activity_id: JString,
+     width: i32,
+     height: i32,
++    layout_scale: f32,
+ ) {
+     let activity_id = jstring_to_id(&mut env, activity_id);
+     info!("nativeOnActivitySurfaceChanged({}): {}x{}", activity_id, width, height);
+-    host::send_surface_event(SurfaceEvent::SurfaceChanged { activity_id, width, height });
++    host::send_surface_event(SurfaceEvent::SurfaceChanged {
++        activity_id, width, height, layout_scale: window_scale(layout_scale),
++    });
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -633,7 +638,7 @@
+     let time = event_time as u32;
+     let event = match action {
+         ACTION_DOWN | ACTION_POINTER_DOWN => input::TouchEvent::Down { id: pointer_id, x, y, time, activity_id },
+-        ACTION_MOVE => input::TouchEvent::Motion { id: pointer_id, x, y, time },
++        ACTION_MOVE => input::TouchEvent::Motion { id: pointer_id, x, y, time, activity_id },
+         ACTION_UP | ACTION_POINTER_UP => input::TouchEvent::Up { id: pointer_id, time },
+         _ => return,
+     };
+@@ -1492,6 +1497,10 @@
+ const MIN_OUTPUT_SCALE: f64 = 0.5;
+ const MAX_OUTPUT_SCALE: f64 = 4.0;
+ 
++fn window_scale(scale: f32) -> Option<OutputScale> {
++    (1.0..=4.0).contains(&scale).then(|| OutputScale::new(scale as f64))
++}
++
+ fn sanitize_output_scale(scale: f64) -> Option<f64> {
+     if !scale.is_finite() {
+         return None;
+--- a/compositor/src/render.rs
++++ b/compositor/src/render.rs
+@@ -528,7 +528,7 @@
+     }
+     match buffer_type(buffer) {
+         Some(BufferType::Shm) => {
+-            (SurfaceKind::Shm, false)
++            (SurfaceKind::Shm, smithay::backend::renderer::buffer_has_alpha(buffer) == Some(false))
+         }
+         _ => (SurfaceKind::Shm, false),
+     }
+@@ -697,7 +697,7 @@
+         .expect("render_frame called for host without EGLSurface");
+ 
+     let output_size = host.physical_size;
+-    let scale = state.output_scale;
++    let scale = host.layout_scale.unwrap_or(state.output_scale);
+     let screen_w = output_size.w;
+     let screen_h = output_size.h;
+ 
+--- a/compositor/src/host.rs
++++ b/compositor/src/host.rs
+@@ -47,6 +47,9 @@
+     /// Physical dimensions of the SurfaceView in pixels.
+     pub physical_size: Size<i32, Physical>,
+ 
++    /// Optional per-window layout density. Raster limits remain independent.
++    pub layout_scale: Option<OutputScale>,
++
+     /// Logical dimensions sent to clients in `xdg_toplevel.configure`
+     /// (= physical_size / output_scale, rounded to logical pixels).
+     pub logical_size: (i32, i32),
+@@ -86,6 +89,7 @@
+             requested_scale: None,
+             egl_surface: None,
+             physical_size: Size::from((w, h)),
++            layout_scale: None,
+             logical_size: scale.logical_size(w, h),
+             foreground: false,
+             fullscreen: false,
+@@ -128,7 +132,7 @@
+     }
+ 
+     pub fn update_scale(&mut self, scale: OutputScale) {
+-        self.logical_size = scale.logical_size(self.physical_size.w, self.physical_size.h);
++        self.logical_size = self.layout_scale.unwrap_or(scale).logical_size(self.physical_size.w, self.physical_size.h);
+     }
+ }
+ 
+@@ -163,6 +167,7 @@
+         width: i32,
+         height: i32,
+         buffer_scale: i32,
++        layout_scale: Option<OutputScale>,
+     },
+     /// `surfaceChanged` for an already-bound host: dimensions changed.
+     /// `EGLSurface` does not need to be recreated — `eglSwapBuffers` picks up
+@@ -171,6 +176,7 @@
+         activity_id: ActivityId,
+         width: i32,
+         height: i32,
++        layout_scale: Option<OutputScale>,
+     },
+     /// `surfaceDestroyed`. Drop the EGLSurface and ANativeWindow but keep
+     /// the host record alive (Activity still exists, may rebind).
+--- a/compositor/src/event_loop.rs
++++ b/compositor/src/event_loop.rs
+@@ -785,7 +785,12 @@
+             ChannelEvent::Msg(e) => e,
+             ChannelEvent::Closed => return,
+         };
+-        let scale = data.output_scale;
++        let scale = match &evt {
++            TouchEvent::Down { activity_id, .. } | TouchEvent::Motion { activity_id, .. } => {
++                data.layout_scale(activity_id)
++            }
++            TouchEvent::Up { .. } => data.output_scale,
++        };
+         let to_screen = |x: f32, y: f32| -> Point<f64, Logical> {
+             (scale.logical_coord(x as f64), scale.logical_coord(y as f64)).into()
+         };
+@@ -832,7 +837,7 @@
+             return;
+         }
+ 
+-        let scale = data.output_scale;
++        let scale = data.layout_scale(&activity_id);
+ 
+         match evt {
+             PointerEvent::Motion { x, y, time, .. } => {
+@@ -1494,9 +1499,9 @@
+     evt: SurfaceEvent,
+ ) {
+     match evt {
+-        SurfaceEvent::Register { activity_id, native_window, width, height, buffer_scale } => {
++        SurfaceEvent::Register { activity_id, native_window, width, height, buffer_scale, layout_scale } => {
+             let nw = native_window as *mut c_void;
+-            let scale = data.output_scale;
++            let scale = layout_scale.unwrap_or(data.output_scale);
+             // If this Activity already has a host, replace its native_window
+             // (Activity recreated, e.g. after rotation). Otherwise create a
+             // fresh host record.
+@@ -1516,6 +1521,7 @@
+             let fullscreen = data.host_fullscreen(&activity_id);
+             let foreground = data.desktop.foreground_host() == Some(&activity_id);
+             if let Some(host) = data.hosts.get_mut(&activity_id) {
++                host.layout_scale = layout_scale;
+                 host.fullscreen = fullscreen;
+                 host.foreground = foreground;
+                 host.requested_scale = (2..scale.integer_fallback()).contains(&buffer_scale)
+@@ -1538,13 +1544,15 @@
+                 data.needs_render = false;
+             }
+         }
+-        SurfaceEvent::SurfaceChanged { activity_id, width, height } => {
+-            let scale = data.output_scale;
++        SurfaceEvent::SurfaceChanged { activity_id, width, height, layout_scale } => {
+             if let Some(host) = data.hosts.get_mut(&activity_id) {
+-                if host.physical_size.w == width && host.physical_size.h == height {
++                if host.physical_size.w == width && host.physical_size.h == height
++                    && host.layout_scale == layout_scale
++                {
+                     return;
+                 }
+-                host.update_size(width, height, scale);
++                host.layout_scale = layout_scale;
++                host.update_size(width, height, layout_scale.unwrap_or(data.output_scale));
+             } else {
+                 info!("SurfaceChanged for unknown host {}", activity_id);
+                 return;
+--- a/compositor/src/compositor.rs
++++ b/compositor/src/compositor.rs
+@@ -547,7 +547,7 @@
+             (w, h) = (1, 1);
+         }
+         self.output_physical_size = (w, h);
+-        self.output_logical_size = self.output_scale.logical_size(w, h);
++        self.output_logical_size = self.primary_scale().logical_size(w, h);
+         let previous = self.output.current_mode();
+         let mode = smithay::output::Mode {
+             size: (w, h).into(),
+@@ -635,12 +635,12 @@
+     pub fn send_surface_scale(&self, surface: &WlSurface) {
+         let host = self.desktop.assigned_host(surface).cloned()
+             .or_else(|| self.desktop.host_for_surface(surface));
+-        let limit = host.as_ref().or(self.advertised_output_host.as_ref())
+-            .and_then(|id| self.hosts.get(id))
+-            .and_then(|host| host.buffer_scale);
+-        let scale = match limit {
+-            Some(limit) => OutputScale::new(self.output_scale.fractional().min(f64::from(limit))),
+-            None => self.output_scale,
++        let host = host.as_ref().or(self.advertised_output_host.as_ref())
++            .and_then(|id| self.hosts.get(id));
++        let scale = host.and_then(|h| h.layout_scale).unwrap_or(self.output_scale);
++        let scale = match host.and_then(|h| h.buffer_scale) {
++            Some(limit) => OutputScale::new(scale.fractional().min(f64::from(limit))),
++            None => scale,
+         };
+         compositor::with_states(surface, |data| {
+             compositor::send_surface_state(
+@@ -655,7 +655,19 @@
+         });
+     }
+ 
++    pub fn layout_scale(&self, host_id: &ActivityId) -> OutputScale {
++        self.hosts.get(host_id).and_then(|host| host.layout_scale).unwrap_or(self.output_scale)
++    }
++
++    fn primary_scale(&self) -> OutputScale {
++        self.advertised_output_host.as_ref().map_or(self.output_scale, |id| self.layout_scale(id))
++    }
++
+     pub fn advertised_scale(&self) -> smithay::output::Scale {
++        let primary = self.primary_scale();
++        if primary != self.output_scale {
++            return primary.smithay_scale();
++        }
+         let native = self.output_scale.integer_fallback();
+         let max_scale = self.hosts.values().filter(|host| host.egl_surface.is_some())
+             .map(|host| host.buffer_scale.unwrap_or(native)).max().unwrap_or(native);
+@@ -758,8 +770,8 @@
+             return;
+         };
+         let size = host.physical_size;
+-        self.set_output_mode((size.w, size.h));
+         self.advertised_output_host = Some(host_id.clone());
++        self.set_output_mode((size.w, size.h));
+     }
+ 
+     pub fn sync_advertised_output_to_host_if_visible(&mut self, host_id: &ActivityId) {
+--- a/compositor/src/input.rs
++++ b/compositor/src/input.rs
+@@ -21,7 +21,7 @@
+ pub enum TouchEvent {
+     Down { id: i32, x: f32, y: f32, time: u32, activity_id: ActivityId },
+     /// Slots keep the host and window they went down on.
+-    Motion { id: i32, x: f32, y: f32, time: u32 },
++    Motion { id: i32, x: f32, y: f32, time: u32, activity_id: ActivityId },
+     Up { id: i32, time: u32 },
+ }
+ 
+--- a/compositor/src/xwayland.rs
++++ b/compositor/src/xwayland.rs
+@@ -723,10 +723,20 @@
+         }
+     }
+ 
+-    fn maximize_request(&mut self, _xwm: XwmId, _window: X11Surface) {}
+-    fn unmaximize_request(&mut self, _xwm: XwmId, _window: X11Surface) {}
+-    fn fullscreen_request(&mut self, _xwm: XwmId, _window: X11Surface) {}
+-    fn unfullscreen_request(&mut self, _xwm: XwmId, _window: X11Surface) {}
++    // Host geometry is already authoritative. Confirm EWMH changes so Wine
++    // can process subsequent ConfigureNotify events, without resizing the host.
++    fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
++        let _ = window.set_maximized(true);
++    }
++    fn unmaximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
++        let _ = window.set_maximized(false);
++    }
++    fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
++        let _ = window.set_fullscreen(true);
++    }
++    fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
++        let _ = window.set_fullscreen(false);
++    }
+     fn resize_request(
+         &mut self,
+         _xwm: XwmId,

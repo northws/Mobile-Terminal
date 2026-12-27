@@ -69,8 +69,10 @@ internal class WineRuntime(
         clean(temp)
         check(temp.mkdirs())
         context.assets.open("generated/wine-tools.tar").use { extractLinuxTar(it, temp) }
+        File(temp, "mt-box64rc").writeText(WineBoxPreset.serviceDefaults)
         replaceFile(File(temp, "winewayland.so"), unix)
         replaceFile(File(temp, "winevulkan.so"), File(unix.parentFile, "winevulkan.so"))
+        replaceFile(File(temp, "winex11.so"), File(unix.parentFile, "winex11.so"))
         for ((arch, dir) in listOf("x86_64" to "system32", "i386" to "syswow64")) {
             replaceFile(File(temp, "$dir/winewayland.drv"), File(root, "opt/wine/lib/wine/$arch-windows/winewayland.drv"))
         }
@@ -283,6 +285,16 @@ internal class WineRuntime(
                 "WINEDEBUG" to "-all",
             ))
             environment().putAll((profile ?: WineProfile(sound = false)).environment())
+            if (profile?.display == WineDisplay.X11) {
+                // XWayland shares one rotating output. A container may have other windows
+                // larger than the focused one, including a 100% view in the other orientation.
+                val metrics = context.resources.displayMetrics
+                val edge = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val bounds = context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+                    maxOf(bounds.width(), bounds.height())
+                } else maxOf(metrics.widthPixels, metrics.heightPixels)
+                environment()["WINE_TAWC_MAX_EDGE"] = edge.coerceIn(1024, 8192).toString()
+            }
         }
     }
 }

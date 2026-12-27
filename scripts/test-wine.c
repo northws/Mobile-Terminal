@@ -19,6 +19,18 @@ static int gpu11(void)
     HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &dev, NULL, &ctx);
     printf("device11=%lx\n", hr);
     if (FAILED(hr)) return 11;
+    IDXGIDevice *dxgi = NULL;
+    IDXGIAdapter *adapter = NULL;
+    DXGI_ADAPTER_DESC info;
+    char config[512], hud[32];
+    if (FAILED(ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice, (void **)&dxgi)) ||
+        FAILED(IDXGIDevice_GetAdapter(dxgi, &adapter)) || FAILED(IDXGIAdapter_GetDesc(adapter, &info))) return 17;
+    IDXGIAdapter_Release(adapter);
+    IDXGIDevice_Release(dxgi);
+    if (info.DedicatedVideoMemory != 512u * 1024 * 1024) return 18;
+    DWORD len = GetEnvironmentVariableA("DXVK_CONFIG", config, sizeof(config));
+    if (!len || len >= sizeof(config) || !strstr(config, "dxgi.maxFrameRate = 60") ||
+        GetEnvironmentVariableA("DXVK_HUD", hud, sizeof(hud)) != 3 || strcmp(hud, "fps")) return 19;
     if (FAILED(ID3D11Device_CreateTexture2D(dev, &desc, NULL, &target))) return 12;
     if (FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)target, NULL, &view))) return 13;
     desc.Usage = D3D11_USAGE_STAGING;
@@ -113,6 +125,55 @@ static int audio(void)
     waveOutClose(handle);
     return (header.dwFlags & WHDR_DONE) ? 0 : 34;
 }
+static LRESULT CALLBACK resize_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (msg == WM_LBUTTONDOWN) {
+        RECT client;
+        GetClientRect(hwnd, &client);
+        printf("click %d\n", LOWORD(lparam) >= client.right * 3 / 4 && HIWORD(lparam) >= client.bottom * 3 / 4);
+        fflush(stdout);
+        return 0;
+    }
+    if (msg == WM_SIZE) {
+        RECT rect, client;
+        GetWindowRect(hwnd, &rect);
+        GetClientRect(hwnd, &client);
+        printf("size %ld %ld %ld %ld\n", rect.right - rect.left, rect.bottom - rect.top, client.right, client.bottom);
+        printf("screen %d %d max %d %d\n", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+            GetSystemMetrics(SM_CXMAXTRACK), GetSystemMetrics(SM_CYMAXTRACK));
+        fflush(stdout);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rect;
+        GetClientRect(hwnd, &rect);
+        FillRect(dc, &rect, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        rect.left = rect.right * 3 / 4;
+        rect.top = rect.bottom * 3 / 4;
+        FillRect(dc, &rect, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+static int resize_window(void)
+{
+    WNDCLASSW wc = { .lpfnWndProc=resize_proc, .hInstance=GetModuleHandleW(NULL), .lpszClassName=L"WineResize" };
+    if (!RegisterClassW(&wc)) return 70;
+    HWND window = CreateWindowW(wc.lpszClassName, L"Resize test", WS_OVERLAPPEDWINDOW,
+                                 0, 0, 420, 300, NULL, NULL, wc.hInstance, NULL);
+    if (!window) return 71;
+    ShowWindow(window, SW_SHOWNORMAL);
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) DispatchMessageW(&msg);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
@@ -120,6 +181,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "present")) return present();
     if (!strcmp(argv[1], "gpu11")) return gpu11();
     if (!strcmp(argv[1], "gpu12")) return gpu12();
+    if (!strcmp(argv[1], "resize")) return resize_window();
     XINPUT_STATE state = {0};
     DWORD result = XInputGetState(0, &state);
     printf("pad=%lu mask=%x\n", result, state.Gamepad.wButtons);

@@ -8,7 +8,7 @@ aarch64-linux-gnu-gcc -Wall -Wextra -Werror -fPIC -O2 -shared -Wl,-z,max-page-si
 # Keep the user driver and Vulkan bridge on Winlator's Wine Unix ABI.
 work="${WARP_WINE_BUILD:-$artifacts/wine-$WINE_VERSION}"
 src="$work/wine-$WINE_VERSION"
-mkdir -p "$work/build"
+mkdir -p "$work/build-x"
 cd "$work"
 tarball="wine-$WINE_VERSION.tar.xz"
 if ! echo "$WINE_SOURCE_SHA256  $tarball" | sha256sum --check --status 2>/dev/null; then
@@ -17,25 +17,26 @@ if ! echo "$WINE_SOURCE_SHA256  $tarball" | sha256sum --check --status 2>/dev/nu
     mv "$tarball.part" "$tarball"
 fi
 [[ -x "$src/configure" ]] || tar xf "$tarball"
-for change in wine-wayland-clipboard wine-wayland-parent wine-vulkan-present; do
+for change in wine-wayland-clipboard wine-wayland-parent wine-vulkan-present wine-x11-resize; do
     diff="$root/upstream/$change.patch"
     if ! patch --dry-run --batch --force --reverse --fuzz=0 -d "$src" -p1 < "$diff" >/dev/null; then
         patch --batch --forward --fuzz=0 -d "$src" -p1 < "$diff"
     fi
 done
 (
-    cd build
+    cd build-x
     if [[ ! -f Makefile ]]; then
-        "$src/configure" --enable-archs=x86_64,i386 --without-x --with-wayland --disable-tests
+        "$src/configure" --enable-archs=x86_64,i386 --with-x --without-xinerama --with-wayland --disable-tests
     fi
-    make -j"${WARP_JOBS:-8}" dlls/winewayland.drv/all dlls/winevulkan/winevulkan.so
+    make -j"${WARP_JOBS:-8}" dlls/winewayland.drv/all dlls/winevulkan/winevulkan.so dlls/winex11.drv/winex11.so
 )
-driver=build/dlls/winewayland.drv
+driver=build-x/dlls/winewayland.drv
 stage=$(mktemp -d "$work/stage.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage"/{lib,system32,syswow64,licenses}
 strip --strip-unneeded -o "$stage/winewayland.so" "$driver/winewayland.so"
-strip --strip-unneeded -o "$stage/winevulkan.so" build/dlls/winevulkan/winevulkan.so
+strip --strip-unneeded -o "$stage/winevulkan.so" build-x/dlls/winevulkan/winevulkan.so
+strip --strip-unneeded -o "$stage/winex11.so" build-x/dlls/winex11.drv/winex11.so
 cp "$src/COPYING.LIB" "$stage/licenses/Wine-LGPL"
 bash "$root/scripts/build-wine-turnip" "$work" "$stage"
 for lib in libwayland-client.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libxkbregistry.so.0 libxml2.so.2 liblzma.so.5 libffi.so.8; do

@@ -1,0 +1,71 @@
+diff --git a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+index 461d0180d..8ecdf0f5b 100644
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -1876,6 +1876,7 @@ where
+                             state.geometry.loc.y as i16,
+                         )?;
+                         if let Some(frame) = state.mapped_onto.take() {
++                            conn.delete_property(n.window, xwm.atoms.WM_STATE)?;
+                             conn.destroy_window(frame)?;
+                         }
+                     }
+diff --git a/src/xwayland/xwm/surface.rs b/src/xwayland/xwm/surface.rs
+index 7818d8af9..c91fd02dd 100644
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -400,8 +400,11 @@ impl X11Surface {
+         }
+ 
+         if let Some(conn) = self.conn.upgrade() {
+-            if let Some(frame) = self.state.lock().unwrap().mapped_onto {
++            let state = self.state.lock().unwrap();
++            if let Some(frame) = state.mapped_onto {
+                 if mapped {
++                    // Wine waits for the ICCCM state acknowledgement before applying ConfigureNotify.
++                    self.write_wm_state(&conn, &state)?;
+                     conn.map_window(frame)?;
+                 } else {
+                     conn.unmap_window(frame)?;
+@@ -1407,23 +1410,29 @@ impl X11Surface {
+                 &new_props,
+             )?;
+ 
+-            let wm_state = if state.net_state.contains(&self.atoms._NET_WM_STATE_HIDDEN) {
+-                [3u32 /*IconicState*/, 0 /*WINDOW_NONE*/]
+-            } else {
+-                [1u32 /*NormalState*/, 0 /*WINDOW_NONE*/]
+-            };
+-            conn.change_property32(
+-                PropMode::REPLACE,
+-                self.window,
+-                self.atoms.WM_STATE,
+-                self.atoms.WM_STATE,
+-                &wm_state,
+-            )?;
++            self.write_wm_state(&conn, &state)?;
+         }
+ 
+         Ok(())
+     }
+ 
++    fn write_wm_state(&self, conn: &RustConnection, state: &SharedSurfaceState) -> Result<(), ConnectionError> {
++        let wm_state = if state.net_state.contains(&self.atoms._NET_WM_STATE_HIDDEN) {
++            [3u32 /*IconicState*/, 0 /*WINDOW_NONE*/]
++        } else {
++            [1u32 /*NormalState*/, 0 /*WINDOW_NONE*/]
++        };
++        conn.change_property32(
++            PropMode::REPLACE,
++            self.window,
++            self.atoms.WM_STATE,
++            self.atoms.WM_STATE,
++            &wm_state,
++        )?;
++
++        Ok(())
++    }
++
+     /// Input handling model requested by the underlying X11 window.
+     ///
+     /// See ICCCM §4.1.7 for details.

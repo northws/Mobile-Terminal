@@ -78,9 +78,16 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 - 在 tawcroot 绑定的用户目录中，内核直接解析 `dosdevices` 链接。使用相对路径把 D 盘指向共享交换目录，把 Z 盘指向版本化运行时，避免把客体绝对路径解析到 Android 文件系统。用带空格文件名的 EXE 和记事本保存测试检查路径。
 - `tawc-wine-xres.patch` 启用 XRes，从 XWayland 查询本地客户端的 Unix PID，避免不同 Wine 容器上报相同的 Windows PID 时把窗口分错容器。查询失败时沿用窗口上报的 PID。更新此补丁后用 `bash scripts/build-graphics` 同时重建合成器和 XWayland，再用 `bash scripts/test-device --wine` 回归同名窗口的归属与关闭。
 
+### Wine 窗口缩放与兼容性
+
+- `SMITHAY_REV` 与 TAWC 的 `deps/deps.list` 对齐。`smithay-wm-state.patch` 在映射受管理的 X11 窗口时按 ICCCM 写入 `WM_STATE`，撤销映射时删除。未确认时 Wine 10.10 会一直等待映射序列号，忽略后续尺寸变化。
+- `tawc-wine-resize.patch` 依赖 `tawc-wine-xres.patch` 和此前的窗口补丁。JNI 注册及调整表面时传递独立缩放系数，0 沿用系统密度。合成器用同一比例配置主窗口、绘制和反算指针与触摸坐标，并确认 X11 最大化及全屏状态。共享内存格式没有 alpha 通道时，着色器强制不透明，避免原生 Wayland 的黑色被合成背景替代。修改后需同步重建合成器和 APK。
+- `wine-x11-resize.patch` 针对多个 Android 窗口共享一个 XWayland 输出。Wine 会按缓存的虚拟屏幕裁剪 GDI 表面并限制拖动范围。仅在设置 `WINE_TAWC_MAX_EDGE` 时使用设备长边（限制在 1024 到 8192 像素）作为两轴范围，避免聚焦小窗后大窗出现黑边。实际每个主窗口仍由 TAWC 配置。此模式不枚举 XRandR 模式，独占全屏兼容性待验。使用 `scripts/test-device --wine --resize` 和 `--wayland-resize` 同时检查尺寸、像素和点击，另用 `--mixed` 回归弹窗和多容器。
+- Box64 预设参考 [Winlator 的 Box64PresetManager](https://github.com/brunodev85/winlator-app/blob/d8a1a25084afa1530e76cf2739b8aa730624b7f3/app/src/main/java/com/winlator/box64/Box64PresetManager.java)。服务专用 rc 文件使用 [Box64 0.4.4 参数默认值](https://github.com/ptitSeb/box64/blob/v0.4.4/src/include/env.h)，避免应用的翻译策略阻塞 Wine 服务启动。升级时应复核默认值、Box64 对可执行文件名的匹配和各预设的启动测试。
+
 ### Wine 双后端、GPU 和输入桥
 
-- `WINE_VERSION` 和 `WINE_SOURCE_SHA256` 锁定 [Wine 10.10 源码](https://dl.winehq.org/wine/source/10.x/wine-10.10.tar.xz)。用同版本构建 32 / 64 位 `winewayland.drv`、x86_64 Unix 侧的 `winewayland.so` 与 `winevulkan.so`。升级 Winlator 时要复核 Wine Unix ABI、Box64 包装函数及两个后端的测试。Wine 采用 LGPL-2.1-or-later。
+- `WINE_VERSION` 和 `WINE_SOURCE_SHA256` 锁定 [Wine 10.10 源码](https://dl.winehq.org/wine/source/10.x/wine-10.10.tar.xz)。用同版本构建 32 / 64 位 `winewayland.drv`、x86_64 Unix 侧的 `winex11.so`、`winewayland.so` 与 `winevulkan.so`。升级 Winlator 时要复核 Wine Unix ABI、Box64 包装函数及两个后端的测试。Wine 采用 LGPL-2.1-or-later。
 - `wine-wayland-clipboard.patch` 避免注册 Box64 0.4.4 无法转发的 `zwlr_data_control_manager_v1` 监听器，保留核心 `wl_data_device`。原生路径的剪贴板行为受合成器焦点限制。`wine-wayland-parent.patch` 在首次提交前按 `GW_OWNER` 设置 xdg_toplevel 父窗口，让保存提示随主标签显示。用 `scripts/test-device --wine --wayland` 和 `--mixed` 检查多容器、窗口归属、保存提示和中文输入。
 - `scripts/build-wine-turnip` 从锁定的 [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz) 交叉编译 glibc ARM64 Turnip，启用 KGSL、X11 和 Wayland。构建时校验 `wayland-protocols 1.49`。Winlator 的加载器缺少 Wayland 呈现函数，故使用构建机 ARM64 版 `libvulkan1`，打包前检查 Wayland 和 XCB 符号。预览包使用 Debian 13 的 1.4.309.0-1。Wine 工具归档的 `licenses/` 包含 Wine、Mesa 和所带 Debian 动态库的许可文本。
 - `mesa-wine-a840-clear.patch` 仅应用于 Wine 专用 Mesa 源码树，对 Adreno 840 的两个芯片 ID 关闭 `has_generic_clear`，改走 Turnip 的 CP blit 清屏路径。此前 DXVK 交替清空 RGBA8 纹理并复制到暂存资源时会偶发读到旧颜色。两种架构和两个窗口后端都用 2,048 次 D3D11 读回回归。更新 Mesa 时先复测上游默认行为。此补丁不改变 UML 的驱动。

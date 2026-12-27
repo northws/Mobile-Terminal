@@ -4,6 +4,59 @@ internal enum class WineDisplay(val label: String) { X11("XWayland"), WAYLAND("�
 internal enum class WineRenderer(val label: String) {
     BUILTIN("Wine 默认"), DXVK("DXVK"), VKD3D("DXVK + VKD3D")
 }
+internal enum class WineScale(val factor: Float) {
+    SYSTEM(0f), P100(1f), P125(1.25f), P150(1.5f), P175(1.75f), P200(2f), P250(2.5f), P300(3f);
+    val label get() = if (this == SYSTEM) "跟随系统" else "${(factor * 100).toInt()}%"
+}
+internal enum class WineFrameLimit(val fps: Int) {
+    OFF(0), FPS30(30), FPS45(45), FPS60(60), FPS90(90), FPS120(120);
+    val label get() = if (this == OFF) "不限" else "$fps FPS"
+}
+internal enum class WineMemory(val mib: Int) {
+    AUTO(0), M512(512), M1024(1024), M2048(2048), M4096(4096);
+    val label get() = if (this == AUTO) "自动" else "$mib MiB"
+}
+internal enum class WineHud(val label: String, val config: String?) {
+    OFF("关闭", null), FPS("帧率", "fps"), DETAILS("详细统计", "devinfo,fps,frametimes,memory")
+}
+
+// Match Winlator's Box64PresetManager for the pinned Box64 0.4.4 build.
+internal enum class WineBoxPreset(val label: String) {
+    DEFAULT("Box64 默认"), STABILITY("稳定"), CONSERVATIVE("兼容"), INTERMEDIATE("均衡"), PERFORMANCE("性能");
+
+    fun environment(): Map<String, String> {
+        if (this == DEFAULT) return emptyMap()
+        val fast = this == PERFORMANCE
+        val stable = this == STABILITY
+        val balanced = this == INTERMEDIATE
+        val conservative = this == CONSERVATIVE
+        fun bit(flag: Boolean) = if (flag) "1" else "0"
+        return mapOf(
+            "SAFEFLAGS" to if (fast) "1" else "2",
+            "FASTNAN" to bit(fast || balanced), "FASTROUND" to bit(fast), "X87DOUBLE" to bit(!fast),
+            "BIGBLOCK" to when { stable -> "0"; conservative -> "1"; balanced -> "2"; else -> "3" },
+            "STRONGMEM" to when { stable -> "2"; conservative -> "1"; else -> "0" },
+            "FORWARD" to if (fast) "512" else "128", "CALLRET" to bit(fast),
+            "WAIT" to bit(!stable), "NATIVEFLAGS" to bit(fast),
+            "WEAKBARRIER" to when { stable -> "0"; conservative -> "1"; else -> "2" },
+        ).mapKeys { "BOX64_DYNAREC_${it.key}" }
+    }
+
+    companion object {
+        // Keep Wine's shared services on Box64 0.4.4 defaults. Applying a game's
+        // preset during wineboot can block services.exe while starting winedevice.
+        val serviceDefaults = buildString {
+            val defaults = mapOf("BIGBLOCK" to 2, "FASTNAN" to 1, "FASTROUND" to 1, "FORWARD" to 128,
+                "NATIVEFLAGS" to 1, "SAFEFLAGS" to 1, "STRONGMEM" to 0, "WAIT" to 1, "WEAKBARRIER" to 1,
+                "X87DOUBLE" to 0, "CALLRET" to 2)
+            for (exe in listOf("wineserver", "wineboot.exe", "services.exe", "winedevice.exe", "plugplay.exe",
+                "svchost.exe", "rpcss.exe", "explorer.exe", "winemenubuilder.exe")) {
+                appendLine("[$exe]")
+                for ((key, value) in defaults) appendLine("BOX64_DYNAREC_$key=$value")
+            }
+        }
+    }
+}
 
 internal data class WineProfile(
     val display: WineDisplay = WineDisplay.X11,
@@ -11,6 +64,11 @@ internal data class WineProfile(
     val sound: Boolean = true,
     val gamepad: Boolean = false,
     val chinese: Boolean = true,
+    val scale: WineScale = WineScale.SYSTEM,
+    val preset: WineBoxPreset = WineBoxPreset.DEFAULT,
+    val frameLimit: WineFrameLimit = WineFrameLimit.OFF,
+    val memory: WineMemory = WineMemory.AUTO,
+    val hud: WineHud = WineHud.OFF,
 ) {
     val gpu get() = renderer != WineRenderer.BUILTIN
     val dlls get() = buildList {
@@ -18,9 +76,12 @@ internal data class WineProfile(
         if (renderer == WineRenderer.VKD3D) addAll(listOf("d3d12", "d3d12core"))
         if (gamepad) addAll(pads)
     }
-    fun encode() = listOf(display.name, renderer.name, sound, gamepad, chinese).joinToString(",")
+    fun encode() = listOf(display.name, renderer.name, sound, gamepad, chinese,
+        scale.name, preset.name, frameLimit.name, memory.name, hud.name).joinToString(",")
 
     fun environment() = buildMap {
+        putAll(preset.environment())
+        if (preset != WineBoxPreset.DEFAULT) put("BOX64_RCFILE", "/opt/mt-tools/mt-box64rc")
         val overrides = mutableListOf("mscoree,mshtml,winemenubuilder.exe=", "winepulse.drv=")
         if (!sound) overrides.add("winealsa.drv=")
         if (display == WineDisplay.WAYLAND) {
@@ -39,10 +100,24 @@ internal data class WineProfile(
             // TAWC exposes shm surfaces, not a DRM render node. Keep GPU rendering
             // and copy the final image through the CPU-visible WSI buffer.
             put("MESA_VK_WSI_DEBUG", "sw,noshm,buffer")
-            if (display == WineDisplay.X11) {
-                put("MESA_VK_WSI_PRESENT_MODE", "immediate")
-                put("DXVK_CONFIG", "dxgi.syncInterval = 0; d3d9.presentInterval = 0")
+            if (display == WineDisplay.X11) put("MESA_VK_WSI_PRESENT_MODE", "immediate")
+            val dxvk = buildList {
+                if (display == WineDisplay.X11) {
+                    add("dxgi.syncInterval = 0")
+                    add("d3d9.presentInterval = 0")
+                }
+                if (frameLimit != WineFrameLimit.OFF) {
+                    add("dxgi.maxFrameRate = ${frameLimit.fps}")
+                    add("d3d9.maxFrameRate = ${frameLimit.fps}")
+                }
+                if (memory != WineMemory.AUTO) {
+                    add("dxgi.maxDeviceMemory = ${memory.mib}")
+                    add("dxgi.maxSharedMemory = ${memory.mib}")
+                    add("d3d9.maxAvailableMemory = ${memory.mib}")
+                }
             }
+            if (dxvk.isNotEmpty()) put("DXVK_CONFIG", dxvk.joinToString("; "))
+            hud.config?.let { put("DXVK_HUD", it) }
             put("DXVK_LOG_LEVEL", "none")
             put("VKD3D_DEBUG", "none")
             put("XDG_CACHE_HOME", "/home/xuser/.cache")
@@ -59,9 +134,16 @@ internal data class WineProfile(
         val pads = listOf("xinput1_1", "xinput1_2", "xinput1_3", "xinput1_4", "xinput9_1_0")
         fun decode(value: String?): WineProfile = runCatching {
             val parts = requireNotNull(value).split(',')
-            require(parts.size == 5)
+            // The original five fields are required. New preferences are optional and independent.
+            fun <T : Enum<T>> option(index: Int, values: List<T>, fallback: T) =
+                values.firstOrNull { it.name == parts.getOrNull(index) } ?: fallback
             WineProfile(WineDisplay.valueOf(parts[0]), WineRenderer.valueOf(parts[1]),
-                parts[2].toBooleanStrict(), parts[3].toBooleanStrict(), parts[4].toBooleanStrict())
+                parts[2].toBooleanStrict(), parts[3].toBooleanStrict(), parts[4].toBooleanStrict(),
+                option(5, WineScale.entries, WineScale.SYSTEM),
+                option(6, WineBoxPreset.entries, WineBoxPreset.DEFAULT),
+                option(7, WineFrameLimit.entries, WineFrameLimit.OFF),
+                option(8, WineMemory.entries, WineMemory.AUTO),
+                option(9, WineHud.entries, WineHud.OFF))
         }.getOrElse { WineProfile() }
     }
 }

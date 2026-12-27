@@ -16,11 +16,16 @@ Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian
 | 设置 | 可选项和适用范围 |
 | --- | --- |
 | 显示后端 | 默认 XWayland，也可选原生 Wayland。两个后端可在不同容器中并行，TAWC 将每个 Windows 主窗口显示为独立标签。 |
+| 窗口缩放 | 默认跟随系统。也可选 100%、125%、150%、175%、200%、250%、300%。100% 表示一个 Windows 逻辑像素对应一个 Android 屏幕像素。 |
+| Box64 预设 | 默认、稳定、兼容、均衡、性能。预设影响应用的动态翻译，Wine 系统服务使用默认参数。切换后出现闪退时可恢复默认。 |
 | Direct3D 渲染 | 默认 Wine 内置。兼容的 Adreno 设备可下载约 6.4 MiB 的 GPU 组件，或导入 `wine-gpu.zip`，再选 DXVK 2.4.1 或 DXVK + VKD3D-Proton 2.14.1。后者增加 D3D12 支持。两者均使用 Turnip 26.3.2。 |
+| DXVK 选项 | 选择 DXVK 或 DXVK + VKD3D 后，可设置 30、45、60、90、120 FPS 或不限，显存报告上限可选自动、512、1024、2048、4096 MiB，性能叠层可选关闭、帧率或详细统计。显存设置只改变报告值，不会预分配内存。DXVK 选项不控制 D3D12 的帧率。 |
 | 音频与手柄 | 默认开启 Windows 音频。外接手柄默认关闭，启用后向当前容器转发单个 XInput 手柄的按键、摇杆和扳机，不支持振动。 |
 | 中文输入 | XWayland 默认启用 Unicode 转发。原生 Wayland 使用输入法协议。候选词由 Android 输入法处理。 |
 
-GPU 输出经过共享内存复制。原生 Wayland 的相对鼠标移动和指针锁定仍有限制。游戏兼容性和性能取决于程序和设备，见[真机验证记录](docs/verification.md)。
+在标签页或独立窗口中调整 Android 窗口大小时，可调整大小的 Windows 主窗口会随可用区域重排。保存提示跟随主窗口。运行时可从悬浮菜单点「窗口缩放」临时修改当前窗口，选「容器默认」恢复。调整后不必重启程序。「恢复此容器的默认设置」只重置配置，保留应用与文件。
+
+XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围，避免旋转、放大窗口或切换容器后裁掉新区域。按显示器分辨率选择独占全屏模式的应用可能读到正方形分辨率，建议优先使用窗口模式。GPU 输出经过共享内存复制。原生 Wayland 的相对鼠标移动和指针锁定仍有限制。游戏兼容性和性能取决于程序和设备，见[真机验证记录](docs/verification.md)。
 
 ## v1.2.1：自由窗口渲染、高刷新率与关机反馈
 
@@ -211,6 +216,7 @@ sudo apt-get install git curl unzip file make build-essential pkg-config python3
     libx11-xcb-dev:arm64 libxcb-dri2-0-dev:arm64 libxcb-xfixes0-dev:arm64 \
     libxext-dev:arm64 libxcb-randr0-dev:arm64 libdrm-dev:arm64 libexpat1-dev:arm64 zlib1g-dev:arm64 \
     patchelf libvulkan-dev libwayland-dev libwayland-bin wayland-protocols \
+    libx11-dev libxext-dev libxrender-dev libxcomposite-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxxf86vm-dev \
     xvfb libx11-xcb-dev libgl-dev:arm64 libegl-dev:arm64 libgles-dev:arm64 libwayland-dev:arm64 libx11-dev:arm64 \
     libffi-dev:arm64 libwayland-egl-backend-dev:arm64 \
     gcc-mingw-w64-x86-64-posix gcc-mingw-w64-i686-posix libxkbcommon-dev libxkbregistry-dev \
@@ -256,7 +262,7 @@ unshare --mount --propagation private bash -c 'mount -t tmpfs -o mode=1777 tmpfs
 
 ### Wine 离线包和设备测试
 
-`scripts/build-debug` 和 `scripts/build-release` 调用 `scripts/build-wine` 构建 Wine 10.10 的 Wayland 和 Vulkan 模块、输入桥及支持 Wayland 和 X11 的 glibc ARM64 Turnip。APK 包含这些工具，Winlator 基础运行时和可选的 DXVK、VKD3D 分开安装。驱动构建目录可用 `WARP_WINE_BUILD` 指定。建议用 Debian 13 x86_64，ARM64 Vulkan 加载器需要 XCB 和 Wayland 支持。
+`scripts/build-debug` 和 `scripts/build-release` 调用 `scripts/build-wine` 构建 Wine 10.10 的 X11、Wayland 和 Vulkan 模块、输入桥及支持 Wayland 和 X11 的 glibc ARM64 Turnip。APK 包含这些工具，Winlator 基础运行时和可选的 DXVK、VKD3D 分开安装。驱动构建目录可用 `WARP_WINE_BUILD` 指定。建议用 Debian 13 x86_64，ARM64 Vulkan 加载器需要 XCB 和 Wayland 支持。
 
 ```sh
 bash scripts/pack-wine
@@ -264,13 +270,15 @@ bash scripts/pack-wine --gpu
 bash scripts/test-device --wine
 bash scripts/test-device --wine --wayland
 bash scripts/test-device --wine --mixed
+bash scripts/test-device --wine --resize
+bash scripts/test-device --wine --wayland-resize
 bash scripts/test-device --wine --gpu
 bash scripts/test-device --wine --wayland-gpu
 ```
 
 两条打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档和两个 GPU 归档，分别生成 `build/wine-winlator.zip` 和 `build/wine-gpu.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定缓存目录，用 `WARP_WINE_ZIP` 和 `WARP_WINE_GPU_ZIP` 指向已有离线包。
 
-设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。后两组用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。所有用例均使用独立临时容器。GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。每次运行交替清屏并读回 2,048 次。
+设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。接下来的两组 `WineResizeTest` 用 Win32 程序核对窗口外框、客户区、连续调整、缩放、重新绑定与鼠标命中，并通过 PixelCopy 核对重绘。最后两组用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。所有用例均使用独立临时容器。窗口尺寸及 GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。GPU 测试每次交替清屏并读回 2,048 次，默认使用均衡预设，可通过 `WARP_WINE_TEST_PRESET` 指定 `DEFAULT`、`STABILITY`、`CONSERVATIVE`、`INTERMEDIATE` 或 `PERFORMANCE`。
 
 ### 与已安装版本并存的测试包
 

@@ -31,6 +31,10 @@ if ! python3 -c 'import mako, yaml, packaging' 2>/dev/null; then
     missing=1
 fi
 arm_pc=${PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu:-/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig}
+if ! pkg-config --exists x11 xext xrender xcomposite xcursor xfixes xi xrandr xxf86vm; then
+    echo 'Wine requires the host X11 development packages listed in README.md.'
+    missing=1
+fi
 if ! pkg-config --exists wayland-client xkbcommon xkbregistry; then
     echo 'Wine requires libwayland-dev, libxkbcommon-dev and libxkbregistry-dev for the build host.'
     missing=1
