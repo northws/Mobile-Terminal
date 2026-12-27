@@ -1,6 +1,8 @@
 package dev.warpterminal.mobile
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -23,7 +25,11 @@ internal fun OfficeInstaller(service: TerminalService, id: Int, empty: Boolean, 
     if (!empty && status == null) return
     var open by rememberSaveable { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    val source by produceState<Pair<Boolean, List<OfficeMedia>>?>(null, idle, refresh, sessions.snapshotRevision) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) start(Intent(TerminalService.IMPORT_OFFICE).setData(uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(TerminalService.WINE_ID, id))
+    }
+    val source by produceState<Pair<Boolean, List<OfficeMedia>>?>(null, id, idle, refresh, sessions.snapshotRevision, sessions.mediaRevision) {
         value = if (idle) withContext(Dispatchers.IO) {
             service.wine.hasOfficeClient(id) to OfficeMedia.find(service.wine.home)
         } else null
@@ -37,7 +43,7 @@ internal fun OfficeInstaller(service: TerminalService, id: Int, empty: Boolean, 
             when {
                 busy -> {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("安装窗口可能暂时关闭。请保持容器运行，等待安装结果。", style = MaterialTheme.typography.bodySmall)
+                    Text(if (sessions.importingOffice) "正在解压并检查离线源，原文件会保留。" else "安装窗口可能暂时关闭。请保持容器运行，等待安装结果。", style = MaterialTheme.typography.bodySmall)
                 }
                 !empty -> Unit
                 !idle -> Text("请先关闭此容器再安装 Office。")
@@ -52,7 +58,7 @@ internal fun OfficeInstaller(service: TerminalService, id: Int, empty: Boolean, 
                     sessions.officeStatus?.let { Text(it) }
                 }
                 media.isEmpty() -> {
-                    Text("请将 Office 部署工具 setup.exe 和含 64 位离线文件的 Office 文件夹解压到 D:\\Downloads 或 D:\\Downloads\\Office。支持简体中文和英语。")
+                    Text("可从安卓下载目录选择 Office.zip，或将 setup.exe 和 Office/Data 解压到 D:\\Downloads。支持 64 位简体中文和英语。")
                     TextButton(onClick = { refresh++ }) { Text("重新检测") }
                 }
                 else -> {
@@ -61,10 +67,16 @@ internal fun OfficeInstaller(service: TerminalService, id: Int, empty: Boolean, 
                     FilledTonalButton(enabled = sessions.deploying == null, onClick = { open = true }) { Text("安装离线 Office") }
                 }
             }
+            if (idle && empty && source != null && !existing) {
+                OutlinedButton(enabled = sessions.deploying == null, onClick = { picker.launch(arrayOf("*/*")) }) {
+                    Text("从安卓导入 Office ZIP")
+                }
+                Text("仅选择可信离线包。导入需要解压空间，安装另需至少 8 GiB。", style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
     if (!open || !idle || existing || media.isEmpty()) return
-    var index by rememberSaveable { mutableIntStateOf(0) }
+    var index by rememberSaveable(sessions.mediaRevision) { mutableIntStateOf(0) }
     val item = media.getOrElse(index) { media.first() }
     var language by rememberSaveable(item.sourcePath, item.version, item.languages) { mutableStateOf(item.languages.first()) }
     var edition by rememberSaveable { mutableStateOf<OfficeEdition?>(null) }

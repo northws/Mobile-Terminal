@@ -17,7 +17,10 @@ internal enum class SnapshotAction(val label: String) { CREATE("创建"), RESTOR
 
 /** All snapshots are private, local and scoped to one container. Keep temporary trees
  * outside the live prefix. Copy symlinks as links, including dosdevices/d: and z:. */
-internal class WineSnapshots(private val base: File) {
+internal class WineSnapshots(
+    private val base: File,
+    private val attributes: (File, File) -> Map<String, ByteArray> = { _, _ -> emptyMap() },
+) {
     private fun folder(id: Int) = File(base, "snapshots/$id").also { require(id > 0) }
     private fun directory(id: Int, key: String): File {
         require(UUID.fromString(key).toString() == key) { "快照编号无效" }
@@ -75,6 +78,14 @@ internal class WineSnapshots(private val base: File) {
                     if (file.canExecute()) dest.setExecutable(true, true)
                 }
                 else -> error("容器中存在不支持的文件类型")
+            }
+            // Wine reparse points can be zero-byte files. Losing their metadata
+            // breaks Click-to-Run DLL resolution on both restore and runner switch.
+            if (!Files.isSymbolicLink(path)) {
+                for ((name, value) in attributes(file, dest).toSortedMap()) {
+                    mark("xattr:$name:${value.size}")
+                    digest.update(value)
+                }
             }
         }
         visit(from, to)

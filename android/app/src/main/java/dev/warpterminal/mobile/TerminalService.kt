@@ -201,6 +201,9 @@ class TerminalService : Service() {
                 val runner = WineRunner.entries.firstOrNull { it.name == intent.getStringExtra(APP_ID) } ?: return
                 wineSessions.changeRunner(intent.getIntExtra(WINE_ID, 0), runner, intent.data)
             }
+            IMPORT_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
+                intent.data?.let { wineSessions.importOffice(intent.getIntExtra(WINE_ID, 0), it) }
+            }
             DEPLOY_OFFICE -> if (backendChoice == LinuxBackendChoice.WINE && installation == Installation.Ready) {
                 val edition = OfficeEdition.entries.firstOrNull { it.product == intent.getStringExtra(APP_ID) } ?: return
                 wineSessions.deploy(intent.getIntExtra(WINE_ID, 0), OfficeSelection(
@@ -827,6 +830,7 @@ class TerminalService : Service() {
         internal const val WINE_DELETE = "wine_delete"
         internal const val WINE_SNAPSHOT = "wine_snapshot"
         internal const val WINE_RUNNER = "wine_runner"
+        internal const val IMPORT_OFFICE = "import_office"
         internal const val DEPLOY_OFFICE = "deploy_office"
         internal const val OFFICE_SOURCE = "office_source"
         internal const val OFFICE_VERSION = "office_version"

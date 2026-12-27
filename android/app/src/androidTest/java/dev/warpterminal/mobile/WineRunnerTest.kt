@@ -78,7 +78,7 @@ class WineRunnerTest {
                     val process = wine.launch(container, listOf("C:\\windows\\system32\\notepad.exe"))
                     withContext(Dispatchers.Main) {
                         val recovery = if (version.customProton) launch {
-                            wine.recoverProtonStartup(1) { process.isAlive && sessions.tabs.none { it.wineContainer == 1 } }
+                            wine.recoverWineStartup(1, WineBootstrap.PROTON) { process.isAlive && sessions.tabs.none { it.wineContainer == 1 } }
                         } else null
                         val tab = withTimeout(45000) {
                             while (sessions.tabs.none { it.wineContainer == 1 && !it.pending && it.error == null }) {

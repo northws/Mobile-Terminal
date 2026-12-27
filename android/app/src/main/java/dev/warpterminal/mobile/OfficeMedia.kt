@@ -53,9 +53,12 @@ internal class OfficeMedia private constructor(
         private fun File.has(name: String) = child(name)?.let { it.isFile && it.length() > 0 } == true
 
         fun find(home: File): List<OfficeMedia> = buildList {
-            val downloads = home.child("Downloads") ?: return@buildList
-            val outer = downloads.child("Office") ?: return@buildList
-            for (office in listOfNotNull(outer, outer.child("Office"))) {
+            val downloads = home.child("Downloads")
+            val outer = downloads?.child("Office")
+            val imports = downloads?.listFiles().orEmpty().filter {
+                it.name.matches(Regex("Office-ZIP-[0-9a-f-]{36}")) && !Files.isSymbolicLink(it.toPath())
+            }.sortedByDescending { it.lastModified() }.mapNotNull { it.child("Office") }
+            for (office in imports + listOfNotNull(outer, outer?.child("Office"))) {
                 val source = checkNotNull(office.parentFile)
                 val setup = office.child("setup.exe") ?: source.child("setup.exe") ?: continue
                 if (!setup.isFile || setup.length() == 0L) continue

@@ -166,6 +166,39 @@ internal class WineSessions(
         }
     }
 
+    var importingOffice by mutableStateOf(false)
+        private set
+    var mediaRevision by mutableIntStateOf(0)
+        private set
+
+    fun importOffice(id: Int, uri: Uri) {
+        if (id !in ids || !isOffice(id) || deploying != null || installing(id) || stopping(id) || running(id)) return
+        deploying = id
+        importingOffice = true
+        deploymentStatus = id to "正在检查 Office ZIP"
+        changed()
+        scope.launch {
+            try {
+                val version = withContext(Dispatchers.IO) {
+                    val stream = service.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
+                    stream.use { OfficeZip.import(wine.home, it) { mb -> deploymentStatus = id to "正在导入 Office · $mb MiB" } }
+                }
+                mediaRevision++
+                deploymentStatus = id to "已导入 Office $version，请选择产品和语言后安装"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: java.util.zip.ZipException) {
+                deploymentStatus = id to "ZIP 损坏或格式不受支持，请重新选择完整离线包"
+            } catch (e: Exception) {
+                deploymentStatus = id to (e.localizedMessage ?: "离线包导入失败")
+            } finally {
+                importingOffice = false
+                deploying = null
+                changed()
+            }
+        }
+    }
+
     fun deploy(id: Int, selection: OfficeSelection) {
         if (id !in ids || !isOffice(id) || deploying != null || installing(id) || stopping(id) || running(id)) return
         deploying = id
@@ -545,8 +578,10 @@ internal class WineSessions(
                 service.graphics.activate()
                 val process = start(id, args, directory)
                 message = null
-                val recovery = if (runner(id).customProton) launch {
-                    wine.recoverProtonStartup(id) {
+                val version = runner(id)
+                val recovery = if (version.customProton || version == WineRunner.OFFICE) launch {
+                    val mode = if (version == WineRunner.OFFICE) WineBootstrap.OFFICE else WineBootstrap.PROTON
+                    wine.recoverWineStartup(id, mode) {
                         process.isAlive && !stopping(id) && service.graphics.tabs.none { it.wineContainer == id && it.error == null }
                     }
                 } else null

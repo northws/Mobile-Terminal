@@ -27,7 +27,11 @@ internal class WineRuntime(
     private val containers = File(base, "containers")
     private val prepare = Mutex()
     private val prepareOffice = Mutex()
-    val snapshots = WineSnapshots(base)
+    val snapshots = WineSnapshots(base) { from, to ->
+        Os.listxattr(from.path).filter { it.startsWith("user.WINE") }.associateWith { name ->
+            Os.getxattr(from.path, name).also { Os.setxattr(to.path, name, it, 0) }
+        }
+    }
     val office = WineOffice(base, root)
     val drivers = WineDrivers(base)
     val freedrenoAvailable by lazy {
@@ -248,9 +252,16 @@ internal class WineRuntime(
                 }.start()
             try {
                 var elapsed = 0
+                var previous = emptySet<WineHelper>()
+                val resumed = mutableSetOf<WineHelper>()
                 while (!setup.waitFor(2, TimeUnit.SECONDS)) {
                     currentCoroutineContext().ensureActive()
                     elapsed += 2
+                    val stopped = stoppedHelpers(id, WineBootstrap.ODT)
+                    for (helper in stopped.intersect(previous)) {
+                        if (setup.isAlive && resumed.add(helper)) resumeHelper(id, helper, WineBootstrap.ODT)
+                    }
+                    previous = stopped
                     val phase = when {
                         File(drive, "Program Files/Microsoft Office/root/Office16/WINWORD.EXE").isFile -> "正在注册 Office 组件"
                         hasOfficeClient(id) -> "正在部署 Office 文件"
@@ -445,28 +456,28 @@ internal class WineRuntime(
 
     // Some Box64 children stop before Wine installs its signal handlers. Only
     // consider single-threaded bootstrap helpers from this exact bound prefix.
-    internal fun stoppedHelpers(id: Int): Set<WineHelper> = buildSet {
+    internal fun stoppedHelpers(id: Int, mode: WineBootstrap): Set<WineHelper> = buildSet {
         val uid = android.os.Process.myUid()
         for (proc in File("/proc").listFiles().orEmpty()) {
             val pid = proc.name.toIntOrNull() ?: continue
             if (runCatching { Os.stat(proc.path).st_uid }.getOrNull() != uid) continue
-            val helper = stoppedHelper(proc, pid, id) ?: continue
+            val helper = stoppedHelper(proc, pid, id, mode) ?: continue
             add(helper)
         }
     }
 
-    private fun stoppedHelper(proc: File, pid: Int, id: Int): WineHelper? = runCatching {
+    private fun stoppedHelper(proc: File, pid: Int, id: Int, mode: WineBootstrap): WineHelper? = runCatching {
         val stat = File(proc, "stat").readText().substringAfterLast(") ")
         if (!stat.startsWith("T ")) return null
         val status = File(proc, "status").readText()
         val args = File(proc, "cmdline").readText().split('\u0000')
-        if (!isStoppedWineHelper(args, status) || windowOwner(pid) != id) return null
+        if (!isStoppedWineHelper(args, status, mode) || windowOwner(pid) != id) return null
         // Field 22 is starttime, measured in clock ticks since boot.
         WineHelper(pid, stat.split(' ')[19].toLong())
     }.getOrNull()
 
-    internal fun resumeHelper(id: Int, helper: WineHelper): Boolean {
-        if (stoppedHelper(File("/proc/${helper.pid}"), helper.pid, id) != helper) return false
+    internal fun resumeHelper(id: Int, helper: WineHelper, mode: WineBootstrap): Boolean {
+        if (stoppedHelper(File("/proc/${helper.pid}"), helper.pid, id, mode) != helper) return false
         return runCatching { Os.kill(helper.pid, OsConstants.SIGCONT) }.isSuccess
     }
 
@@ -530,6 +541,19 @@ internal class WineRuntime(
             val config = profile ?: WineProfile(sound = false)
             val officeGl = runner == office.runner && config.display == WineDisplay.X11 && config.gl == WineGl.DEFAULT
             environment().putAll((if (officeGl) config.copy(gl = WineGl.SOFTPIPE, glBuild = "") else config).environment(nativeDlls))
+            if (runner == office.runner && container != null && profile != null && !server) {
+                val officePath = args.firstOrNull { it.startsWith("C:\\Program Files", true) &&
+                    it.contains("\\Microsoft Office\\", true) && it.endsWith(".exe", true) }
+                if (officePath != null) {
+                    val folder = officePath.substringBeforeLast('\\')
+                    val sdk = "$folder\\WinAppSDK\\"
+                    if (File(container, "home/.wine/drive_c/" + sdk.drop(3).replace('\\', '/')).isDirectory) {
+                        environment()["OFFICE_WINAPPSDK_RUNTIME_DIR"] = sdk
+                    }
+                    environment()["WINEDLLOVERRIDES"] = environment()["WINEDLLOVERRIDES"] + ";riched20=n,b;mshtml=b"
+                    if (!config.gpu) environment()["WINE_D3D_CONFIG"] = "renderer=gl"
+                }
+            }
             if (runner != null && profile != null) {
                 environment()["LD_PRELOAD"] = "/opt/mt-tools/office/mt-pe.so"
             }

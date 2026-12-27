@@ -1,5 +1,15 @@
 # Mobile Terminal 验证记录
 
+## 2.0.2 离线 Office 与快照，2026-12-28
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）使用独立测试包。未使用模拟器。测试只读取安卓 Download 下用户提供的 Office.zip（3,567,920,050 字节），未改动原文件或正式版容器。通过 ADB 将归档复制到测试包后调用实际导入器，未手动操作系统文件选择器。
+
+- 归档包含 Office/setup.exe、Office/Data、简体中文和英语的 64 位数据。测试产品为 LTSC 2024 专业增强版 16.0.17932.20884 简体中文。安装或还原至 11.14 后，Word 登录页虽已打开但呈白屏，Excel 仍显示修复提示。实体文档编辑尚未测试。首次安装中手动恢复过测试前缀的 PowerShell 检查子进程。第二个新容器使用相同安装源，Wine4Office 11.14 自动部署约 393 秒，整个用例 399.776 秒，无人工干预。ODT 返回 0，清理了临时 XML，识别到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。
+- 运行时切换原先遗漏零字节 App-V 链接的 `user.WINEREPARSE` 属性，导致加载 AppVIsvSubsystems64.dll 失败。现在会复制并校验 Wine 扩展属性。已检查新快照及切换后前缀，且在设备上通过 WineOptionsTest 的扩展属性恢复测试。旧快照已丢失的属性无法凭空恢复。
+- 试验 [Wine4Office 0.2.2 Beta 2](https://github.com/ttv20/wine4office/releases/tag/0.2.2-beta.2) 时，11.17 加载器检查通过，切换后的 Office 未显示正常窗口。交付版保留原 11.14 插件。恢复到 11.14 后确认 Word 登录窗口空白，Excel 出现修复提示。未登录、激活或验证文档编辑。
+
+本地 2.0.2 Release APK（versionCode 45，1,459,644,134 字节）通过 v3 签名、16 KiB 对齐及 98 项 Release 单元测试。保留平板原有应用数据和容器，已覆盖安装。主机、传输文件和已安装 APK 的 SHA-256 均为 `7d772d362fb9a490c04c60f524f8bd0fc615efca3759a930c6fdf955029ff049`。原先的 Office ZIP 保留未动。独立测试 APK 与容器已卸载并清理。
+
 ## 2.0.1 定制 Proton 和滚动回归，2026-12-28
 
 本地 Release APK（versionCode 44，1,459,635,942 字节）通过 v3 签名、16 KiB 对齐和 95 项 Release 单元测试。沿用历史 Android Debug 证书，已从 2.0.0 覆盖安装，主机、传输文件和已安装 APK 的 SHA-256 均为 `0a7ccedac96948d804782c7186f9904ccc94254acb6f2d1e3151284b7da7d39b`。应用 UID 和 CE/DE 数据目录 inode 未变，未操作正式版容器。

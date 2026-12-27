@@ -24,6 +24,15 @@ class WineInputTest {
         val helper = loader + "C:\\windows\\system32\\plugplay.exe"
         val status = "State:\tT (stopped)\nTracerPid:\t0\nThreads:\t1\nSigBlk:\tfffffffe3ffbfa17\n"
         assertTrue(isStoppedWineHelper(helper, status))
+        val office = listOf("/usr/local/bin/box64", "/opt/wine/lib/wine/x86_64-unix/wine-preloader",
+            "/opt/wine/lib/wine/x86_64-unix/wine", "C:\\windows\\system32\\powershell.exe", "-NoProfile")
+        val check = office + "\$App = Get-AppxProvisionedPackage -ONLINE Microsoft.Office.Desktop Office.DeprovisionResult.scratch"
+        assertTrue(isStoppedWineHelper(check, status, WineBootstrap.ODT))
+        assertFalse(isStoppedWineHelper(check, status))
+        assertFalse(isStoppedWineHelper(check, status, WineBootstrap.OFFICE))
+        assertTrue(isStoppedWineHelper(office.take(3) + helper.last(), status, WineBootstrap.OFFICE))
+        assertFalse(isStoppedWineHelper(office + "Get-Date", status, WineBootstrap.ODT))
+        assertFalse(isStoppedWineHelper(check, status.replace("Pid:\t0", "Pid:\t1"), WineBootstrap.ODT))
         assertFalse(isStoppedWineHelper(loader + "D:\\plugplay.exe", status))
         assertFalse(isStoppedWineHelper(loader + "C:\\windows\\system32\\notepad.exe", status))
         assertFalse(isStoppedWineHelper(helper, status.replace("T (stopped)", "S (sleeping)")))
