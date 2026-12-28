@@ -1,5 +1,17 @@
 # Mobile Terminal 验证记录
 
+## 2.0.5 的 Office 窗口选择，2026-12-28
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）上，用独立测试包和 5 号测试容器验证。未使用模拟器。测试包主机和设备 SHA-256 均为 `6a80ce669ef859b21a3e8f575a0cbb0176258d929e16ee2e978d2599a15991f9`。
+
+- 在 2.0.4 手动点击程序坞的 Word，安卓前台出现黑底窄条。从「切换会话」选择「登录以设置 Office」后，中文页面可读。多个标题仅为 winword.exe 的窗口与登录页同时存在。
+- 在 2.0.5 使用真实 Office 测试启动。第一次跟踪图形会话的选择回调，耗时 55.187 秒。登录和许可页均保持在标签 4，截图确认中文可读。第二次通过程序坞的 WINE_APP 指令和 TerminalService 验证实际选择，耗时 43.182 秒。在四个标签并存时，登录页保持前台，按 Esc 后同一标签显示许可页。两次均没有手动选择图形标签。未替用户接受许可、登录或激活，文档编辑、保存与重开仍待验证。
+- 选窗依据是容器、进程、标题和窗口状态。未获取窗口几何尺寸，仅有程序名的窗口仍可从会话列表打开。2.0.5 的 Excel 和 PowerPoint 在第 45 秒均选中了各自的错误对话框，截图仍显示“立即修复”。两项主窗口测试均未通过。
+
+主机执行 `bash scripts/doctor`、`bash scripts/test-host` 并补跑 XCB，107 项 Debug 单元测试与 7 项 Rust 测试通过。按 2.0.4 的命令构建，107 项 Release 单元测试、上游清单校验、16 KiB 对齐、签名一致性和 v3 验签通过。2.0.5（versionCode 48，1,459,992,294 字节）在正式应用空闲时覆盖安装。UID、CE 和 DE 目录 inode 保持不变，未打开正式容器。主机、传输文件和已安装 APK 的 SHA-256 均为 `144894d2e4134957e6f27ade5f90727fc78e2ef1196706b1a3b1e016f08e41ab`。
+
+独立测试包保留 Office 容器 5 供本人查看许可，Wine 目录约 9.2 GiB。已清理本轮其余测试容器、安装源副本和临时诊断文件。安卓下载目录的原始 Office.zip 保留原位。
+
 ## 2.0.4 的 Wine4Office 首次设置与安装恢复，2026-12-28
 
 **Word 登录页和许可页均已显示中文。文档读写尚未通过，Excel 和 PowerPoint 仍提示修复。** 使用荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。Office 试验使用独立包 `dev.warpterminal.mobile.beta.wineqa`，主机与平板上的 APK SHA-256 均为 `238304597c07cd10fcef8d64d05e23c90413becbe6ba3e2e00dc9d7dc2281ef9`。未使用模拟器。

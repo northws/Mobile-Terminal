@@ -69,6 +69,21 @@ internal class GraphicsTab(val id: Int, val windowId: String, name: String, wait
     var controlsHeight by mutableStateOf(1f)
 }
 
+// XWayland can map untitled Office helper surfaces after the real dialog.
+// Their fallback title is just the executable name. Keep them accessible via
+// the session picker without letting them steal automatic focus.
+private val officeHelperTitles = setOf("winword.exe", "excel.exe", "powerpnt.exe")
+
+internal fun GraphicsTab.deferOfficeFocus(tabs: List<GraphicsTab>): Boolean {
+    val container = wineContainer ?: return false
+    if (container <= 0 || processId <= 0 || title.lowercase() !in officeHelperTitles) return false
+    return tabs.any { other ->
+        other !== this && other.wineContainer == container && other.processId == processId &&
+            !other.pending && other.error == null && other.title.isNotBlank() && other.title != "Linux 窗口" &&
+            other.title.lowercase() !in officeHelperTitles
+    }
+}
+
 internal class GraphicsSessions(
     private val context: Context,
     private val linux: LinuxEnvironment,
@@ -566,7 +581,7 @@ internal class GraphicsSessions(
                 ?.split(' ')?.filter { it.substringBefore('=') in fields } ?: return@launch
             android.util.Log.i("UmlWayland", counters.joinToString(" "))
         }
-        selected(tab.id)
+        if (!tab.deferOfficeFocus(tabs)) selected(tab.id)
         changed()
     }
 
@@ -576,7 +591,10 @@ internal class GraphicsSessions(
         tabs.firstOrNull { it.windowId == id && it.error == null }?.let { remove(it) }
     }
 
-    fun selectWindow(id: String) { tabs.firstOrNull { it.windowId == id }?.let { selected(it.id) } }
+    fun selectWindow(id: String) {
+        val tab = tabs.firstOrNull { it.windowId == id } ?: return
+        if (!tab.deferOfficeFocus(tabs)) selected(tab.id)
+    }
 
     fun metadataChanged(id: String, title: String, desktopId: String?, processId: Int, iconPath: String?) {
         probe?.takeIf { it.id == id }?.let {

@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WineInputTest {
+    @Test fun onlyOfficeHelpersWithANamedWindowFromTheSameProcessDeferFocus() {
+        fun window(id: Int, title: String, pid: Int = 45, container: Int? = 5) =
+            GraphicsTab(id, "host-$id", title, false).apply { processId = pid; wineContainer = container }
+        val dialog = window(1, "登录以设置 Office")
+        for (title in listOf("winword.exe", "EXCEL.EXE", "powerpnt.exe")) {
+            val helper = window(2, title)
+            val tabs = listOf(dialog, helper)
+            assertTrue(helper.deferOfficeFocus(tabs))
+            assertFalse(dialog.deferOfficeFocus(tabs))
+            assertFalse(helper.deferOfficeFocus(listOf(helper, window(3, "Linux 窗口"))))
+            assertFalse(helper.deferOfficeFocus(listOf(window(3, "登录", pid = 46))))
+            assertFalse(helper.deferOfficeFocus(listOf(window(3, "登录", container = 6))))
+            assertFalse(helper.deferOfficeFocus(listOf(window(3, "登录").apply { error = "closed" })))
+            assertFalse(helper.deferOfficeFocus(listOf(window(3, "登录").apply { pending = true })))
+            helper.title = "另存为"
+            assertFalse(helper.deferOfficeFocus(tabs))
+        }
+        assertFalse(window(2, "notepad.exe").deferOfficeFocus(listOf(dialog)))
+        assertFalse(window(2, "winword.exe", container = null).deferOfficeFocus(listOf(window(3, "登录", container = null))))
+        assertFalse(window(2, "winword.exe", pid = 0).deferOfficeFocus(listOf(window(3, "登录", pid = 0))))
+    }
+
     @Test fun fractionsDoNotLeakAcrossAxesGesturesOrWindows() {
         val a = WineWheel()
         val b = WineWheel()
