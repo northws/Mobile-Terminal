@@ -49,7 +49,8 @@ internal fun WineInstall(error: String?, start: (Intent) -> Unit) {
 }
 
 @Composable
-internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifier: Modifier, addons: () -> Unit) {
+internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifier: Modifier,
+    activateTab: (Int) -> Unit, addons: () -> Unit) {
     val wine = service.wineSessions
     val id = wine.selected
     val config = wine.profile(id)
@@ -83,6 +84,10 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
     }
     var importing by rememberSaveable { mutableIntStateOf(1) }
     fun launch(name: String? = null, uri: Uri? = null) {
+        // Re-launching Explorer for an existing desktop can focus an empty X11 host.
+        if (uri == null && office && runner == WineRunner.OFFICE && config.officeDesktop && config.display == WineDisplay.X11) {
+            existingOfficeTab(service.graphics.tabs, id, name)?.let { activateTab(it); return }
+        }
         start(Intent(TerminalService.WINE_APP).setData(uri)
             .putExtra(TerminalService.WINE_ID, if (uri != null) importing else wine.selected)
             .putExtra(TerminalService.APP_FILE, name))
@@ -142,6 +147,12 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                         WineChoice("显示后端", config.display, WineDisplay.entries, editable, { it.label },
                             { it == WineDisplay.X11 || wayland }) {
                             save(config.copy(display = it, gl = if (it == WineDisplay.WAYLAND) WineGl.DEFAULT else config.gl))
+                        }
+                        if (office && runner == WineRunner.OFFICE && config.display == WineDisplay.X11) {
+                            WineToggle("Office 兼容桌面", config.officeDesktop, editable) {
+                                save(config.copy(officeDesktop = it))
+                            }
+                            WineHint("Word、Excel 和 PowerPoint 各用一个标签，登录和对话框留在所属应用内。关闭后按窗口分配标签。")
                         }
                         WineChoice("窗口缩放", config.scale, WineScale.entries, editable, { it.label }) {
                             save(config.copy(scale = it))

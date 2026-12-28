@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WineProfileTest {
+    @Test fun officeDesktopIsPerProgramAndOptionalForOldContainers() {
+        val profile = WineProfile.decode(WineProfile().encode().substringBeforeLast(','))
+        assertTrue(profile.officeDesktop)
+        val original = profile.copy(officeDesktop = false)
+        assertEquals(original, WineProfile.decode(original.encode()))
+        val folder = """C:\Program Files\Microsoft Office\root\Office16"""
+        for ((exe, program) in mapOf("WINWORD" to "Word", "excel" to "Excel", "POWERPNT" to "PowerPoint")) {
+            val path = "$folder\\$exe.EXE"
+            assertEquals("/desktop=$program,1200x780", profile.desktopArgument(WineRunner.OFFICE, path))
+            assertEquals("/desktop", original.desktopArgument(WineRunner.OFFICE, path))
+            assertEquals("/desktop", profile.copy(display = WineDisplay.WAYLAND).desktopArgument(WineRunner.OFFICE, path))
+            assertEquals("/desktop", profile.desktopArgument(WineRunner.WINLATOR, path))
+        }
+        assertEquals("/desktop=Word,1200x780", profile.desktopArgument(WineRunner.OFFICE,
+            "c:/Program Files (x86)/Microsoft Office/Office15/winword.exe"))
+        for (path in listOf(null, "D:\\Excel.exe", "$folder\\setup.exe", "$folder\\OUTLOOK.EXE", "C:\\windows\\winecfg.exe"))
+            assertEquals("/desktop", profile.desktopArgument(WineRunner.OFFICE, path))
+    }
+
     @Test fun officeUsesWineD3dVulkanOnlyWhenExplicitlySelected() {
         val profile = WineProfile(vulkan = true)
         assertEquals("renderer=vulkan", profile.officeD3dConfig)

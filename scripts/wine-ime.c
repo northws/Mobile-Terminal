@@ -2,12 +2,18 @@
  * line, in a log, or on the Android or Wine clipboard. */
 #include <windows.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
     WCHAR unit;
     DWORD n;
     INPUT keys[2] = {0};
+    /* SendInput is confined to the caller's desktop. Join the Office desktop
+     * before creating any windows, without switching the foreground desktop. */
+    if (argc == 2) {
+        HDESK desktop = OpenDesktopA(argv[1], 0, FALSE, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS);
+        if (!desktop || !SetThreadDesktop(desktop)) return 1;
+    }
     keys[0].type = keys[1].type = INPUT_KEYBOARD;
     while (ReadFile(in, &unit, sizeof(unit), &n, NULL) && n) {
         if (n == 1 && (!ReadFile(in, (BYTE *)&unit + 1, 1, &n, NULL) || !n)) break;

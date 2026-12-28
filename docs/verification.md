@@ -1,5 +1,46 @@
 # Mobile Terminal 验证记录
 
+## 2.0.7 至 2.0.10 的 Office 登录与文档编辑，2026-12-28
+
+实测设备为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。未使用模拟器。Office 测试在独立的 `Mobile Terminal (Test)`（`dev.warpterminal.mobile.beta.wineqa`）容器 14 进行，使用 Microsoft 365 企业应用版 Current 简体中文 x64 `16.0.20729.20116`、Wine4Office 11.14、XWayland、默认 OpenGL、Wine 默认 Direct3D 和 Vulkan · Turnip 26.3.2。容器 5 的 LTSC 2024 未改动，原先的 Excel、PowerPoint 修复提示仍待解决。正式应用只核验了安装、签名和数据目录，没有启动其中的容器。
+
+**登录框和编辑状态**
+
+- 2.0.7 在 XWayland 下给 Word、Excel、PowerPoint 分别创建 Wine 桌面，让文档和登录对话框保持在相同标签。通过 `WineRuntime.launch` 启动三个程序，PixelCopy 截图确认三个桌面同时存在。三者首次点击「登录或创建帐户」均遇到过文档区变黑后回到首次设置页的情况，再点一次可显示微软「电子邮件或电话」和「下一步」。WinHTTP 对 `https://login.microsoftonline.com/` 的 HEAD 请求从证书错误变为 HTTP 200。仅添加 Android 系统根证书只读映射，保留证书验证。
+- 关闭空的账号框，等首次设置页重新出现再按 Esc。Excel 可以继续编辑，PowerPoint 可用 F5 放映。三程序并存时有一次按第二次 Esc 后 Word 标签消失，切回的 Excel 区域局部变黑，点击后刷新。单独启动 Word，取消登录并按一次 Esc 后，正文可编辑并可保存中文。文档右上角的登录入口也显示了账号框，关闭时曾出现持续 20 秒以上的黑块。
+- 2.0.8 给 Word、Excel 和 PowerPoint 主窗口添加恢复焦点后的异步重绘。单独验证该改动时，连续两次关闭 Word 标题栏的登录框，正文和通知栏均自动恢复。重复启动同一程序曾让空的「Linux 窗口」抢走焦点，手动切回原桌面可看到文档。程序坞入口现在复用同一容器的对应桌面，单元测试排除了别的容器、非 Office 入口、启动中和已出错的标签。打包后单独启动 Excel，首次点击就显示微软账号框。关闭登录、返回首次设置并按 Esc 后，文档区域短暂变黑，随后自动恢复。
+- 2.0.8 向 Excel 的 A5 首次提交中文时，出现额外的无标题窗口。对应进程为 `mt-ime.exe`。切回 Excel 可见已输入的中文。2.0.9 将输入助手编译为无控制台的 Windows GUI 程序，保留 UTF-16 管道。对照试验中，A6 输入中文后按 Enter、Ctrl+S，焦点保持在唯一的 Excel 标签。
+- 2.0.9 正式构建对应的测试包中，PowerPoint 首次点击出现微软账号框，取消后短暂显示空白设置页，等原页恢复并按一次 Esc 后能看到原幻灯片，F5 放映通过。保持 PowerPoint 打开，启动 Excel 并点击登录，首次也看到了账号框。返回设置后按 Esc，约 15 秒处有黑块，约 36 秒时已自动恢复。输入 A7 时，虽然输入助手已无控制台，XWayland 仍给 `mt-ime.exe` 分配了空标签。切回原标签可继续编辑并保存。2.0.10 增加了进程名和窗口标题的联合检查，无法确认身份时保留原窗口。
+- 这轮没有重新出现使用许可协议页，未点击接受。未输入账号或密码，未验证身份认证、产品激活或 OneDrive 同步。Office 提示未激活，要求在 2027 年 1 月 2 日之前激活。结果仅代表当前许可状态下的本地编辑。
+
+**文档实测**
+
+在专用 `D:\mt207` 目录中，使用新建文档完成修改、Ctrl+S 覆盖、关闭、重新打开。把文件复制回主机核对 SHA-256，检查 ZIP 内部完整性，再用 python-docx、openpyxl、python-pptx 读取。保存测试覆盖了把临时文件替换原文件时对 D 盘路径的反向解析。
+
+| 文件 | 内容核验 |
+| --- | --- |
+| `Test-Word.docx` | 追加数字 42，取消登录后再次追加中文。重开正文为「Office document 207 42 输入测试」。 |
+| `Test-Excel.xlsx` | A2 从 7 改为 12，B2 为 6，C2 保留 `=A2*B2`，计算结果由 42 变为 72。A3 到 A8 均已保存「输入测试」，在主机同时核对公式文本和缓存值。 |
+| `Test-Slides.pptx` | 第一张标题修改为「Mobile Terminal 207」，覆盖保存、重开、F12 另存和 F5 放映通过。 |
+
+**构建与回归**
+
+主机执行 `bash scripts/test-host`，7 项 Rust 测试通过。在隔离挂载环境中补跑 XCB，在 Windows 下用 Node 补跑 Electron 和 Chromium 检查。2.0.7 的 Debug、Release 各 113 项 JVM 用例通过，2.0.8 各 114 项通过。2.0.7 的 `WineSessionTest` 一次等待超时，重跑用时 41.070 秒。早期 `WineOfficeTest` 一次未读到窗口内容，最终通过，用时 41.576 秒。2.0.8 的两项真机测试分别用时 40.845 和 42.351 秒。
+
+2.0.9 的 Debug 和 Release 各 114 项 JVM 测试全部通过，零跳过。真机 `WineSessionTest` 用时 41.827 秒，覆盖双容器、多窗口、中文提交不新增控制台、保存确认和取消。`WineOfficeTest` 首次在启动系统工具 2 秒后检查像素时未读到可见内容，未改动包或断言，第二次用时 42.650 秒通过。覆盖损坏归档、取消安装、重试、独立前缀、六个内置 DLL、DirectWrite、Direct2D、WinRT、Mono、系统根证书枚举、弹窗定位、区域和大小写、文件改名和替换。仍有首次绘制耗时波动。
+
+使用 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process` 构建。平板上的正式应用 `dev.warpterminal.mobile` 先从 2.0.6 覆盖到 2.0.7（versionCode 50，SHA-256 `6d6309acc66c734365015ef9226c24b057a57029fc45ef74203d4b050e2ef6cc`），再覆盖到 2.0.8（versionCode 51，SHA-256 `e80137c9d8d1f472e6822d7370708887cc6a58e2f4e6b382b92e7f6f3f6bf443`）。
+
+2.0.9（versionCode 52，1,464,940,262 字节）通过清单、UML、16 KiB 对齐和 APK v3 签名检查。签名与旧版相同，应用空闲时使用 `pm install -r` 覆盖安装。应用 ID、CE 和 DE 数据目录 inode 保持不变。主机、传输文件和安装后的 SHA-256 均为 `30ffe3622dca5741087a303e19ac48edbe5f8e765917029cb475820634e420b5`。独立测试包主机和实机的 SHA-256 均为 `3c398bf1cd52087094fb8b726eb7ce939dd1204377827c180922f109ab831ab3`。对比两个包内六个 Office DLL 和输入助手，两个证书模块逐字节相同，其他模块仅 PE 时间戳和校验和有差异。确认 `mt-ime.exe` 使用 Windows GUI 子系统。
+
+**最终安装的 2.0.10**
+
+正式包 versionCode 53，1,464,940,262 字节，主机、传输文件和已安装 APK 的 SHA-256 均为 `b91b66c7e1df1784afc70ae359ce9a3a55b028daf993efc99999fe4fb6c222c2`。在正式应用空闲时从 2.0.9 覆盖升级，应用 ID 和两个数据目录的 inode 未变。独立测试包主机和实机的 SHA-256 均为 `5499df79f526494508f47d7c76055c1658bf1fee189bff00ede8d902132d43d9`。正式包通过 v3 验签、签名一致性、UML、16 KiB 对齐和模块清单检查。复核两个 APK 内的六个 Office DLL 和输入助手，仅 PE 时间戳与校验和有差异。主机 Debug、Release 各 115 项 JVM 用例通过，零跳过。
+
+按原顺序验证，先在单独的 PowerPoint 标签打开测试幻灯片，首次设置按 Esc 后回到正文。保留该标签并打开 Excel，第一次点击「登录或创建帐户」出现账号框。关闭后等首次设置页重现，按一次 Esc。约 18 秒时表格区仍黑，约 40 秒时已自动恢复。A8 输入中文、回车和 Ctrl+S 全程保持原来的两个标签，焦点一直在 Excel。主机重新读回 A8 并确认公式结果为 72。再启动 Word，Explorer 曾出现无标题的「Linux 窗口」，约 7 秒后自动选中 Word 桌面。三个程序并存时首次点击 Word 的登录按钮也显示账号框。取消登录、返回首次设置页并按一次 Esc，约 15 秒时正文区仍黑，约 35 秒时已自动恢复，原有文字与中文都在。再从 Word 标题栏点击登录，账号框显示，关闭后正文和通知栏自动恢复。
+
+移除仅用于本机诊断的测试类，重新安装标准测试 APK 并检查 DEX。2.0.10 的真机 `WineOfficeTest` 和 `WineSessionTest` 首次均通过，分别用时 42.164 秒、42.370 秒。清理后追加复测时，后者用时 55.242 秒通过。前者因依赖的 `wine-test.zip` 已移除而未启动，重新传入并校验三份测试文件后用时 42.185 秒通过。已删除平板上的临时诊断文件、探针和运行时测试副本，测试容器 5、14 和安卓下载目录的两份 Office 安装源保留原位。独立包的 `D:\mt207` 仅保留上述三份文档，最终哈希与主机读回副本一致。
+
 ## 2.0.6 的 Excel 与 PowerPoint 启动，2026-12-28
 
 荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。Office 部署和程序启动均使用独立测试包 `dev.warpterminal.mobile.beta.wineqa`。测试包最终 APK 的主机和安装后 SHA-256 均为 `bda18383d5b500e4031118979fb2788026b900576e6575947ef9b40f3271683c`。未使用模拟器。WSL 中 `scripts/doctor` 未直接发现平板，真机测试使用 Windows ADB。

@@ -1,0 +1,97 @@
+--- a/dlls/user32/menu.c
++++ b/dlls/user32/menu.c
+@@ -921,3 +921,59 @@
+         return 0;
+     }
+ }
++
++/* Keep popups within the monitor, including when the desktop is resized.
++ * A menu that cannot fit is pinned to the upper or left edge. */
++static LONG popup_origin( LONGLONG value, LONG extent, LONG start, LONG end )
++{
++    if (value + extent > end) value = (LONGLONG)end - extent;
++    return value < start ? start : value;
++}
++
++BOOL WINAPI CalculatePopupWindowPosition( const POINT *anchor, const SIZE *size, UINT flags,
++                                          RECT *exclude, RECT *result )
++{
++    MONITORINFO info = { sizeof(info) };
++    RECT bounds, avoid, intersection, rect;
++    LONGLONG x, y;
++    LONG width, height;
++    unsigned int i;
++
++    if (!anchor || !size || !result || size->cx < 0 || size->cy < 0)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    if (!GetMonitorInfoW( MonitorFromPoint( *anchor, MONITOR_DEFAULTTONEAREST ), &info )) return FALSE;
++    bounds = (flags & 0x10000 /* TPM_WORKAREA */) ? info.rcWork : info.rcMonitor;
++    width = size->cx;
++    height = size->cy;
++    x = anchor->x;
++    y = anchor->y;
++    if (flags & TPM_RIGHTALIGN) x -= width;
++    else if (flags & TPM_CENTERALIGN) x -= width / 2;
++    if (flags & TPM_BOTTOMALIGN) y -= height;
++    else if (flags & TPM_VCENTERALIGN) y -= height / 2;
++    if (exclude) avoid = *exclude;
++    x = popup_origin( x, width, bounds.left, bounds.right );
++    y = popup_origin( y, height, bounds.top, bounds.bottom );
++    SetRect( result, x, y, x + width, y + height );
++    if (!exclude || !IntersectRect( &intersection, result, &avoid )) return TRUE;
++
++    /* Try both sides of the excluded area, then the perpendicular axis. */
++    for (i = 0; i < 4; ++i)
++    {
++        BOOL horizontal = !!(flags & TPM_VERTICAL) ^ (i >= 2);
++        LONGLONG left = x, top = y;
++        if (horizontal)
++            left = (!!(flags & TPM_RIGHTALIGN) ^ (i & 1)) ? (LONGLONG)avoid.left - width : avoid.right;
++        else
++            top = (!!(flags & TPM_BOTTOMALIGN) ^ (i & 1)) ? (LONGLONG)avoid.top - height : avoid.bottom;
++        if (left < bounds.left || top < bounds.top || left + width > bounds.right || top + height > bounds.bottom)
++            continue;
++        SetRect( &rect, left, top, left + width, top + height );
++        *result = rect;
++        break;
++    }
++    return TRUE;
++}
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -244,7 +244,7 @@
+ # @ stub BuildReasonArray
+ @ stdcall CalcChildScroll(long long)
+ @ stdcall CalcMenuBar(long long long long ptr) CalcMenuBar
+-# @ stub CalculatePopupWindowPosition
++@ stdcall CalculatePopupWindowPosition(ptr ptr long ptr ptr)
+ @ stdcall CallMsgFilter(ptr long) NtUserCallMsgFilter
+ @ stdcall CallMsgFilterA(ptr long) NtUserCallMsgFilter
+ @ stdcall CallMsgFilterW(ptr long) NtUserCallMsgFilter
+--- a/dlls/user32/winproc.c
++++ b/dlls/user32/winproc.c
+@@ -825,6 +825,21 @@
+ 
+     result = dispatch_win_proc_params( params );
+ 
++    /* When an Office modal closes, the X11 desktop can expose stale GDI
++     * pixels over the frame's Direct3D children. Schedule a fresh paint
++     * when the frame regains activation, outside the window procedure. */
++    if ((params->msg == WM_ENABLE && params->wparam) ||
++        (params->msg == WM_ACTIVATE && LOWORD(params->wparam) != WA_INACTIVE))
++    {
++        WCHAR name[32];
++        DWORD error = GetLastError();
++
++        if (GetClassNameW( params->hwnd, name, ARRAY_SIZE(name) ) &&
++            (!wcscmp( name, L"OpusApp" ) || !wcscmp( name, L"XLMAIN" ) || !wcscmp( name, L"PPTFrameClass" )))
++            NtUserRedrawWindow( params->hwnd, NULL, 0, RDW_INVALIDATE | RDW_ALLCHILDREN );
++        SetLastError( error );
++    }
++
+     if (packed_size)
+     {
+         LRESULT *result_ptr = (LRESULT *)buffer - 1;

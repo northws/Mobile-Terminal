@@ -23,6 +23,12 @@ internal class WineRuntime(
 ) : RuntimeEnvironment {
     private val revision = BuildConfig.WINLATOR_REV
     private val root = File(base, revision)
+    // Wine crypt32 reads Android's system roots from /etc/security/cacerts.
+    // Android 14+ may deliver newer roots through the Conscrypt APEX.
+    private val systemRoots by lazy {
+        listOf(File("/apex/com.android.conscrypt/cacerts"), File("/system/etc/security/cacerts"))
+            .firstOrNull { it.isDirectory && it.canRead() && !it.list().isNullOrEmpty() }
+    }
     private val loader = File(context.applicationInfo.nativeLibraryDir, "libtawcroot.so")
     private val containers = File(base, "containers")
     private val prepare = Mutex()
@@ -83,6 +89,8 @@ internal class WineRuntime(
 
     // Upgrade only our own driver files. Leave user prefixes and custom DLLs intact.
     private suspend fun prepareTools() {
+        File(root, "exchange").mkdirs()
+        File(root, "etc/security/cacerts").mkdirs()
         val marker = File(tools, ".version")
         val unix = File(root, "opt/wine/lib/wine/x86_64-unix/winewayland.so")
         for (type in WineDriver.entries) File(root, type.mount.removePrefix("/")).mkdirs()
@@ -113,7 +121,8 @@ internal class WineRuntime(
         for (file in checkNotNull(adapter.listFiles())) {
             val path = when {
                 file.name == "wineserver" -> "bin"
-                version == WineRunner.OFFICE && file.name in setOf("d2d1.dll", "crypt32.dll", "wintrust.dll") -> "lib/wine/x86_64-windows"
+                version == WineRunner.OFFICE && file.name in setOf("d2d1.dll", "wined3d.dll", "user32.dll",
+                    "kernelbase.dll", "crypt32.dll", "wintrust.dll") -> "lib/wine/x86_64-windows"
                 else -> "lib/wine/x86_64-unix"
             }
             val dest = File(dir, "$path/${file.name}")
@@ -204,7 +213,7 @@ internal class WineRuntime(
             val alias = File(candidate, "data/data/com.winlator/files")
             alias.mkdirs()
             Os.symlink("../../../..", File(alias, "rootfs").path)
-            for (dir in listOf("proc", "dev", "sys", "tmp/shm", "tmp/.X11-unix", "mnt/exchange")) File(candidate, dir).mkdirs()
+            for (dir in listOf("proc", "dev", "sys", "tmp/shm", "tmp/.X11-unix", "mnt/exchange", "exchange")) File(candidate, dir).mkdirs()
             Os.chmod(File(candidate, "usr/local/bin/box64").path, 493)
             context.assets.open("generated/wine-pe.so").use { input ->
                 File(candidate, "usr/lib/mt-pe.so").outputStream().use { input.copyTo(it) }
@@ -221,6 +230,7 @@ internal class WineRuntime(
                 }
             }
             File(candidate, "system/fonts").mkdirs()
+            File(candidate, "etc/security/cacerts").mkdirs()
             home.mkdirs()
             progress("正在验证 Wine 加载器", null)
             val check = command(candidate, null, listOf("--version")).start()
@@ -532,7 +542,8 @@ internal class WineRuntime(
     // Starting Explorer explicitly keeps its InputOnly clip window alive. Without
     // a desktop size, Wine still maps each top-level window separately.
     fun launch(container: File, args: List<String>, directory: File? = null): Process {
-        val builder = command(root, container, listOf("C:\\windows\\system32\\explorer.exe", "/desktop") + args)
+        val desktop = profiles[container]?.desktopArgument(runners.current(container), args.firstOrNull()) ?: "/desktop"
+        val builder = command(root, container, listOf("C:\\windows\\system32\\explorer.exe", desktop) + args)
         if (directory != null) builder.directory(directory)
         return builder.redirectOutput(File("/dev/null")).start()
     }
@@ -569,6 +580,10 @@ internal class WineRuntime(
             }
             // Give tawcroot a guest path for reverse lookup of open D: descriptors.
             bind(home.path, "/mnt/exchange")
+            // wineserver resolves the relative dosdevices/d: symlink to /exchange
+            // in the guest when renaming a temporary file over a document.
+            bind(home.path, "/exchange")
+            if (runner == office.runner) systemRoots?.let { bind(it.path, "/etc/security/cacerts:ro") }
             if (File("/system/fonts").isDirectory) bind("/system/fonts", "/system/fonts:ro")
         }
         cmd.addAll(listOf("--", "/usr/local/bin/box64", if (server) "/opt/wine/bin/wineserver" else "/opt/wine/bin/wine"))

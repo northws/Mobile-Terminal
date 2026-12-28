@@ -4,6 +4,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WineInputTest {
+    @Test fun imeOnlySelectsKnownOfficeDesktops() {
+        for (name in listOf("Word", "Excel", "PowerPoint")) {
+            assertEquals(name, officeDesktopName("$name - Wine Desktop"))
+        }
+        assertNull(officeDesktopName("Document - Word"))
+        assertNull(officeDesktopName("Other - Wine Desktop"))
+    }
+
+    @Test fun onlyWineImeOwnsAnInvisibleInputSurface() {
+        val tab = GraphicsTab(5, "hidden", "Linux 窗口", false).apply { processId = 123; wineContainer = 14 }
+        assertTrue(tab.isWineImeSurface { if (it == 123) "mt-ime.exe" else null })
+        assertFalse(tab.isWineImeSurface { "explorer.exe" })
+        assertFalse(tab.isWineImeSurface { null })
+        tab.title = "登录"
+        assertFalse(tab.isWineImeSurface { "mt-ime.exe" })
+        tab.title = "mt-ime.exe"
+        assertTrue(tab.isWineImeSurface { "mt-ime.exe" })
+        tab.wineContainer = null
+        assertFalse(tab.isWineImeSurface { "mt-ime.exe" })
+    }
+
+    @Test fun officeShortcutsReuseOnlyTheMatchingLiveDesktop() {
+        fun desktop(id: Int, title: String, container: Int = 14) =
+            GraphicsTab(id, "host-$id", title, false).apply { wineContainer = container }
+        val tabs = listOf(desktop(1, "Word - Wine Desktop", 5), desktop(2, "Linux 窗口"),
+            desktop(3, "Word - Wine Desktop"), desktop(4, "Excel - Wine Desktop"), desktop(5, "PowerPoint - Wine Desktop"))
+        assertEquals(3, existingOfficeTab(tabs, 14, "office:Word"))
+        assertEquals(4, existingOfficeTab(tabs, 14, "office:Excel"))
+        assertEquals(5, existingOfficeTab(tabs, 14, "office:PowerPoint"))
+        for (value in listOf(null, "Word", "office:Outlook", "office:", "D:/EXCEL.EXE"))
+            assertNull(existingOfficeTab(tabs, 14, value))
+        tabs[2].pending = true
+        tabs[3].error = "closed"
+        assertNull(existingOfficeTab(tabs, 14, "office:Word"))
+        assertNull(existingOfficeTab(tabs, 14, "office:Excel"))
+    }
+
     @Test fun onlyOfficeHelpersWithANamedWindowFromTheSameProcessDeferFocus() {
         fun window(id: Int, title: String, pid: Int = 45, container: Int? = 5) =
             GraphicsTab(id, "host-$id", title, false).apply { processId = pid; wineContainer = container }

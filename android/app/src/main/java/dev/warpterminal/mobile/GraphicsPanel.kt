@@ -58,6 +58,7 @@ internal fun GraphicsPanel(tab: GraphicsTab, modifier: Modifier, service: Termin
                 modifier = Modifier.fillMaxSize(), update = {
                     it.wineWindow = tab.wineContainer != null
                     it.winePad = tab.wineContainer?.let { id -> service.wineSessions.pad(id) }
+                    it.wineDesktop = officeDesktopName(tab.title)
                     it.wineIme = tab.wineContainer?.let { id -> service.wineSessions.input(id) }
                     it.wineScale = tab.wineScaleOverride ?: wineScale ?: WineScale.SYSTEM
                     it.automaticIme = appearance.automaticIme

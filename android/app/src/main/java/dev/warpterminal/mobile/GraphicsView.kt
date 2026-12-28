@@ -19,6 +19,7 @@ internal class GraphicsView(context: Context, val windowId: String, private val 
     var wineWindow = false
     private val wheel = WineWheel()
     var wineIme: WineIme? = null
+    @Volatile var wineDesktop: String? = null
     var winePad: WinePad? = null
     @Volatile var wineFocused = false
         private set

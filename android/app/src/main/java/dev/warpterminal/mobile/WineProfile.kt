@@ -79,6 +79,7 @@ internal data class WineProfile(
     val vulkan: Boolean = false,
     val turnipBuild: String = "",
     val glBuild: String = "",
+    val officeDesktop: Boolean = true,
 ) {
     val gpu get() = renderer != WineRenderer.BUILTIN
     val usesTurnip get() = gpu || vulkan || gl == WineGl.ZINK
@@ -86,13 +87,29 @@ internal data class WineProfile(
     // selected OpenGL backend and leave DXVK, VKD3D and offline setup alone.
     val officeD3dConfig get() = if (vulkan && gl == WineGl.DEFAULT && display == WineDisplay.X11)
         "renderer=vulkan" else "renderer=gl"
+    // Keep Office's transient setup and sign-in windows on the same X surface
+    // as their parent. Each program gets its own desktop within this prefix.
+    fun desktopArgument(runner: WineRunner, executable: String?): String {
+        if (!officeDesktop || display != WineDisplay.X11 || runner != WineRunner.OFFICE || executable == null)
+            return "/desktop"
+        val path = executable.replace('\\', '/')
+        if (!officeDirectory.matches(path.substringBeforeLast('/', ""))) return "/desktop"
+        val name = when (path.substringAfterLast('/').uppercase()) {
+            "WINWORD.EXE" -> "Word"
+            "EXCEL.EXE" -> "Excel"
+            "POWERPNT.EXE" -> "PowerPoint"
+            else -> return "/desktop"
+        }
+        return "/desktop=$name,1200x780"
+    }
+
     val dlls get() = buildList {
         if (gpu) addAll(listOf("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"))
         if (renderer == WineRenderer.VKD3D) addAll(listOf("d3d12", "d3d12core"))
         if (gamepad) addAll(pads)
     }
     fun encode() = listOf(display.name, renderer.name, sound, gamepad, chinese,
-        scale.name, preset.name, frameLimit.name, memory.name, hud.name, gl.name, turnip.name, vulkan, turnipBuild, glBuild).joinToString(",")
+        scale.name, preset.name, frameLimit.name, memory.name, hud.name, gl.name, turnip.name, vulkan, turnipBuild, glBuild, officeDesktop).joinToString(",")
 
     fun environment(nativeDlls: List<String> = emptyList()) = buildMap {
         putAll(preset.environment())
@@ -159,6 +176,8 @@ internal data class WineProfile(
     }
 
     companion object {
+        private val officeDirectory = Regex(
+            """C:/Program Files( \(x86\))?/Microsoft Office/(root/Office16|Office1[456])""", RegexOption.IGNORE_CASE)
         val pads = listOf("xinput1_1", "xinput1_2", "xinput1_3", "xinput1_4", "xinput9_1_0")
         fun decode(value: String?): WineProfile = runCatching {
             val parts = requireNotNull(value).split(',')
@@ -175,7 +194,8 @@ internal data class WineProfile(
                 option(9, WineHud.entries, WineHud.OFF),
                 option(10, WineGl.entries, WineGl.DEFAULT),
                 option(11, WineTurnip.entries, WineTurnip.V2632),
-                parts.getOrNull(12)?.toBooleanStrictOrNull() ?: false, build(13), build(14))
+                parts.getOrNull(12)?.toBooleanStrictOrNull() ?: false, build(13), build(14),
+                parts.getOrNull(15)?.toBooleanStrictOrNull() ?: true)
         }.getOrElse { WineProfile() }
     }
 }

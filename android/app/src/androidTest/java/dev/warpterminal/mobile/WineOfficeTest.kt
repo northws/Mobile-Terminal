@@ -38,7 +38,7 @@ class WineOfficeTest {
             assertTrue(runCatching { wine.container(1, true) }.isFailure)
             val container = wine.container(2, true)
             assertTrue(wine.office.owns(container))
-            for (name in listOf("crypt32.dll", "wintrust.dll", "d2d1.dll")) {
+            for (name in listOf("crypt32.dll", "wintrust.dll", "d2d1.dll", "wined3d.dll", "user32.dll", "kernelbase.dll")) {
                 val module = File(wine.office.runner, "lib/wine/x86_64-windows/$name")
                 val packaged = File(base, "tools/runners/OFFICE/$name")
                 val prefix = File(container, "home/.wine/drive_c/windows/system32/$name")
@@ -71,6 +71,8 @@ class WineOfficeTest {
                 assertTrue("Office graphics and WinRT probe timed out", probe.waitFor(45, TimeUnit.SECONDS))
                 assertEquals("Office graphics and WinRT probe", 0, probe.exitValue())
                 assertTrue(report.readText().contains("Office graphics and WinRT OK"))
+                assertArrayEquals(byteArrayOf(2, 0, 0, 0), File(wine.home, "original.docx").readBytes())
+                assertFalse(File(wine.home, "pending.tmp").exists())
                 val mono = wine.run(container, listOf("Z:\\usr\\share\\wine\\mono\\wine-mono-10.1.0\\lib\\mono\\4.5\\mcs.exe", "--version"), diagnostic = report)
                 assertTrue(mono.waitFor(60, TimeUnit.SECONDS))
                 assertEquals(0, mono.exitValue())

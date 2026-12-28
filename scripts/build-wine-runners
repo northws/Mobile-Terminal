@@ -36,17 +36,22 @@ prepare() {
     fi
     cp "$source/COPYING.LIB" "$stage/licenses/$target-LGPL"
 }
-# Only build the x64 Direct2D module used by Wine4Office. Keep an independent
-# source tree per patch so editing or reverting the patch cannot reuse old code.
+# Rebuild the x64 GUI and locale modules against the same Wine4Office
+# source. Changing any patch invalidates the shared build directory.
 fetch wine4office-$WINE4OFFICE_REV.tar.gz "$WINE4OFFICE_SOURCE_SHA256" "https://codeload.github.com/ttv20/wine4office/tar.gz/$WINE4OFFICE_REV"
 (
     patch_file=$root/upstream/wine4office-d2d-effects.patch
-    checksum=$(sha256sum "$patch_file")
+    swapchain_patch=$root/upstream/wine4office-swapchain.patch
+    popup_patch=$root/upstream/wine4office-popup.patch
+    patches=("$patch_file" "$swapchain_patch" "$popup_patch" "$root/upstream/wine4office-locale.patch")
+    checksum=$(cat "${patches[@]}" | sha256sum)
     office=$work/office-$WINE4OFFICE_REV-${checksum%% *}
     if [[ ! -f $office/src/.patched ]]; then
         temp=$(mktemp -d "$work/office.XXXXXXXX")
         tar -xzf "wine4office-$WINE4OFFICE_REV.tar.gz" -C "$temp" --strip-components=1
-        patch --batch --forward --fuzz=0 -p1 -d "$temp" < "$patch_file"
+        for change in "${patches[@]}"; do
+            patch --batch --forward --fuzz=0 -p1 -d "$temp" < "$change"
+        done
         touch "$temp/.patched"
         mkdir -p "$office"
         mv "$temp" "$office/src"
@@ -56,8 +61,11 @@ fetch wine4office-$WINE4OFFICE_REV.tar.gz "$WINE4OFFICE_SOURCE_SHA256" "https://
     if [[ ! -f Makefile ]]; then
         "$office/src/configure" --enable-archs=x86_64 --disable-tests --without-x --without-wayland
     fi
-    make -j"${WARP_JOBS:-8}" dlls/d2d1/x86_64-windows/d2d1.dll
-    x86_64-w64-mingw32-strip --strip-debug -o "$stage/runners/OFFICE/d2d1.dll" dlls/d2d1/x86_64-windows/d2d1.dll
+    make -j"${WARP_JOBS:-8}" dlls/d2d1/x86_64-windows/d2d1.dll dlls/wined3d/x86_64-windows/wined3d.dll \
+        dlls/user32/x86_64-windows/user32.dll dlls/kernelbase/x86_64-windows/kernelbase.dll
+    for module in d2d1 wined3d user32 kernelbase; do
+        x86_64-w64-mingw32-strip --strip-debug -o "$stage/runners/OFFICE/$module.dll" "dlls/$module/x86_64-windows/$module.dll"
+    done
     cp "$office/src/COPYING.LIB" "$stage/licenses/Wine4Office-LGPL"
     cp "$office/src/LICENSE" "$stage/licenses/Wine4Office-LICENSE"
 )

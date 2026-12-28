@@ -54,13 +54,15 @@ internal object WineOfficeRegistry {
     }
 
     // The prefix template predates these Wine4Office activation factories.
-    // Keep the mappings in sync with twinapi.appcore and wintypes/classes.idl.
+    // Keep the mappings in sync with the corresponding Wine4Office classes.idl files.
     private val factories = mapOf(
         "Windows.ApplicationModel.Core.CoreApplication" to "twinapi.appcore.dll",
         "Windows.ApplicationModel.DataTransfer.DataTransferManager" to "twinapi.appcore.dll",
         "Windows.System.Profile.RetailInfo" to "twinapi.appcore.dll",
         "Windows.UI.ViewManagement.ApplicationView" to "twinapi.appcore.dll",
         "Windows.Foundation.Collections.PropertySet" to "wintypes.dll",
+        "Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager" to "windows.security.authentication.onlineid.dll",
+        "Windows.Security.Authentication.Web.Core.WebTokenRequest" to "windows.security.authentication.onlineid.dll",
     )
 
     private fun available(directory: File, filename: String): Boolean {

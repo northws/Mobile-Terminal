@@ -104,6 +104,7 @@ class WineOfficeRegistryTest {
         val wow = File(native.parentFile, "syswow64").apply { mkdir() }
         File(native, "twinapi.appcore.dll").writeText("dll")
         File(wow, "wintypes.dll").writeText("dll")
+        File(native, "windows.security.authentication.onlineid.dll").writeText("dll")
         Files.createSymbolicLink(File(wow, "twinapi.appcore.dll").toPath(), File(native, "twinapi.appcore.dll").toPath())
         val base = """\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows."""
         val original = """[Software${base}System.Profile.RetailInfo] 123
@@ -117,6 +118,9 @@ class WineOfficeRegistryTest {
         assertTrue(result.startsWith(original))
         val added = result.removePrefix(original)
         assertFalse(added.contains("RetailInfo"))
+        for (factory in listOf("WebAuthenticationCoreManager", "WebTokenRequest")) {
+            assertTrue(added.contains("[Software${base}Security.Authentication.Web.Core.$factory]"))
+        }
         assertTrue(added.contains("[Software${base}UI.ViewManagement.ApplicationView]"))
         assertTrue(added.contains("[Software${base}ApplicationModel.DataTransfer.DataTransferManager]"))
         assertTrue(added.contains("[Software${base}ApplicationModel.Core.CoreApplication]"))
