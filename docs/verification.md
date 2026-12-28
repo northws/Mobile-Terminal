@@ -1,5 +1,11 @@
 # Mobile Terminal 验证记录
 
+## v2.1.0 正式包
+
+2026-12-28，版本 2.1.0（54）。相对 2.0.10 的应用代码只调整版本号。使用原签名构建 ARM64 APK，文件大小为 1,464,940,262 字节，SHA-256 为 `55ff850b6abc8e6a3cf7f7df60d6bea1df58d0bfdc354d0e30d388b8ee3251cb`。核对包名、版本、ABI、v3 签名和 v2.0.0 证书一致性，16 KiB 对齐、Wine 组件、UML 可执行文件及磁盘校验均通过。
+
+主机执行 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process`。115 项 Release 单元测试通过，零跳过。以下真机结果来自 2.0.10 及之前的独立测试包，设备为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，ARM64，4 KiB 页）。本次未在平板覆盖安装 v2.1.0，未在模拟器或 16 KiB 页设备上运行。
+
 ## 2.0.7 至 2.0.10 的 Office 登录与文档编辑，2026-12-28
 
 实测设备为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。未使用模拟器。Office 测试在独立的 `Mobile Terminal (Test)`（`dev.warpterminal.mobile.beta.wineqa`）容器 14 进行，使用 Microsoft 365 企业应用版 Current 简体中文 x64 `16.0.20729.20116`、Wine4Office 11.14、XWayland、默认 OpenGL、Wine 默认 Direct3D 和 Vulkan · Turnip 26.3.2。容器 5 的 LTSC 2024 未改动，原先的 Excel、PowerPoint 修复提示仍待解决。正式应用只核验了安装、签名和数据目录，没有启动其中的容器。

@@ -2,9 +2,9 @@
 
 Mobile Terminal 是一款 Android 原生终端。它在手机本地运行 Debian Bash，从 Warp 上游获取命令块边界，并使用 Termux 提供的 VT 终端渲染全屏程序。
 
-## v2.0.0 的 Wine 环境（实验）
+## v2.1.0 的 Wine 环境（实验）
 
-[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v2.0.0) · [验证记录](docs/verification.md#v200-正式包)
+[下载 ARM64 正式 APK 和 SHA-256 校验文件](https://github.com/northws/Mobile-Terminal/releases/tag/v2.1.0) · [验证记录](docs/verification.md#v210-正式包)
 
 Wine 与 tawcroot、UML 并列，首次使用无需安装 Debian。升级正式版前请先备份重要文件、关闭会话并等待 UML 正常关机，然后覆盖安装。请保留原有磁盘。正式版与独立测试包各自保存数据。
 
@@ -85,7 +85,7 @@ XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围
 
 从 2.0.4 起，关闭容器后首次启动会补齐 DirectWrite 的中日韩字体回退和五个 WinRT 类的注册，保留用户已有设置，无需重装 Office。离线部署时，如果组件注册所需的 MSI 服务或无窗口控制台进程被挂起，应用会核对进程状态和容器归属，再尝试恢复。
 
-**2.0.10 的 Office 登录窗口和文档编辑**
+**Office 登录窗口和文档编辑**
 
 - 先保存文档并结束 Office 容器，覆盖安装后重新启动。已有 Microsoft 365 容器无需重新部署。使用 XWayland 时，「容器设置 → 窗口与显示 → Office 兼容桌面」默认开启。Word、Excel 和 PowerPoint 各用一个标签，同一程序的文档、首次设置和登录弹窗共用桌面。再次点击程序坞的同一 Office 入口会返回该容器已有的标签。关闭开关可恢复逐窗口显示。其他程序和原生 Wayland 保持原有显示方式。
 - 想先编辑本地文件时，可在「登录后即可开始使用」页按一次 Esc。若已打开账号框，先点账号框右上角的 ×，等首次设置页重新出现后再按 Esc。如果直接返回文档，便可继续编辑。Office 是否允许编辑取决于当前许可状态。APK 不提供许可，也不会自动接受协议或登录。
