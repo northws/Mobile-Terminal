@@ -17,6 +17,24 @@ internal object WineOfficeRegistry {
         "Noto Sans CJK KR\tSource Han Sans K",
     )
 
+    // Click-to-Run can list several products (e.g. Project alongside Office).
+    // Only report recognized suite IDs from this prefix's configuration.
+    private const val configuration = """[Software\\Microsoft\\Office\\ClickToRun\\Configuration]"""
+    fun editions(container: File): List<OfficeEdition> {
+        val registry = File(container.canonicalFile, "home/.wine/system.reg")
+        if (!registry.isFile || registry.canonicalFile != registry) return emptyList()
+        return registry.useLines { lines ->
+            var active = false
+            for (line in lines) {
+                if (line.startsWith('[')) active = line.startsWith(configuration, ignoreCase = true)
+                if (!active || !line.startsWith("\"ProductReleaseIds\"=\"", ignoreCase = true) || !line.endsWith('"')) continue
+                val ids = line.substringAfter('=').trim('"').split(',').map { it.trim() }
+                return@useLines OfficeEdition.entries.filter { edition -> ids.any { it.equals(edition.product, true) } }
+            }
+            emptyList()
+        }
+    }
+
     // DirectWrite enumerates HKLM's font registrations. The template lacks
     // these entries even though the files already exist under windows/Fonts.
     private const val fontsKey = """[Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]"""

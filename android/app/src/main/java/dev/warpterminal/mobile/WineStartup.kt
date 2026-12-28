@@ -23,11 +23,20 @@ internal fun isStoppedWineHelper(args: List<String>, status: String, mode: WineB
     }
     val path = args.getOrNull(index)?.lowercase() ?: return false
     val system = "c:\\windows\\system32\\"
-    if (!path.startsWith(system)) return false
-    val name = path.removePrefix(system)
+    // During registration Click-to-Run invokes this helper by basename. Only
+    // accept the exact task cleanup command observed during deployment.
+    val name = when {
+        path.startsWith(system) -> path.removePrefix(system)
+        path == "schtasks.exe" -> path
+        else -> return false
+    }
     if (name !in bootPrograms) {
         if (mode != WineBootstrap.ODT) return false
         when (name) {
+            "schtasks.exe" -> {
+                if (args.drop(4).dropLastWhile { it.isEmpty() } !=
+                    listOf("/Delete", "/F", "/tn", "Microsoft\\Office\\Office Automatic Updates 2.0")) return false
+            }
             // Click-to-Run starts an MSI embedding server during component registration.
             "msiexec.exe" -> {
                 if (args.getOrNull(4) != "-Embedding" || args.drop(6).any { it.isNotEmpty() }) return false

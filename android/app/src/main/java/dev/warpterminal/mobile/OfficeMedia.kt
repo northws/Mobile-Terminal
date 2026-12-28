@@ -9,7 +9,33 @@ internal enum class OfficeEdition(val label: String, val product: String, val ch
     PRO_2021("LTSC 2021 专业增强版", "ProPlus2021Volume", "PerpetualVL2021"),
     STANDARD_2021("LTSC 2021 标准版", "Standard2021Volume", "PerpetualVL2021"),
     FAMILY("Microsoft 365 家庭版或个人版", "O365HomePremRetail", "Current"),
-    ENTERPRISE("Microsoft 365 企业应用版", "O365ProPlusRetail", "Current"),
+    ENTERPRISE("Microsoft 365 企业应用版", "O365ProPlusRetail", "Current");
+
+    val ltsc2024 get() = this == PRO_2024 || this == STANDARD_2024
+}
+
+// The version number alone does not identify an Office update channel.
+// ODT remains authoritative for other channels and descriptor formats.
+internal enum class OfficeChannel(val title: String, val id: String, private val root: String) {
+    LTSC_2024("Office LTSC 2024", "PerpetualVL2024", "7983bac0-e531-40cf-be00-fd24fe66619c"),
+    CURRENT("当前通道 (Current)", "Current", "492350f6-3a01-4f97-b9c0-c7c6ddf67d60");
+
+    fun checkProduct(edition: OfficeEdition) {
+        check(edition.channel == id) {
+            "此离线源属于 $title，无法安装 ${edition.label}。请选择与许可和安装源匹配的产品，或导入 ${edition.channel} 通道的安装包。"
+        }
+    }
+
+    companion object {
+        private val delivery = Regex("""<DeliveryMechanism\s+FFNRoot="([a-fA-F0-9-]{36})"\s*/>""")
+        private val build = Regex("""<Available\s+Build="([0-9.]+)"""")
+
+        fun fromDescriptor(xml: String, version: String): OfficeChannel? {
+            if (build.find(xml)?.groupValues?.get(1) != version) return null
+            val root = delivery.findAll(xml).singleOrNull()?.groupValues?.get(1) ?: return null
+            return entries.firstOrNull { it.root.equals(root, ignoreCase = true) }
+        }
+    }
 }
 
 internal data class OfficeSelection(
@@ -29,6 +55,8 @@ internal class OfficeMedia private constructor(
     val version: String,
     val languages: List<String>,
 ) {
+    val versionCabinet get() = "$sourcePath\\Office\\Data\\v64_$version.cab"
+
     fun matches(selection: OfficeSelection) = setupPath == selection.setupPath && sourcePath == selection.sourcePath &&
         version == selection.version && selection.language in languages
 

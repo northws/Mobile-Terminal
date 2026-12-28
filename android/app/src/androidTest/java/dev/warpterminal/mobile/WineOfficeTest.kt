@@ -38,6 +38,13 @@ class WineOfficeTest {
             assertTrue(runCatching { wine.container(1, true) }.isFailure)
             val container = wine.container(2, true)
             assertTrue(wine.office.owns(container))
+            for (name in listOf("crypt32.dll", "wintrust.dll", "d2d1.dll")) {
+                val module = File(wine.office.runner, "lib/wine/x86_64-windows/$name")
+                val packaged = File(base, "tools/runners/OFFICE/$name")
+                val prefix = File(container, "home/.wine/drive_c/windows/system32/$name")
+                assertTrue(name, packaged.length() > 0 && packaged.readBytes().contentEquals(module.readBytes()))
+                assertTrue(name, module.readBytes().contentEquals(prefix.readBytes()))
+            }
             assertFalse(wine.office.owns(normal))
             val selection = OfficeSelection("D:\\Downloads\\setup.exe", "D:\\Downloads", "16.0.17932.20884", "zh-cn", OfficeEdition.PRO_2024)
             for (id in listOf(1, 2)) {
@@ -55,7 +62,8 @@ class WineOfficeTest {
                 assertTrue(version.waitFor(30, TimeUnit.SECONDS))
                 assertTrue(report.readText().contains("11.14"))
                 val cmd = wine.run(container, listOf("cmd", "/c", "ver"), diagnostic = report)
-                assertTrue(cmd.waitFor(45, TimeUnit.SECONDS))
+                val startup = scope.launch { wine.recoverWineStartup(2, WineBootstrap.OFFICE) { cmd.isAlive } }
+                try { assertTrue(cmd.waitFor(45, TimeUnit.SECONDS)) } finally { startup.cancel() }
                 assertEquals(0, cmd.exitValue())
                 assertTrue(report.readText().contains("Microsoft Windows"))
                 File(context.filesDir, "mt-test.exe").copyTo(File(drive, "mt-test.exe"))

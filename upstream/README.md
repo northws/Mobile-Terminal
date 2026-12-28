@@ -79,6 +79,8 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 
 ## beta 的 Wine4Office 插件与 Bottles 选项
 
+- 2.0.6 保留 11.14 的 Wine 加载器、Unix 模块和图形适配。从 [Wine4Office 0.2.2-beta.2 发布包](https://github.com/ttv20/wine4office/releases/tag/0.2.2-beta.2) 取未改动的 x86_64 `wintrust.dll` 和 `crypt32.dll`，修复 Microsoft 365 Current `16.0.20729.20116` 的 ClickToRunSvc 访问异常。对应[源码提交](https://github.com/ttv20/wine4office/tree/a8ca0f9e2bc17a9e504d27403b04007433bc349d) 为 LGPL-2.1-or-later。`WINE4OFFICE_C2R_*` 锁定版本、提交和归档及许可证的 SHA-256。`wine-tools.tar` 携带 `licenses/Wine4Office-C2R-LICENSE`，LGPL 正文与 11.14 相同。分发须履行对应源码提供义务。两个 PE 模块仅用于专用 Wine4Office 运行时，已有前缀里的文件保留。未引入 11.17 的许可组件。通过 `scripts/verify-uml-apk.py` 检查归档内容，设备用例核对内置文件、运行时和新前缀。完整安装、启动及 LTSC 限制见[验证记录](../docs/verification.md)。
+
 - 2.0.3 的 `scripts/build-wine-runners` 校验 `WINE4OFFICE_SOURCE_SHA256`，在 11.14 源码上应用 `wine4office-d2d-effects.patch`，仅编译 x86_64 的 `d2d1.dll`。3D Transform 的属性定义参考上方锁定的 Wine 11.23。补丁处理平面仿射变换、Atlas 的原点偏移及 Tile 的首块回放，未实现透视变换、图集边缘填充和无限平铺。Word 首次设置请求这些效果，缺少时许可页会空白。Wine 优先从运行时加载内置模块，所以应用只原子替换专用运行时的 `lib/wine/x86_64-windows/d2d1.dll`，保留已有容器中的 DLL。许可证随 `wine-tools.tar` 存放在 `licenses/Wine4Office-LGPL` 和 `licenses/Wine4Office-LICENSE`。分发修改后的模块时须满足对应源码提供义务。执行 `bash scripts/test-device --wine --office` 验证加载器实际返回的效果属性，完整应用的测试结果见[验证记录](../docs/verification.md)。
 
 - [Wine4Office 源码](https://github.com/ttv20/wine4office/tree/5e763e7f23ff2596292a0b0de64416b93411bd9a) 采用 LGPL-2.1-or-later。使用 [0.1.11 RC2 官方归档](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) 中的 Wine 11.14 x86_64 WoW64 构建。`revisions.env` 锁定源码提交、发布标签、文件名、字节数和 SHA-256。APK 不包含该归档、Linux 桌面管理器或任何 Microsoft Office 文件。重新分发插件时需保留许可和版权声明并履行对应源码提供义务。

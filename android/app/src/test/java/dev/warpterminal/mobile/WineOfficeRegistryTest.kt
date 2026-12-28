@@ -11,6 +11,30 @@ class WineOfficeRegistryTest {
     @get:Rule val temp = TemporaryFolder()
     private val key = """[Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]"""
 
+    @Test fun reportsOnlyInstalledSuitesFromTheContainersClickToRunConfiguration() {
+        val prefix = temp.newFolder("home", ".wine")
+        val registry = File(prefix, "system.reg")
+        assertTrue(WineOfficeRegistry.editions(temp.root).isEmpty())
+        val original = """[Software\\Microsoft\\Office\\16.0\\ClickToRunStore]
+"ProductReleaseIds"="Standard2024Volume"
+[Software\\Microsoft\\Office\\ClickToRun\\Configuration] 1798444076
+"ProductReleaseIds"="ProjectPro2024Volume, proplus2024volume,ProPlus2024Volume"
+[Software\\Other]
+"ProductReleaseIds"="O365HomePremRetail"
+"""
+        registry.writeText(original)
+        assertEquals(listOf(OfficeEdition.PRO_2024), WineOfficeRegistry.editions(temp.root))
+        assertEquals(original, registry.readText())
+        registry.writeText(original.replace("proplus2024volume,ProPlus2024Volume", "O365ProPlusRetail"))
+        assertEquals(listOf(OfficeEdition.ENTERPRISE), WineOfficeRegistry.editions(temp.root))
+        registry.writeText(original.replace("Configuration]", "Configuration\\\\Other]"))
+        assertTrue(WineOfficeRegistry.editions(temp.root).isEmpty())
+        val other = temp.newFile("foreign.reg").apply { writeText(original) }
+        assertTrue(registry.delete())
+        Files.createSymbolicLink(registry.toPath(), other.toPath())
+        assertTrue(WineOfficeRegistry.editions(temp.root).isEmpty())
+    }
+
     @Test fun suppliesCjkFallbacksWithoutReplacingCustomAliases() {
         val original = """[Software\\Wine\\Fonts\\Replacements]
 "noto sans cjk sc"="Custom Font"

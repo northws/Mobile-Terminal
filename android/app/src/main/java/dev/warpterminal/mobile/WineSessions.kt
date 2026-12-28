@@ -212,7 +212,7 @@ internal class WineSessions(
                 withContext(Dispatchers.IO) {
                     wine.deployOffice(id, selection) { deploymentStatus = id to it }
                 }
-                deploymentStatus = id to "Office 安装已完成，已检测到 Word 和 Excel"
+                deploymentStatus = id to "Office 安装完成，已检测到 Word、Excel 和 PowerPoint"
             } catch (e: CancellationException) {
                 throw e
             } catch (_: LinkageError) {

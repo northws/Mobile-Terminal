@@ -41,6 +41,16 @@ class OfficeZipTest {
         assertFalse(File(media.setup.parentFile, "other.exe").exists())
     }
 
+    @Test fun importsCurrentChannelCatalogsAndArm64xFiles() = runBlocking {
+        val home = tmp.newFolder("exchange")
+        val extra = listOf("i640.cab.cat", "stream.x64.x-none.dat.cat", "stream.x64.zh-cn.dat.cat", "sa640.cab",
+            "stream.x64.x-none.arm64x.dat", "stream.x64.x-none.arm64x.dat.cat")
+        val archive = zip(files + extra.map { "Office/Data/$version/$it" })
+        OfficeZip.import(home, archive.inputStream()) {}
+        val folder = OfficeMedia.find(home).single().setup.parentFile!!
+        extra.forEach { assertTrue(it, File(folder, "Data/$version/$it").isFile) }
+    }
+
     @Test fun corruptIncompleteAndCancelledImportsDoNotPublishAndCanRetry() = runBlocking {
         val home = tmp.newFolder("exchange")
         val corrupt = zip(files).apply { this[30 + files.first().length] = 0 }

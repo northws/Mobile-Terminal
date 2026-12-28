@@ -79,13 +79,29 @@ XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围
 
    如果已有解压好的安装源，也可以把 Office 部署工具 `setup.exe` 和整个 `Office` 目录放在 `D:\Downloads` 或 `D:\Downloads\Office` 下。也支持 `setup.exe` 与 `Data` 同级，例如 `D:\Downloads\Office\Office\setup.exe` 和 `D:\Downloads\Office\Office\Data\v64.cab`。保留 `Data` 下的版本子目录、CAB 和语言文件。只有在线引导程序 `OfficeSetup.exe` 时无法进行离线安装。
 4. 新容器创建后还需至少 8 GiB 可用空间。点「安装离线 Office」，核对路径、版本号和语言，选择与安装源和许可匹配的产品，点「开始安装」。目前识别简体中文和英语的 64 位安装源，产品列表不代表兼容性承诺。应用会生成临时 XML，用 `setup.exe /configure` 启动，安装期间使用 Box64 默认预设。直接双击部署工具不会传入这些配置。
-5. 安装窗口可能暂时消失。请在「Windows 应用」里查看阶段和等待时间，保持容器运行。安装器返回成功且检测到 Word 和 Excel 后，程序列表会更新。安装源缺文件时可补齐后点「重新检测」。若失败后留下 Click-to-Run 服务，请在新容器中重试。
+5. 安装窗口可能暂时消失。请在「Windows 应用」里查看阶段和等待时间，保持容器运行。应用会核对 Word、Excel 和 PowerPoint 三个程序文件，再报告安装结果。检测到程序文件仍需要完成 Office 首次设置。安装源缺文件时可补齐后点「重新检测」。若失败后留下 Click-to-Run 服务，请在新容器中重试。
 
-**在支持 Turnip 的 Adreno 设备上试用 Word**。从 2.0.3 起，先关闭 Office 容器，在「容器设置」选择「XWayland」，将「OpenGL」设为「默认」，将「Direct3D 渲染」设为「Wine 默认」，然后打开「Vulkan · Turnip」。这会让 Office 使用 WineD3D 的 Vulkan 渲染器，无需下载 DXVK。关闭开关即可恢复默认软件渲染。新旧 Wine4Office 容器在没有运行进程时会自动补登记已有的常用字体。
+**在支持 Turnip 的 Adreno 设备上试用 Office**。从 2.0.3 起，先关闭 Office 容器，在「容器设置」选择「XWayland」，将「OpenGL」设为「默认」，将「Direct3D 渲染」设为「Wine 默认」，然后打开「Vulkan · Turnip」。这会让 Office 使用 WineD3D 的 Vulkan 渲染器，无需下载 DXVK。关闭开关即可恢复默认软件渲染。新旧 Wine4Office 容器在没有运行进程时会自动补登记已有的常用字体。
 
 从 2.0.4 起，关闭容器后首次启动会补齐 DirectWrite 的中日韩字体回退和五个 WinRT 类的注册，保留用户已有设置，无需重装 Office。离线部署时，如果组件注册所需的 MSI 服务或无窗口控制台进程被挂起，应用会核对进程状态和容器归属，再尝试恢复。
 
-插件不含 Microsoft Office 或许可。真机验证了 LTSC 2024 专业增强版 `16.0.17932.20884` 简体中文的离线安装。在上述 Turnip 设置下，测试机能显示 Word 登录页的中文标题、说明和按钮。从 2.0.5 起，同进程的辅助窗口不会再自动盖住已打开的 Word 登录页和许可页。仍可用悬浮按钮里的「切换会话」手动选择窗口。仅在登录页按 Esc 可进入中文许可协议，请自行阅读并决定是否接受。Excel 和 PowerPoint 仍会提示修复。尚未验证激活、文档正文显示、编辑和保存。详见[验证记录](docs/verification.md)。
+**2.0.6 的 Excel 和 PowerPoint**
+
+- 使用 Microsoft 365 企业应用版许可时，选择 64 位 Current 通道的安装源。荣耀 MagicPad3 Pro 13.3 上的简体中文 `16.0.20729.20116` 已能部署，从程序坞打开 Excel 和 PowerPoint 均显示中文登录和许可页。请自行登录并决定是否接受许可。尚未验证激活、编辑、保存或重新打开文档。
+- LTSC 2024 专业增强版 `16.0.17932.20884` 可以部署，Word 可显示登录页和许可页，但 Excel 和 PowerPoint 仍提示修复。升级 APK 不会转换已安装的产品，也不会赋予 Microsoft 365 使用权。已有相应订阅时，可在原容器的 Office 卡片中点「新建 Office 容器」，单独导入 Current 安装包。原容器和共享 D 盘会保留。
+- 2.0.6 会检查离线包中所选版本的更新通道。已识别的 LTSC 2024 和 Current 通道若与所选产品冲突，应用会在启动部署工具前提示。其他通道和无法识别的清单交由微软部署工具判断。重选安装源后须重新选择产品。
+
+如需制作 Microsoft 365 企业应用版离线包，请从微软获得 [Office 部署工具](https://learn.microsoft.com/zh-cn/microsoft-365-apps/deploy/overview-office-deployment-tool)，将以下内容保存为 `current.xml`。在 Windows 上运行 `setup.exe /download current.xml`。下载成功后，将该 `setup.exe` 和生成的 `Office` 文件夹一起压缩为 ZIP。保留所有目录层级、语言包、目录签名文件和 ARM64X 数据文件。使用常规 ZIP 或 ZIP64 格式，不加密。导入时请保持应用在前台。若切到后台后解压进度暂停，先返回应用查看进度能否继续。此命令下载当时的 Current 版本，可能与实测版本不同。
+
+```xml
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="Current">
+    <Product ID="O365ProPlusRetail"><Language ID="zh-cn" /></Product>
+  </Add>
+</Configuration>
+```
+
+插件和 APK 均不含 Microsoft Office 或许可。首次设置时可通过悬浮按钮的「切换会话」手动选窗。测试中仅在登录页按 Esc 查看许可页。详见[验证记录](docs/verification.md)。
 
 ### Wine 扩展与 Winetricks
 

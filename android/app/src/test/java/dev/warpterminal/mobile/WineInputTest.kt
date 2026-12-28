@@ -59,6 +59,22 @@ class WineInputTest {
         }
     }
 
+    @Test fun onlyResumeOfficeUpdateTaskCleanupDuringDeployment() {
+        val loader = listOf("/usr/local/bin/box64", "/opt/wine/lib/wine/x86_64-unix/wine-preloader",
+            "/opt/wine/lib/wine/x86_64-unix/wine")
+        val status = "State:\tT (stopped)\nTracerPid:\t0\nThreads:\t1\nSigBlk:\tfffffffe3ffbfa17\n"
+        val task = listOf("/Delete", "/F", "/tn", "Microsoft\\Office\\Office Automatic Updates 2.0")
+        val args = loader + "schtasks.exe" + task
+        assertTrue(isStoppedWineHelper(args + "", status, WineBootstrap.ODT))
+        assertFalse(isStoppedWineHelper(args, status, WineBootstrap.OFFICE))
+        assertFalse(isStoppedWineHelper(args, status, WineBootstrap.PROTON))
+        assertFalse(isStoppedWineHelper(args, status.replace("T (stopped)", "S (sleeping)"), WineBootstrap.ODT))
+        assertFalse(isStoppedWineHelper(loader + "D:\\schtasks.exe" + task, status, WineBootstrap.ODT))
+        assertFalse(isStoppedWineHelper(loader + "msiexec.exe" + task, status, WineBootstrap.ODT))
+        assertFalse(isStoppedWineHelper(args.dropLast(1) + "Other", status, WineBootstrap.ODT))
+        assertFalse(isStoppedWineHelper(args + "/S", status, WineBootstrap.ODT))
+    }
+
     @Test fun onlyDeploymentCanResumeAHeadlessConsoleServer() {
         val host = listOf("/usr/local/bin/box64", "/opt/wine/lib/wine/x86_64-unix/wine-preloader",
             "/opt/wine/lib/wine/x86_64-unix/wine", "C:\\windows\\system32\\conhost.exe")

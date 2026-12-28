@@ -62,6 +62,18 @@ fetch wine4office-$WINE4OFFICE_REV.tar.gz "$WINE4OFFICE_SOURCE_SHA256" "https://
     cp "$office/src/LICENSE" "$stage/licenses/Wine4Office-LICENSE"
 )
 
+# New Click-to-Run catalogs crash the 11.14 trust provider. Keep both x64
+# certificate modules from one upstream build and leave the Unix ABI intact.
+provider=wine4office-$WINE4OFFICE_C2R_TAG-x86_64
+license=wine4office-$WINE4OFFICE_C2R_TAG.LICENSE
+fetch "$provider.tar.zst" "$WINE4OFFICE_C2R_SHA256" \
+    "https://github.com/ttv20/wine4office/releases/download/$WINE4OFFICE_C2R_TAG/$provider.tar.zst"
+fetch "$license" "$WINE4OFFICE_C2R_LICENSE_SHA256" \
+    "https://raw.githubusercontent.com/ttv20/wine4office/$WINE4OFFICE_C2R_REV/LICENSE"
+tar --zstd -xf "$provider.tar.zst" -C "$stage/runners/OFFICE" --strip-components=4 \
+    "$provider/lib/wine/x86_64-windows/"{crypt32,wintrust}.dll
+cp "$license" "$stage/licenses/Wine4Office-C2R-LICENSE"
+
 fetch wine-11.23.tar.xz "$WINE_1123_SOURCE_SHA256" https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz
 prepare wine-11.23 wine-11.23.tar.xz build11 wine11-box64-preload wine11-box64-vulkan wine11-x11-resize wine-wayland-clipboard wine11-wayland-parent
 make -C build11 -j"${WARP_JOBS:-8}" dlls/ntdll/ntdll.so dlls/win32u/win32u.so dlls/winewayland.drv/winewayland.so dlls/winex11.drv/winex11.so

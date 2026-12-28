@@ -104,7 +104,7 @@ internal class WineRuntime(
         marker.writeText(toolsStamp)
     }
 
-    // Version-matched runner modules only. Update files atomically so active siblings keep their mappings.
+    // Keep Unix modules tied to the runner ABI. Update files atomically so active siblings keep their mappings.
     private fun prepareRunner(version: WineRunner, dir: File) {
         val adapter = File(tools, "runners/${version.name}")
         if (!adapter.isDirectory) return
@@ -113,7 +113,7 @@ internal class WineRuntime(
         for (file in checkNotNull(adapter.listFiles())) {
             val path = when {
                 file.name == "wineserver" -> "bin"
-                version == WineRunner.OFFICE && file.name == "d2d1.dll" -> "lib/wine/x86_64-windows"
+                version == WineRunner.OFFICE && file.name in setOf("d2d1.dll", "crypt32.dll", "wintrust.dll") -> "lib/wine/x86_64-windows"
                 else -> "lib/wine/x86_64-unix"
             }
             val dest = File(dir, "$path/${file.name}")
@@ -240,6 +240,44 @@ internal class WineRuntime(
     fun hasOfficeClient(id: Int) = File(containers,
         "$id/home/.wine/drive_c/Program Files/Common Files/Microsoft Shared/ClickToRun/OfficeClickToRun.exe").isFile
 
+    private suspend fun waitOfficeProcess(id: Int, process: Process, mode: WineBootstrap, interval: Int,
+        onWaiting: (Int) -> Unit) {
+        var previous = emptySet<WineHelper>()
+        val resumed = mutableSetOf<WineHelper>()
+        var elapsed = 0
+        try {
+            while (!process.waitFor(interval.toLong(), TimeUnit.SECONDS)) {
+                currentCoroutineContext().ensureActive()
+                elapsed += interval
+                val stopped = stoppedHelpers(id, mode)
+                for (helper in stopped.intersect(previous)) {
+                    if (process.isAlive && resumed.add(helper)) resumeHelper(id, helper, mode)
+                }
+                previous = stopped
+                onWaiting(elapsed)
+            }
+        } finally { if (process.isAlive) process.destroy() }
+    }
+
+    // Read just the selected build's descriptor. Ignore unsupported CAB layouts
+    // and let ODT perform its own checks. Never reuse another source's result.
+    private suspend fun checkOfficeSource(dir: File, media: OfficeMedia, edition: OfficeEdition) {
+        val drive = File(dir, "home/.wine/drive_c")
+        val temp = Files.createTempDirectory(drive.toPath(), "mt-source-").toFile()
+        try {
+            val name = "VersionDescriptor.xml"
+            val process = run(dir, listOf("C:\\windows\\system32\\cabarc.exe", "X", media.versionCabinet, name,
+                "C:\\${temp.name}\\"))
+            waitOfficeProcess(dir.name.toInt(), process, WineBootstrap.OFFICE, 1) {
+                check(it < 30) { "检查 Office 安装源超时，请关闭容器后重试" }
+            }
+            val file = File(temp, name)
+            if (process.exitValue() == 0 && file.isFile && file.length() in 1..262144L && !Files.isSymbolicLink(file.toPath())) {
+                OfficeChannel.fromDescriptor(file.readText(), media.version)?.checkProduct(edition)
+            }
+        } finally { cleanWineTree(temp) }
+    }
+
     // ODT relies on its working directory, elevation relaunch and the real process exit status.
     // Keep the deployment file private to the prefix. A separate Explorer launcher exits early.
     suspend fun deployOffice(id: Int, selection: OfficeSelection, status: (String) -> Unit) {
@@ -250,6 +288,8 @@ internal class WineRuntime(
             ?: error("找不到完整的 Office 离线源，请检查 D 盘的 Downloads 目录")
         check(dir.usableSpace >= 8L * 1024 * 1024 * 1024) { "请确保有至少 8 GiB 可用空间" }
         configure(dir, WineProfile(sound = false))
+        status("正在检查 Office 更新通道")
+        checkOfficeSource(dir, media, selection.edition)
         val drive = File(dir, "home/.wine/drive_c")
         val xml = File.createTempFile("mt-office-", ".xml", drive)
         try {
@@ -259,32 +299,25 @@ internal class WineRuntime(
                     // The manager disables the CLR for deployment. Preserve Mono for normal apps.
                     environment()["WINEDLLOVERRIDES"] = environment()["WINEDLLOVERRIDES"] + ";mscoree=;mshtml=b"
                 }.start()
-            try {
-                var elapsed = 0
-                var previous = emptySet<WineHelper>()
-                val resumed = mutableSetOf<WineHelper>()
-                while (!setup.waitFor(2, TimeUnit.SECONDS)) {
-                    currentCoroutineContext().ensureActive()
-                    elapsed += 2
-                    val stopped = stoppedHelpers(id, WineBootstrap.ODT)
-                    for (helper in stopped.intersect(previous)) {
-                        if (setup.isAlive && resumed.add(helper)) resumeHelper(id, helper, WineBootstrap.ODT)
-                    }
-                    previous = stopped
-                    val phase = when {
-                        File(drive, "Program Files/Microsoft Office/root/Office16/WINWORD.EXE").isFile -> "正在注册 Office 组件"
-                        hasOfficeClient(id) -> "正在部署 Office 文件"
-                        else -> "正在准备 Office 安装程序"
-                    }
-                    status("$phase · 已等待 $elapsed 秒")
+            waitOfficeProcess(id, setup, WineBootstrap.ODT, 2) { elapsed ->
+                val phase = when {
+                    File(drive, "Program Files/Microsoft Office/root/Office16/WINWORD.EXE").isFile -> "正在注册 Office 组件"
+                    hasOfficeClient(id) -> "正在部署 Office 文件"
+                    else -> "正在准备 Office 安装程序"
                 }
-                check(setup.exitValue() == 0) { "Office 安装失败（退出码 ${setup.exitValue()}），请检查安装源和产品版本" }
-                check(officePrograms(id).keys.containsAll(listOf("Word", "Excel"))) { "安装已退出，未检测到 Word 和 Excel" }
-            } finally { if (setup.isAlive) setup.destroy() }
+                status("$phase · 已等待 $elapsed 秒")
+            }
+            check(setup.exitValue() == 0) { "Office 安装失败（退出码 ${setup.exitValue()}），请检查安装源和产品版本" }
+            val missing = listOf("Word", "Excel", "PowerPoint") - officePrograms(id).keys
+            check(missing.isEmpty()) { "安装已退出，未检测到${missing.joinToString("、")}" }
         } finally { xml.delete() }
     }
 
     fun isOffice(id: Int) = office.owns(File(containers, id.toString()))
+
+    fun officeEditions(id: Int) = try {
+        WineOfficeRegistry.editions(File(containers, id.toString()))
+    } catch (_: IOException) { emptyList() }
 
     fun officePrograms(id: Int): Map<String, String> {
         val drive = File(containers, "$id/home/.wine/drive_c")
@@ -444,8 +477,12 @@ internal class WineRuntime(
             "EnableShell"=dword:00000000
         """.trimIndent() + "\n")
         File(root, "opt/apps/7-Zip").copyRecursively(File(prefix, "drive_c/7-Zip"))
-        if (createOffice) office.initialize(temp)
-        else if (initial != WineRunner.WINLATOR) runners.populate(temp, initial)
+        if (createOffice) {
+            // Initialize a new prefix with the same builtins used at launch.
+            prepareTools()
+            prepareRunner(WineRunner.OFFICE, office.runner)
+            office.initialize(temp)
+        } else if (initial != WineRunner.WINLATOR) runners.populate(temp, initial)
         Os.rename(temp.path, path.path)
         path
     }

@@ -1,5 +1,22 @@
 # Mobile Terminal 验证记录
 
+## 2.0.6 的 Excel 与 PowerPoint 启动，2026-12-28
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。Office 部署和程序启动均使用独立测试包 `dev.warpterminal.mobile.beta.wineqa`。测试包最终 APK 的主机和安装后 SHA-256 均为 `bda18383d5b500e4031118979fb2788026b900576e6575947ef9b40f3271683c`。未使用模拟器。WSL 中 `scripts/doctor` 未直接发现平板，真机测试使用 Windows ADB。
+
+| 测试 | 结果 |
+| --- | --- |
+| 原始 LTSC 2024 专业增强版 | 在容器 5 的独立副本上验证 `ProPlus2024Volume`，简体中文 x64 `16.0.17932.20884`。包含新版证书组件的包仍显示 Excel、PowerPoint 的“立即修复”，事件编号 702061。App-V 预加载未消除问题。另用新版上游产品识别和 WMI 模块在空容器对照部署，两者均明确提示无法验证许可证，事件编号 701965。未将这些诊断模块加入交付包。 |
+| 通道冲突 | LTSC 2024 安装源选择 Microsoft 365 企业应用版，微软部署工具提示更新通道不支持。引入 `cabarc.exe` 读取安装源所选版本的 `VersionDescriptor.xml` 后，负向用例在 9.096 秒内按预期报出 LTSC 与 Current 不匹配。未留下临时 CAB 解包目录和部署 XML。 |
+| Current 版本安装 | 微软签名有效的 Office 部署工具 `16.0.19929.20090` 以 `/download` 获取 `O365ProPlusRetail`，简体中文 x64 `16.0.20729.20116`。使用 Wine4Office 11.14 原版证书组件时，ClickToRunSvc 在 64 位 wintrust.dll 中写入时异常退出，部署进程长时间等待。保留 Wine4Office 11.14，换用[上游 0.2.2-beta.2](https://github.com/ttv20/wine4office/releases/tag/0.2.2-beta.2) 的原始 64 位 wintrust.dll 与 crypt32.dll，构建产物逐字节核对一致。未关闭签名检查。容器 14 对照部署用时 371.915 秒。最终测试包在空容器 15 上用时 371 秒，未手工恢复进程，退出码为 0，临时配置已删除。识别到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。 |
+| Microsoft 365 首次设置 | XWayland、默认 OpenGL、Wine 默认 Direct3D、Vulkan · Turnip 26.3.2。最终测试包在容器 15 使用 `WineRuntime.launch` 启动 Excel 和 PowerPoint，各用例耗时 55.838 秒和 55.768 秒。均先显示登录页，仅在该页按 Esc，然后进入许可页。PixelCopy 截图核对中文文字、按钮和窗口归属。未接受许可、登录、激活或验证文档编辑、保存和重开。 |
+| 程序坞重启 | 通过 `TerminalService.WINE_APP` 打开容器 14 的两个程序。较早的 Excel 用例有一次在“正在打开”停留到 80 秒超时。重试通过。最终测试包的 Excel 用例耗时 54.037 秒，PowerPoint 用例耗时 54.026 秒。两者在五个窗口并存时均选中许可标签 4，未手动切换会话。尚不能排除偶发启动超时。 |
+| Wine 回归 | 早期测试遇到一次 `cmd /c ver` 等待超时。最终 `WineOfficeTest` 以与应用相同的方式检查引导进程，42.029 秒通过。覆盖取消安装、错误归档、重试、普通容器隔离、三个 64 位内置 DLL 的内容、Direct2D、DirectWrite、WinRT、Mono 和图形窗口。 |
+
+主机执行 `bash scripts/test-host`，另跑 XCB、Electron、Chromium 检查。7 项 Rust 测试、Debug 和 Release 各 111 项 JVM 测试通过。使用 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process` 构建，校验上游清单与模块、16 KiB 对齐、签名一致性和 v3 验签。正式版 2.0.6（versionCode 49，1,461,651,174 字节）在应用空闲时从 2.0.5 覆盖安装。UID、CE 和 DE 目录 inode 未变，未启动正式容器。主机、传输文件和已安装 APK 的 SHA-256 均为 `176fa252c500cf54ee98b465da3b437f8509777aa1320a9428791cc850e1a8e6`。
+
+独立测试包保留 LTSC 容器 5 和 Microsoft 365 容器 14，默认选中 14。其余临时容器、解包目录、设备诊断文件和安装源副本已清理。平板下载目录保留原有的 `Office.zip`。另存的 `Office-M365-zh-cn-16.0.20729.20116.zip` 共 5,066,882,165 字节，主机与平板的 SHA-256 均为 `f5e821d7bcfd457841a27245ad95fda8de71381eef221e59df998d15c5861c64`。独立测试包用 `OfficeZip.import` 在临时目录完整解压该 ZIP64 文件。后台运行时解压量在约 3.3 GiB 处停止增长，切回测试应用后恢复。用例耗时 205.93 秒，核对了版本、简体中文语言、13 个数据文件的数量、主数据流和中文数据流的大小、ARM64X 目录签名文件及安装器的大小。用例结束后已删除临时副本。未在 APK 中包含 Office 安装源、账号或许可。
+
 ## 2.0.5 的 Office 窗口选择，2026-12-28
 
 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）上，用独立测试包和 5 号测试容器验证。未使用模拟器。测试包主机和设备 SHA-256 均为 `6a80ce669ef859b21a3e8f575a0cbb0176258d929e16ee2e978d2599a15991f9`。
