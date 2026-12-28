@@ -114,10 +114,10 @@ internal class WineAddons(private val context: Context, private val base: File, 
         }
     }
 
-    fun configureFonts(container: File) {
+    fun configureFonts(container: File, extraAliases: List<String> = emptyList()) {
         val reg = File(container, "home/.wine/user.reg")
         val before = reg.readText()
-        val after = wineFontRegistry(before, File(shared, "aliases.tsv").readLines())
+        val after = wineFontRegistry(before, File(shared, "aliases.tsv").readLines() + extraAliases)
         if (before != after) {
             val tmp = File(container, "font-registry.new")
             tmp.writeText(after)

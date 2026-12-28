@@ -5,15 +5,17 @@
 #include <dwrite.h>
 #include <d2d1_1.h>
 #include <d2d1effects.h>
+#include <roapi.h>
+#include <winstring.h>
 #include <stdio.h>
 
 static int draw_letter(IDWriteFontCollection *collection, IDWriteBitmapRenderTarget *target,
-                       IDWriteRenderingParams *params, const WCHAR *name)
+                       IDWriteRenderingParams *params, const WCHAR *name, UINT32 codepoint)
 {
     IDWriteFontFamily *family = NULL;
     IDWriteFont *font = NULL;
     IDWriteFontFace *face = NULL;
-    UINT32 index, codepoint = 'A';
+    UINT32 index;
     BOOL present;
     UINT16 glyph = 0;
     FLOAT advance = 36;
@@ -69,6 +71,31 @@ static int check_effects(void)
     return 0;
 }
 
+static int check_winrt(void)
+{
+    const WCHAR *classes[] = {
+        L"Windows.ApplicationModel.Core.CoreApplication",
+        L"Windows.ApplicationModel.DataTransfer.DataTransferManager",
+        L"Windows.System.Profile.RetailInfo",
+        L"Windows.UI.ViewManagement.ApplicationView",
+        L"Windows.Foundation.Collections.PropertySet"
+    };
+    int result = 0;
+    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return 50;
+    for (unsigned int i = 0; i < ARRAYSIZE(classes); ++i) {
+        HSTRING name = NULL;
+        IActivationFactory *factory = NULL;
+        if (FAILED(WindowsCreateString(classes[i], lstrlenW(classes[i]), &name)) ||
+            FAILED(RoGetActivationFactory(name, &IID_IActivationFactory, (void **)&factory)) || !factory)
+            result = 51 + i;
+        if (factory) IUnknown_Release((IUnknown *)factory);
+        WindowsDeleteString(name);
+        if (result) break;
+    }
+    RoUninitialize();
+    return result;
+}
+
 int main(void)
 {
     IDWriteFactory *factory = NULL;
@@ -76,19 +103,27 @@ int main(void)
     IDWriteGdiInterop *interop = NULL;
     IDWriteBitmapRenderTarget *target = NULL;
     IDWriteRenderingParams *params = NULL;
-    int result = 30;
+    int result = check_winrt();
+    if (result) return result;
+    result = 30;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory, (IUnknown **)&factory)) ||
         FAILED(IDWriteFactory_GetSystemFontCollection(factory, &collection, TRUE)) ||
         FAILED(IDWriteFactory_GetGdiInterop(factory, &interop)) ||
         FAILED(IDWriteGdiInterop_CreateBitmapRenderTarget(interop, NULL, 96, 96, &target)) ||
         FAILED(IDWriteFactory_CreateRenderingParams(factory, &params)))
         goto cleanup;
-    result = draw_letter(collection, target, params, L"Times New Roman");
+    result = draw_letter(collection, target, params, L"Times New Roman", 'A');
     if (result) { result += 10; goto cleanup; }
-    result = draw_letter(collection, target, params, L"Arial");
+    result = draw_letter(collection, target, params, L"Arial", 'A');
     if (result) { result += 20; goto cleanup; }
+    // Wine 11.14 requests the neutral JP family for zh-cn when Segoe UI
+    // lacks a Han glyph. Exercise the family lookup and the drawn pixels.
+    result = draw_letter(collection, target, params, L"Noto Sans CJK JP", 0x767b);
+    if (result) { result += 60; goto cleanup; }
+    result = draw_letter(collection, target, params, L"Noto Sans CJK SC", 0x5f55);
+    if (result) { result += 70; goto cleanup; }
     result = check_effects();
-    if (!result) puts("Office graphics OK");
+    if (!result) puts("Office graphics and WinRT OK");
 cleanup:
     if (params) IDWriteRenderingParams_Release(params);
     if (target) IDWriteBitmapRenderTarget_Release(target);

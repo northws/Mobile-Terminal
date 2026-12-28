@@ -26,11 +26,31 @@ internal fun isStoppedWineHelper(args: List<String>, status: String, mode: WineB
     if (!path.startsWith(system)) return false
     val name = path.removePrefix(system)
     if (name !in bootPrograms) {
-        // ODT checks for the Store edition from a short-lived PowerShell child.
-        if (mode != WineBootstrap.ODT || name != "powershell.exe" || args.getOrNull(4) != "-NoProfile") return false
-        val script = args.getOrNull(5) ?: return false
-        if (!script.startsWith("\$App = Get-AppxProvisionedPackage -ONLINE ") ||
-            "Microsoft.Office.Desktop" !in script || "Office.DeprovisionResult.scratch" !in script) return false
+        if (mode != WineBootstrap.ODT) return false
+        when (name) {
+            // Click-to-Run starts an MSI embedding server during component registration.
+            "msiexec.exe" -> {
+                if (args.getOrNull(4) != "-Embedding" || args.drop(6).any { it.isNotEmpty() }) return false
+                val server = args.getOrNull(5) ?: return false
+                if (server.toUIntOrNull()?.toString() != server || server == "0") return false
+            }
+            // A console client can also block while its headless host is stopped.
+            "conhost.exe" -> {
+                if (args.getOrNull(4) != "--server" || args.getOrNull(6) != "--headless" ||
+                    args.drop(7).any { it.isNotEmpty() }) return false
+                val handle = args[5]
+                val value = handle.removePrefix("0x").toUIntOrNull(16) ?: return false
+                if (value == 0u || handle != "0x${value.toString(16)}") return false
+            }
+            "powershell.exe" -> {
+                // ODT checks for the Store edition from a short-lived PowerShell child.
+                if (args.getOrNull(4) != "-NoProfile") return false
+                val script = args.getOrNull(5) ?: return false
+                if (!script.startsWith("\$App = Get-AppxProvisionedPackage -ONLINE ") ||
+                    "Microsoft.Office.Desktop" !in script || "Office.DeprovisionResult.scratch" !in script) return false
+            }
+            else -> return false
+        }
     }
     val fields = status.lineSequence().associate { it.substringBefore(':') to it.substringAfter(':').trim() }
     return fields["State"] == "T (stopped)" && fields["TracerPid"] == "0" && fields["Threads"] == "1" &&

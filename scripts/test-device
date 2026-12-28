@@ -74,7 +74,7 @@ if [[ ${1:-} == --wine ]]; then
         if [[ -z ${WARP_WINE_OFFICE_ARCHIVE:-} ]]; then bash "$root/scripts/pack-wine" --office; fi
         push_probe "$office" mt-wo.zst
         x86_64-w64-mingw32-gcc -Wall -Werror -Os -s "$root/scripts/test-wine-office.c" \
-            -o "$artifacts/mt-test.exe" -ldwrite -ld2d1 -lgdi32
+            -o "$artifacts/mt-test.exe" -ldwrite -ld2d1 -lgdi32 -lruntimeobject
         push_probe "$artifacts/mt-test.exe" mt-test.exe
         args=(-e wineOffice true -e class dev.warpterminal.mobile.WineOfficeTest)
     elif [[ ${2:-} == --options || ${2:-} == --wayland-options ]]; then

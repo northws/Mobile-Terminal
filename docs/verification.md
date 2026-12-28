@@ -1,5 +1,20 @@
 # Mobile Terminal 验证记录
 
+## 2.0.4 的 Wine4Office 首次设置与安装恢复，2026-12-28
+
+**Word 登录页和许可页均已显示中文。文档读写尚未通过，Excel 和 PowerPoint 仍提示修复。** 使用荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。Office 试验使用独立包 `dev.warpterminal.mobile.beta.wineqa`，主机与平板上的 APK SHA-256 均为 `238304597c07cd10fcef8d64d05e23c90413becbe6ba3e2e00dc9d7dc2281ef9`。未使用模拟器。
+
+| 检查 | 真机结果 |
+| --- | --- |
+| 离线部署 | 使用安卓下载目录 Office.zip 中的 LTSC 2024 专业增强版 16.0.17932.20884 简体中文 x64。两个前期测试容器分别出现被挂起的 MSI 嵌入服务和无窗口控制台进程，人工恢复后完成。新增两种严格匹配后，用空的 5 号容器复测，400.827 秒完成，未手动发信号。部署退出码为 0，临时 XML 已删除，检测到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。未统计本次是否触发自动恢复。 |
+| 前缀和运行时 | 在空闲 Wine4Office 容器中补登记缺失的 WinRT 类。64 位探针通过 RoGetActivationFactory 获取 CoreApplication、DataTransferManager、RetailInfo、ApplicationView 和 PropertySet。未单独验证 32 位。WineOfficeTest 用时 40.167 秒，通过安装中断与重试、Direct2D、DirectWrite 中英文字形绘制、Mono 和基础窗口检查。 |
+| Word | XWayland、默认 OpenGL、Wine 默认 Direct3D、Vulkan · Turnip 26.3.2。诊断时，DirectWrite 为 zh-cn 请求 Noto Sans CJK JP，但字体集合缺该家族，Segoe UI 也没有目标字形。补入思源黑体的回退别名后，恢复原始运行时并用 wine.launch 启动测试 RTF。PixelCopy 截图确认登录页标题、说明、按钮均可读。在登录页按 Esc 后，中文许可页可读。没有接受许可、登录或激活。未看到可编辑的正文，文档窗口断言未通过。 |
+| Excel 和 PowerPoint | 两者在新安装的 5 号容器均出现“立即修复”提示。旧测试容器的 CSV 对照能短暂显示文件标题，随后同样报错。补登记、测试共享模式接口及切换工作目录未消除问题。未将临时接口或诊断 DLL 打入交付包。 |
+
+主机执行 `bash scripts/doctor` 和 `bash scripts/test-host`，106 项 Debug 单元测试和 7 项 Rust 测试通过。Windows Node.js 补跑 Electron 和 Chromium 用例，独立挂载的 Xvfb 环境补跑 XCB，均通过。WSL 的 doctor 未检测到设备，真机用 Windows ADB 连接。
+
+本地执行 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process`。106 项 Release 单元测试、16 KiB 对齐、上游清单、内置组件和 v3 签名校验通过。APK 为 2.0.4（versionCode 47，1,459,992,294 字节）。平板上的正式包空闲时从 2.0.3 覆盖安装，原应用 UID 及 CE、DE 数据目录 inode 保持不变。主机、传输文件和已安装 APK 的 SHA-256 均为 `4cebdf14f2901d28e8d0c9be6ad42329fdcd2cabc1835a05894d93cd4e674383`。未打开正式容器。
+
 ## 2.0.3 的 Wine4Office 显示与字体，2026-12-28
 
 **Word 已能显示中文许可协议，Office 文档读写尚未通过。** 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）使用独立测试包，未使用模拟器。测试包主机与设备 SHA-256 为 `3dd44d7f2d69c3a08a520d9ca4185d5e9dde7aee10428be0ca16b9e5b2513536`。测试使用安卓 Download 中原有的 Office.zip（3,567,920,050 字节）的副本。64 位 LTSC 2024 专业增强版 16.0.17932.20884 简体中文在新建的 Wine4Office 11.14 容器中自动部署完成，ODT 约 444 秒。未操作正式版容器。

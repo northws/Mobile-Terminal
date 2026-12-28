@@ -133,10 +133,12 @@ internal class WineRuntime(
         val dedicated = version != WineRunner.WINLATOR
         addons.ensureDefaults {}
         addons.recover(container)
-        if (version == WineRunner.OFFICE && office.owns(container) && !hasProcesses(container.name.toInt())) {
-            WineOfficeFonts.register(container)
-        }
-        addons.configureFonts(container)
+        if (version == WineRunner.OFFICE && office.owns(container)) {
+            if (!hasProcesses(container.name.toInt())) {
+                WineOfficeRegistry.register(container)
+                addons.configureFonts(container, WineOfficeRegistry.fallbackAliases)
+            }
+        } else addons.configureFonts(container)
         dllOverrides[container] = addons.overrides(container)
         prepareTools()
         prepareRunner(version, runners.directory(version))
