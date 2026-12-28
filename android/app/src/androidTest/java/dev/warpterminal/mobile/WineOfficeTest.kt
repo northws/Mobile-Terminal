@@ -58,6 +58,11 @@ class WineOfficeTest {
                 assertTrue(cmd.waitFor(45, TimeUnit.SECONDS))
                 assertEquals(0, cmd.exitValue())
                 assertTrue(report.readText().contains("Microsoft Windows"))
+                File(context.filesDir, "mt-test.exe").copyTo(File(drive, "mt-test.exe"))
+                val probe = wine.run(container, listOf("C:\\mt-test.exe"), diagnostic = report)
+                assertTrue("Office graphics probe timed out", probe.waitFor(45, TimeUnit.SECONDS))
+                assertEquals("Office graphics probe", 0, probe.exitValue())
+                assertTrue(report.readText().contains("Office graphics OK"))
                 val mono = wine.run(container, listOf("Z:\\usr\\share\\wine\\mono\\wine-mono-10.1.0\\lib\\mono\\4.5\\mcs.exe", "--version"), diagnostic = report)
                 assertTrue(mono.waitFor(60, TimeUnit.SECONDS))
                 assertEquals(0, mono.exitValue())
@@ -66,13 +71,19 @@ class WineOfficeTest {
                     android.util.Log.i("WineTest", "Launching $exe")
                     val process = wine.launch(container, listOf("C:\\windows\\system32\\$exe"))
                     withContext(Dispatchers.Main) {
-                        val tab = withTimeout(45000) {
+                        val recovery = launch {
+                            wine.recoverWineStartup(2, WineBootstrap.OFFICE) {
+                                process.isAlive && sessions.tabs.none { it.wineContainer == 2 && it.error == null }
+                            }
+                        }
+                        val tab = withTimeoutOrNull(45000) {
                             while (sessions.tabs.none { it.wineContainer == 2 && !it.pending && it.error == null }) {
                                 if (!process.isAlive) check(process.exitValue() == 0) { "$exe exited ${process.exitValue()}" }
                                 delay(150)
                             }
-                            sessions.tabs.first { it.wineContainer == 2 }
-                        }
+                            sessions.tabs.first { it.wineContainer == 2 && !it.pending && it.error == null }
+                        } ?: error("Timed out waiting for $exe in the Office container")
+                        recovery.cancel()
                         android.util.Log.i("WineTest", "$exe pid=${tab.processId}")
                         val view = GraphicsView(activity, tab.windowId, false)
                         activity.setContentView(view)

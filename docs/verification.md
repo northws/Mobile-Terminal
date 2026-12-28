@@ -1,5 +1,22 @@
 # Mobile Terminal 验证记录
 
+## 2.0.3 的 Wine4Office 显示与字体，2026-12-28
+
+**Word 已能显示中文许可协议，Office 文档读写尚未通过。** 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）使用独立测试包，未使用模拟器。测试包主机与设备 SHA-256 为 `3dd44d7f2d69c3a08a520d9ca4185d5e9dde7aee10428be0ca16b9e5b2513536`。测试使用安卓 Download 中原有的 Office.zip（3,567,920,050 字节）的副本。64 位 LTSC 2024 专业增强版 16.0.17932.20884 简体中文在新建的 Wine4Office 11.14 容器中自动部署完成，ODT 约 444 秒。未操作正式版容器。
+
+| 项目 | 实测结果 |
+| --- | --- |
+| DirectWrite | 补登记前有 123 个字体家族，找不到 Times New Roman。补齐后有 128 个家族。Arial、Times New Roman、Tahoma、Microsoft YaHei、Source Han Sans SC、DengXian、SimSun、Calibri 和 Segoe UI 的取字与绘制检查均通过。 |
+| Word | 选择 XWayland、默认 OpenGL、Wine 默认 Direct3D 并开启 Vulkan · Turnip，使用内置 Turnip 26.3.2。经 `wine.launch` 分别不传文件和传入测试 RTF。首次登录页仍会空白或显示方框。仅在该页按 Esc 后，PixelCopy 取到可读的中文许可协议和按钮。未接受许可、登录或激活，未验证正文编辑与另存重开。软件渲染对照组仍可能提示无法显示所请求的字体。 |
+| Excel 和 PowerPoint | Excel 测试 CSV 读到 100% 后出现修复提示。安全模式和不指定文件也未解决。PowerPoint 启动后出现同类提示。未执行修复操作。 |
+| 运行时对照 | 单独替换前缀 DLL 未生效。只更新 11.14 运行时的 64 位 Direct2D 模块即可显示 Word 许可页。11.17 测试版在独立新前缀部署成功，但 DXVK 对照中 Word 和 Excel 都异常退出，继续使用 11.14。 |
+
+在 WSL 运行 `bash scripts/doctor` 和 `bash scripts/test-host`，通过 102 项 Debug 单元测试、7 项 Rust 测试和会话等检查。用 Windows Node.js 补跑 Electron 和 Chromium 用例，另在独立挂载的 Xvfb 环境补跑 XCB 像素测试。WSL 的设备检查未发现平板，真机通过 Windows ADB 连接。MinGW 编译 `scripts/test-wine-office.c` 后，以独立包执行 `WineOfficeTest`。首次在图形启动阶段超时，补上与应用相同的启动恢复逻辑后，39.615 秒通过。覆盖归档校验失败、取消、重试、容器隔离、Wine 版本、字体笔画、三个 Direct2D 效果属性、Mono 和记事本、winecfg、任务管理器窗口。该用例不包含 Microsoft Office，另做的文档窗口测试仍未通过。
+
+本地执行 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process`。Release 的 102 项单元测试、16 KiB 对齐、上游清单、内置组件和 v3 签名校验通过。与测试包相比，Direct2D DLL 只有 PE 时间戳和校验字段不同，导出二进制内容的 SHA-256 相同。沿用原 Android Debug 签名证书，未启用应用调试。2.0.3 ARM64 APK（versionCode 46，1,459,988,198 字节）SHA-256 为 `95a0d35e1789bc044f94a567b818f11de4e77f74bafa1f7db29de7e45bbcfdc3`。
+
+已在平板空闲时从 2.0.2 覆盖安装。主机、传输文件和已安装 APK 的 SHA-256 一致。应用 UID、CE 与 DE 目录 inode 均保持不变。已卸载本轮独立测试包并清理临时安装文件，可用空间从约 59 GiB 恢复至 92 GiB。安卓下载目录的 Office.zip 保留原位。
+
 ## 2.0.2 离线 Office 与快照，2026-12-28
 
 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）使用独立测试包。未使用模拟器。测试只读取安卓 Download 下用户提供的 Office.zip（3,567,920,050 字节），未改动原文件或正式版容器。通过 ADB 将归档复制到测试包后调用实际导入器，未手动操作系统文件选择器。

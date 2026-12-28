@@ -82,6 +82,10 @@ internal data class WineProfile(
 ) {
     val gpu get() = renderer != WineRenderer.BUILTIN
     val usesTurnip get() = gpu || vulkan || gl == WineGl.ZINK
+    // The explicit Turnip switch opts Office into WineD3D Vulkan. Preserve the
+    // selected OpenGL backend and leave DXVK, VKD3D and offline setup alone.
+    val officeD3dConfig get() = if (vulkan && gl == WineGl.DEFAULT && display == WineDisplay.X11)
+        "renderer=vulkan" else "renderer=gl"
     val dlls get() = buildList {
         if (gpu) addAll(listOf("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"))
         if (renderer == WineRenderer.VKD3D) addAll(listOf("d3d12", "d3d12core"))

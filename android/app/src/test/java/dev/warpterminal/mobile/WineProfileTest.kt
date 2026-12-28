@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WineProfileTest {
+    @Test fun officeUsesWineD3dVulkanOnlyWhenExplicitlySelected() {
+        val profile = WineProfile(vulkan = true)
+        assertEquals("renderer=vulkan", profile.officeD3dConfig)
+        assertEquals("renderer=gl", WineProfile().officeD3dConfig)
+        assertEquals("renderer=gl", profile.copy(display = WineDisplay.WAYLAND).officeD3dConfig)
+        for (gl in WineGl.entries.filter { it != WineGl.DEFAULT }) {
+            assertEquals("renderer=gl", profile.copy(gl = gl).officeD3dConfig)
+        }
+        assertFalse(profile.environment().containsKey("WINE_D3D_CONFIG"))
+    }
+
     @Test fun allOptionsRoundTrip() {
         for (display in WineDisplay.entries) for (renderer in WineRenderer.entries) for (flags in 0..7) {
             val profile = WineProfile(display, renderer, flags and 1 != 0, flags and 2 != 0, flags and 4 != 0)

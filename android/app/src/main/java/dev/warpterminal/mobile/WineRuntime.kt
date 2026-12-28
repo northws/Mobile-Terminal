@@ -104,14 +104,18 @@ internal class WineRuntime(
         marker.writeText(toolsStamp)
     }
 
-    // Version-matched Unix modules only. Update files atomically so active siblings keep their mappings.
+    // Version-matched runner modules only. Update files atomically so active siblings keep their mappings.
     private fun prepareRunner(version: WineRunner, dir: File) {
         val adapter = File(tools, "runners/${version.name}")
         if (!adapter.isDirectory) return
         val stamp = File(dir, ".mt-adapter")
         if (stamp.isFile && stamp.readText() == toolsStamp) return
         for (file in checkNotNull(adapter.listFiles())) {
-            val path = if (file.name == "wineserver") "bin" else "lib/wine/x86_64-unix"
+            val path = when {
+                file.name == "wineserver" -> "bin"
+                version == WineRunner.OFFICE && file.name == "d2d1.dll" -> "lib/wine/x86_64-windows"
+                else -> "lib/wine/x86_64-unix"
+            }
             val dest = File(dir, "$path/${file.name}")
             check(dest.isFile) { "运行时缺少 ${file.name}" }
             replaceFile(file, dest)
@@ -129,6 +133,9 @@ internal class WineRuntime(
         val dedicated = version != WineRunner.WINLATOR
         addons.ensureDefaults {}
         addons.recover(container)
+        if (version == WineRunner.OFFICE && office.owns(container) && !hasProcesses(container.name.toInt())) {
+            WineOfficeFonts.register(container)
+        }
         addons.configureFonts(container)
         dllOverrides[container] = addons.overrides(container)
         prepareTools()
@@ -333,12 +340,13 @@ internal class WineRuntime(
         }
     }
 
+    private fun hasProcesses(id: Int) = File("/proc").listFiles().orEmpty().any { proc ->
+        val pid = proc.name.toIntOrNull() ?: return@any false
+        runCatching { Os.stat(proc.path).st_uid }.getOrNull() == android.os.Process.myUid() && windowOwner(pid) == id
+    }
+
     private fun requireStopped(id: Int) {
-        val active = File("/proc").listFiles().orEmpty().any { proc ->
-            val pid = proc.name.toIntOrNull() ?: return@any false
-            runCatching { Os.stat(proc.path).st_uid }.getOrNull() == android.os.Process.myUid() && windowOwner(pid) == id
-        }
-        check(!active) { "容器仍有后台进程，请等待退出或通过任务管理器关闭后重试" }
+        check(!hasProcesses(id)) { "容器仍有后台进程，请等待退出或通过任务管理器关闭后重试" }
     }
 
     fun files(id: Int): WineFiles {
@@ -551,7 +559,7 @@ internal class WineRuntime(
                         environment()["OFFICE_WINAPPSDK_RUNTIME_DIR"] = sdk
                     }
                     environment()["WINEDLLOVERRIDES"] = environment()["WINEDLLOVERRIDES"] + ";riched20=n,b;mshtml=b"
-                    if (!config.gpu) environment()["WINE_D3D_CONFIG"] = "renderer=gl"
+                    if (!config.gpu) environment()["WINE_D3D_CONFIG"] = config.officeD3dConfig
                 }
             }
             if (runner != null && profile != null) {

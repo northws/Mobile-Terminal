@@ -81,7 +81,9 @@ XWayland 下，Wine 用设备屏幕长边作为两个方向的虚拟显示范围
 4. 新容器创建后还需至少 8 GiB 可用空间。点「安装离线 Office」，核对路径、版本号和语言，选择与安装源和许可匹配的产品，点「开始安装」。目前识别简体中文和英语的 64 位安装源，产品列表不代表兼容性承诺。应用会生成临时 XML，用 `setup.exe /configure` 启动，安装期间使用 Box64 默认预设。直接双击部署工具不会传入这些配置。
 5. 安装窗口可能暂时消失。请在「Windows 应用」里查看阶段和等待时间，保持容器运行。安装器返回成功且检测到 Word 和 Excel 后，程序列表会更新。安装源缺文件时可补齐后点「重新检测」。若失败后留下 Click-to-Run 服务，请在新容器中重试。
 
-插件不含 Microsoft Office 或许可。应用不自动接受许可条款，不写入密钥。真机验证了 LTSC 2024 专业增强版 `16.0.17932.20884` 简体中文的离线安装。Word 登录窗口仍可能空白，Excel 可能弹出修复提示。激活、打开和保存文档尚未验证。详见[验证记录](docs/verification.md)。
+**在支持 Turnip 的 Adreno 设备上试用 Word**。从 2.0.3 起，先关闭 Office 容器，在「容器设置」选择「XWayland」，将「OpenGL」设为「默认」，将「Direct3D 渲染」设为「Wine 默认」，然后打开「Vulkan · Turnip」。这会让 Office 使用 WineD3D 的 Vulkan 渲染器，无需下载 DXVK。关闭开关即可恢复默认软件渲染。新旧 Wine4Office 容器在没有运行进程时会自动补登记已有的常用字体。无需重装 Office。
+
+插件不含 Microsoft Office 或许可。真机验证了 LTSC 2024 专业增强版 `16.0.17932.20884` 简体中文的离线安装。Word 登录页仍可能空白或显示方框。按 Esc 关闭登录页后，测试机能显示中文许可协议。请自行阅读并决定是否接受。Excel 仍会提示修复。尚未验证激活、文档正文显示、编辑和保存。详见[验证记录](docs/verification.md)。
 
 ### Wine 扩展与 Winetricks
 
@@ -373,7 +375,7 @@ bash scripts/test-device --wine --office
 
 前三个打包命令按[锁定清单](upstream/revisions.env)校验四个基础归档、两个 GPU 归档和九个扩展归档，分别生成 `build/wine-winlator.zip`、`build/wine-gpu.zip` 和 `build/wine-addons.zip` 并输出 SHA-256。可用 `WARP_WINE_CACHE` 指定 Winlator 缓存目录，用 `WARP_WINE_ZIP`、`WARP_WINE_GPU_ZIP` 和 `WARP_WINE_ADDONS_ZIP` 指向已有的离线包。`scripts/build-wine-addons` 在构建 APK 时另行下载并校验 WineHQ 共享包和字体资源，缓存目录可用 `WARP_WINE_ADDONS` 指定。构建主机需提供 Debian 的 `dpkg-deb`、`zstd` 和 `/usr/share/common-licenses`。
 
-`scripts/pack-wine --office` 校验并保留官方原始文件 `build/wine4office-0.1.11-rc.2-x86_64.tar.zst`。运行 `--office` 设备测试时也可通过 `WARP_WINE_OFFICE_ARCHIVE` 指向已有文件。此用例验证校验失败、取消、重试、专用前缀隔离、Wine 版本、Mono 和图形窗口。`--options` 与 `--wayland-options` 分别在两个后端验证快照恢复、依赖项和共享盘范围，并检查 `winecfg` 与任务管理器的实际画面。
+`scripts/pack-wine --office` 校验并保留官方原始文件 `build/wine4office-0.1.11-rc.2-x86_64.tar.zst`。运行 `--office` 设备测试时也可通过 `WARP_WINE_OFFICE_ARCHIVE` 指向已有文件。此用例验证校验失败、取消、重试、专用前缀隔离、Wine 版本、DirectWrite 字形绘制、Direct2D 效果注册、Mono 和图形窗口。测试用例不含 Office，须另用自己的安装源验证文档。`--options` 与 `--wayland-options` 分别在两个后端验证快照恢复、依赖项和共享盘范围，并检查 `winecfg` 与任务管理器的实际画面。
 
 设备测试会覆盖安装调试包并重启进程，请先保存工作、关闭测试包中的会话并保持屏幕解锁。前三组分别运行 XWayland、原生 Wayland 和混合容器的 `WineSessionTest`。接下来的两组 `WineResizeTest` 用 Win32 程序核对窗口外框、客户区、连续调整、缩放、重新绑定与鼠标命中，并通过 PixelCopy 核对重绘。GPU 测试用 MinGW 编译 `scripts/test-wine.c`，在两条路径上验证 D3D11 读回和窗口刷新、D3D12 队列同步、音频数据、模拟手柄和 DLL 恢复。`--addons` 同时编译 32 位和 64 位探针，检查安装中断、损坏归档、缺失修复、字体字形、VC100、Gecko DOM、Mono 编译执行和移除恢复。`--gpu11` 和 `--wayland-gpu11` 使用 Wine 11.23 与 Turnip 26.3.3，前者另检查 Zink 的 Adreno 渲染器和 OpenGL 清屏读回。所有用例均使用独立临时容器。窗口尺寸及 GPU 测试默认编译 x86_64 程序，设置 `WARP_WINE_TEST_ARCH=i686` 可测试 32 位程序。GPU 测试每次交替清屏并读回 2,048 次。Wine 10.10 测试使用均衡预设，Wine 11.23 测试使用 Box64 默认预设，可通过 `WARP_WINE_TEST_PRESET` 指定 `DEFAULT`、`STABILITY`、`CONSERVATIVE`、`INTERMEDIATE` 或 `PERFORMANCE`。
 

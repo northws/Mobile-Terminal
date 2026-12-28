@@ -79,6 +79,8 @@ Beta 的 Android ARM64 内核构建使用 NDK `29.0.14206865` 和 API 30。`scri
 
 ## beta 的 Wine4Office 插件与 Bottles 选项
 
+- 2.0.3 的 `scripts/build-wine-runners` 校验 `WINE4OFFICE_SOURCE_SHA256`，在 11.14 源码上应用 `wine4office-d2d-effects.patch`，仅编译 x86_64 的 `d2d1.dll`。3D Transform 的属性定义参考上方锁定的 Wine 11.23。补丁处理平面仿射变换、Atlas 的原点偏移及 Tile 的首块回放，未实现透视变换、图集边缘填充和无限平铺。Word 首次设置请求这些效果，缺少时许可页会空白。Wine 优先从运行时加载内置模块，所以应用只原子替换专用运行时的 `lib/wine/x86_64-windows/d2d1.dll`，保留已有容器中的 DLL。许可证随 `wine-tools.tar` 存放在 `licenses/Wine4Office-LGPL` 和 `licenses/Wine4Office-LICENSE`。分发修改后的模块时须满足对应源码提供义务。执行 `bash scripts/test-device --wine --office` 验证加载器实际返回的效果属性，完整应用的测试结果见[验证记录](../docs/verification.md)。
+
 - [Wine4Office 源码](https://github.com/ttv20/wine4office/tree/5e763e7f23ff2596292a0b0de64416b93411bd9a) 采用 LGPL-2.1-or-later。使用 [0.1.11 RC2 官方归档](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) 中的 Wine 11.14 x86_64 WoW64 构建。`revisions.env` 锁定源码提交、发布标签、文件名、字节数和 SHA-256。APK 不包含该归档、Linux 桌面管理器或任何 Microsoft Office 文件。重新分发插件时需保留许可和版权声明并履行对应源码提供义务。
 - Android 检查归档和版本，解压后单独存放，用 tawcroot 把专用运行时只读挂载到新容器的 `/opt/wine`。Box64 和根文件系统仍来自 Winlator。预置前缀关闭了 wineboot 更新，初始化时须同步两套 PE 模块和 WinSxS 中的 common-controls v6。旧 DLL 会使 Wine 11.14 属性页静默退出。专用前缀注册 Mono 10.1.0 共享路径，禁用 XVidMode，保留上游 X11 驱动，避免混用 Wine 10.10 的 Wayland 和 GPU 模块。测试范围见 [验证记录](../docs/verification.md)。
 - `scripts/build-wine-turnip` 复用 `revisions.env` 锁定的 Mesa 22.3.6 源码和 SHA-256，另行构建 Xlib GLX 与 Gallium softpipe，随 `wine-tools.tar` 保留 `licenses/Mesa-Xlib`。Winlator 根文件系统内的 `libGL` 链接不能满足 Click-to-Run 的要求，根窗口独立的 XWayland 也没有可用的服务端 GLX。部署时固定加载内置 softpipe。普通容器也可在图形设置中选择 Mesa Xlib。

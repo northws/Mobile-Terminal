@@ -44,3 +44,4 @@ upstream/wine11-x11-resize.patch whitespace=-blank-at-eol
 upstream/wine11-wayland-parent.patch whitespace=-blank-at-eol
 upstream/wine11-box64-preload.patch whitespace=-blank-at-eol
 upstream/mesa-wine-zink.patch whitespace=-blank-at-eol
+upstream/wine4office-d2d-effects.patch whitespace=-blank-at-eol

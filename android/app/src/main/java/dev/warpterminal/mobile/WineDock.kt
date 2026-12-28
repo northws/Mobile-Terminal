@@ -154,7 +154,9 @@ internal fun WineDock(service: TerminalService, start: (Intent) -> Unit, modifie
                             { it.label }, { it == WineRenderer.BUILTIN || wine.gpuReady }) {
                             save(config.copy(renderer = it))
                         }
-                        if (office) WineHint("Office 离线安装固定使用 Wine4Office、XWayland、软件渲染和 Box64 默认预设。")
+                        if (office && runner == WineRunner.OFFICE) {
+                            WineHint("Office 离线安装固定使用 XWayland 和软件渲染。安装后，在支持 Turnip 的设备上可选 XWayland、默认 OpenGL 和 Wine 默认 Direct3D，开启 Vulkan · Turnip 以改善 Word 白屏。")
+                        }
                         Text("DXVK 2.4.1 用于 Direct3D 8–11，VKD3D 2.14.1 增加 Direct3D 12 支持。DXVK 和 Zink 自动启用 Turnip，需要兼容的 Adreno GPU。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (!wine.gpuReady && wine.gpuProgress == null) {
