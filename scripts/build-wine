@@ -56,5 +56,6 @@ for target in system32 syswow64; do
     "${arch/i386/i686}-w64-mingw32-gcc" -Os -Wall -Werror -s -shared -Wl,--kill-at,--enable-stdcall-fixup \
         "$root/scripts/wine-xinput.c" "$root/scripts/wine-xinput.def" -o "$stage/$target/mt-xinput.dll"
 done
-x86_64-w64-mingw32-gcc -Os -Wall -Werror -s "$root/scripts/wine-ime.c" -o "$stage/mt-ime.exe"
+# A console helper can steal XWayland focus from Office on the first IME commit.
+x86_64-w64-mingw32-gcc -Os -Wall -Werror -mwindows -s "$root/scripts/wine-ime.c" -o "$stage/mt-ime.exe"
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$stage" -cf "$out/wine-tools.tar" .

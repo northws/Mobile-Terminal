@@ -146,6 +146,9 @@ class WineSessionTest {
                 keys(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_S, -KeyEvent.KEYCODE_S, -KeyEvent.KEYCODE_CTRL_LEFT)
                 delay(800)
                 assertEquals("中文输入abc", unicode.readText(Charsets.UTF_16).trim())
+                withContext(Dispatchers.Main) {
+                    assertEquals("IME must not create a console tab", listOf(a, b, chinese), sessions.tabs.toList())
+                }
                 close(chinese)
                 close(b)
                 assertEquals(listOf(a), sessions.tabs.toList())

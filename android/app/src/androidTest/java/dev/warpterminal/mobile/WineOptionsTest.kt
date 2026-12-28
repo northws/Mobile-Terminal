@@ -51,10 +51,14 @@ class WineOptionsTest {
             val profile = WineProfile(if (native) WineDisplay.WAYLAND else WineDisplay.X11, sound = false)
             val state = WineState(profile, listOf("test.exe"))
             val file = File(container, "home/.wine/drive_c/check.txt").apply { writeText("before") }
+            val reparse = File(file.parentFile, "office-link").apply { createNewFile() }
+            val data = byteArrayOf(12, 0, 0, -96, 1, 0, 0, 0)
+            android.system.Os.setxattr(reparse.path, "user.WINEREPARSE", data, 0)
             val shared = File(wine.home, "check.txt").apply { writeText("original") }
             wine.changeAddon(1, WineAddon.LIBERATION, false, null) {}
             wine.snapshot(1, SnapshotAction.CREATE, "测试", state) { fail() }
             val saved = wine.snapshots.list(1).single()
+            android.system.Os.removexattr(reparse.path, "user.WINEREPARSE")
             file.writeText("changed")
             shared.writeText("shared")
             wine.changeAddon(1, WineAddon.LIBERATION, true, null) {}
@@ -62,6 +66,8 @@ class WineOptionsTest {
             wine.snapshot(1, SnapshotAction.RESTORE, saved.key, state.copy(profile = WineProfile())) { restored = it }
             assertEquals(state, restored)
             assertEquals("before", file.readText())
+            assertTrue(data.contentEquals(android.system.Os.getxattr(reparse.path, "user.WINEREPARSE")))
+            android.system.Os.removexattr(reparse.path, "user.WINEREPARSE")
             assertEquals("shared", shared.readText())
             assertTrue(Files.isSameFile(File(container, "home/.wine/dosdevices/d:").toPath(), wine.home.toPath()))
             assertEquals(setOf(WineAddon.LIBERATION), wine.installedAddons(1))

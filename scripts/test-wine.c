@@ -163,6 +163,11 @@ static int audio(void)
 static LRESULT CALLBACK resize_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
+        printf("wheel %c %d\n", msg == WM_MOUSEWHEEL ? 'v' : 'h', (int)GET_WHEEL_DELTA_WPARAM(wparam));
+        fflush(stdout);
+        return 0;
+    }
     if (msg == WM_LBUTTONDOWN) {
         RECT client;
         GetClientRect(hwnd, &client);

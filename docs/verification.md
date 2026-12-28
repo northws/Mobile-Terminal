@@ -1,5 +1,134 @@
 # Mobile Terminal 验证记录
 
+## v2.1.0 正式包
+
+2026-12-28，版本 2.1.0（54）。相对 2.0.10 的应用代码只调整版本号。使用原签名构建 ARM64 APK，文件大小为 1,464,940,262 字节，SHA-256 为 `55ff850b6abc8e6a3cf7f7df60d6bea1df58d0bfdc354d0e30d388b8ee3251cb`。核对包名、版本、ABI、v3 签名和 v2.0.0 证书一致性，16 KiB 对齐、Wine 组件、UML 可执行文件及磁盘校验均通过。
+
+主机执行 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process`。115 项 Release 单元测试通过，零跳过。以下真机结果来自 2.0.10 及之前的独立测试包，设备为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17，ARM64，4 KiB 页）。本次未在平板覆盖安装 v2.1.0，未在模拟器或 16 KiB 页设备上运行。
+
+## 2.0.7 至 2.0.10 的 Office 登录与文档编辑，2026-12-28
+
+实测设备为荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。未使用模拟器。Office 测试在独立的 `Mobile Terminal (Test)`（`dev.warpterminal.mobile.beta.wineqa`）容器 14 进行，使用 Microsoft 365 企业应用版 Current 简体中文 x64 `16.0.20729.20116`、Wine4Office 11.14、XWayland、默认 OpenGL、Wine 默认 Direct3D 和 Vulkan · Turnip 26.3.2。容器 5 的 LTSC 2024 未改动，原先的 Excel、PowerPoint 修复提示仍待解决。正式应用只核验了安装、签名和数据目录，没有启动其中的容器。
+
+**登录框和编辑状态**
+
+- 2.0.7 在 XWayland 下给 Word、Excel、PowerPoint 分别创建 Wine 桌面，让文档和登录对话框保持在相同标签。通过 `WineRuntime.launch` 启动三个程序，PixelCopy 截图确认三个桌面同时存在。三者首次点击「登录或创建帐户」均遇到过文档区变黑后回到首次设置页的情况，再点一次可显示微软「电子邮件或电话」和「下一步」。WinHTTP 对 `https://login.microsoftonline.com/` 的 HEAD 请求从证书错误变为 HTTP 200。仅添加 Android 系统根证书只读映射，保留证书验证。
+- 关闭空的账号框，等首次设置页重新出现再按 Esc。Excel 可以继续编辑，PowerPoint 可用 F5 放映。三程序并存时有一次按第二次 Esc 后 Word 标签消失，切回的 Excel 区域局部变黑，点击后刷新。单独启动 Word，取消登录并按一次 Esc 后，正文可编辑并可保存中文。文档右上角的登录入口也显示了账号框，关闭时曾出现持续 20 秒以上的黑块。
+- 2.0.8 给 Word、Excel 和 PowerPoint 主窗口添加恢复焦点后的异步重绘。单独验证该改动时，连续两次关闭 Word 标题栏的登录框，正文和通知栏均自动恢复。重复启动同一程序曾让空的「Linux 窗口」抢走焦点，手动切回原桌面可看到文档。程序坞入口现在复用同一容器的对应桌面，单元测试排除了别的容器、非 Office 入口、启动中和已出错的标签。打包后单独启动 Excel，首次点击就显示微软账号框。关闭登录、返回首次设置并按 Esc 后，文档区域短暂变黑，随后自动恢复。
+- 2.0.8 向 Excel 的 A5 首次提交中文时，出现额外的无标题窗口。对应进程为 `mt-ime.exe`。切回 Excel 可见已输入的中文。2.0.9 将输入助手编译为无控制台的 Windows GUI 程序，保留 UTF-16 管道。对照试验中，A6 输入中文后按 Enter、Ctrl+S，焦点保持在唯一的 Excel 标签。
+- 2.0.9 正式构建对应的测试包中，PowerPoint 首次点击出现微软账号框，取消后短暂显示空白设置页，等原页恢复并按一次 Esc 后能看到原幻灯片，F5 放映通过。保持 PowerPoint 打开，启动 Excel 并点击登录，首次也看到了账号框。返回设置后按 Esc，约 15 秒处有黑块，约 36 秒时已自动恢复。输入 A7 时，虽然输入助手已无控制台，XWayland 仍给 `mt-ime.exe` 分配了空标签。切回原标签可继续编辑并保存。2.0.10 增加了进程名和窗口标题的联合检查，无法确认身份时保留原窗口。
+- 这轮没有重新出现使用许可协议页，未点击接受。未输入账号或密码，未验证身份认证、产品激活或 OneDrive 同步。Office 提示未激活，要求在 2027 年 1 月 2 日之前激活。结果仅代表当前许可状态下的本地编辑。
+
+**文档实测**
+
+在专用 `D:\mt207` 目录中，使用新建文档完成修改、Ctrl+S 覆盖、关闭、重新打开。把文件复制回主机核对 SHA-256，检查 ZIP 内部完整性，再用 python-docx、openpyxl、python-pptx 读取。保存测试覆盖了把临时文件替换原文件时对 D 盘路径的反向解析。
+
+| 文件 | 内容核验 |
+| --- | --- |
+| `Test-Word.docx` | 追加数字 42，取消登录后再次追加中文。重开正文为「Office document 207 42 输入测试」。 |
+| `Test-Excel.xlsx` | A2 从 7 改为 12，B2 为 6，C2 保留 `=A2*B2`，计算结果由 42 变为 72。A3 到 A8 均已保存「输入测试」，在主机同时核对公式文本和缓存值。 |
+| `Test-Slides.pptx` | 第一张标题修改为「Mobile Terminal 207」，覆盖保存、重开、F12 另存和 F5 放映通过。 |
+
+**构建与回归**
+
+主机执行 `bash scripts/test-host`，7 项 Rust 测试通过。在隔离挂载环境中补跑 XCB，在 Windows 下用 Node 补跑 Electron 和 Chromium 检查。2.0.7 的 Debug、Release 各 113 项 JVM 用例通过，2.0.8 各 114 项通过。2.0.7 的 `WineSessionTest` 一次等待超时，重跑用时 41.070 秒。早期 `WineOfficeTest` 一次未读到窗口内容，最终通过，用时 41.576 秒。2.0.8 的两项真机测试分别用时 40.845 和 42.351 秒。
+
+2.0.9 的 Debug 和 Release 各 114 项 JVM 测试全部通过，零跳过。真机 `WineSessionTest` 用时 41.827 秒，覆盖双容器、多窗口、中文提交不新增控制台、保存确认和取消。`WineOfficeTest` 首次在启动系统工具 2 秒后检查像素时未读到可见内容，未改动包或断言，第二次用时 42.650 秒通过。覆盖损坏归档、取消安装、重试、独立前缀、六个内置 DLL、DirectWrite、Direct2D、WinRT、Mono、系统根证书枚举、弹窗定位、区域和大小写、文件改名和替换。仍有首次绘制耗时波动。
+
+使用 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process` 构建。平板上的正式应用 `dev.warpterminal.mobile` 先从 2.0.6 覆盖到 2.0.7（versionCode 50，SHA-256 `6d6309acc66c734365015ef9226c24b057a57029fc45ef74203d4b050e2ef6cc`），再覆盖到 2.0.8（versionCode 51，SHA-256 `e80137c9d8d1f472e6822d7370708887cc6a58e2f4e6b382b92e7f6f3f6bf443`）。
+
+2.0.9（versionCode 52，1,464,940,262 字节）通过清单、UML、16 KiB 对齐和 APK v3 签名检查。签名与旧版相同，应用空闲时使用 `pm install -r` 覆盖安装。应用 ID、CE 和 DE 数据目录 inode 保持不变。主机、传输文件和安装后的 SHA-256 均为 `30ffe3622dca5741087a303e19ac48edbe5f8e765917029cb475820634e420b5`。独立测试包主机和实机的 SHA-256 均为 `3c398bf1cd52087094fb8b726eb7ce939dd1204377827c180922f109ab831ab3`。对比两个包内六个 Office DLL 和输入助手，两个证书模块逐字节相同，其他模块仅 PE 时间戳和校验和有差异。确认 `mt-ime.exe` 使用 Windows GUI 子系统。
+
+**最终安装的 2.0.10**
+
+正式包 versionCode 53，1,464,940,262 字节，主机、传输文件和已安装 APK 的 SHA-256 均为 `b91b66c7e1df1784afc70ae359ce9a3a55b028daf993efc99999fe4fb6c222c2`。在正式应用空闲时从 2.0.9 覆盖升级，应用 ID 和两个数据目录的 inode 未变。独立测试包主机和实机的 SHA-256 均为 `5499df79f526494508f47d7c76055c1658bf1fee189bff00ede8d902132d43d9`。正式包通过 v3 验签、签名一致性、UML、16 KiB 对齐和模块清单检查。复核两个 APK 内的六个 Office DLL 和输入助手，仅 PE 时间戳与校验和有差异。主机 Debug、Release 各 115 项 JVM 用例通过，零跳过。
+
+按原顺序验证，先在单独的 PowerPoint 标签打开测试幻灯片，首次设置按 Esc 后回到正文。保留该标签并打开 Excel，第一次点击「登录或创建帐户」出现账号框。关闭后等首次设置页重现，按一次 Esc。约 18 秒时表格区仍黑，约 40 秒时已自动恢复。A8 输入中文、回车和 Ctrl+S 全程保持原来的两个标签，焦点一直在 Excel。主机重新读回 A8 并确认公式结果为 72。再启动 Word，Explorer 曾出现无标题的「Linux 窗口」，约 7 秒后自动选中 Word 桌面。三个程序并存时首次点击 Word 的登录按钮也显示账号框。取消登录、返回首次设置页并按一次 Esc，约 15 秒时正文区仍黑，约 35 秒时已自动恢复，原有文字与中文都在。再从 Word 标题栏点击登录，账号框显示，关闭后正文和通知栏自动恢复。
+
+移除仅用于本机诊断的测试类，重新安装标准测试 APK 并检查 DEX。2.0.10 的真机 `WineOfficeTest` 和 `WineSessionTest` 首次均通过，分别用时 42.164 秒、42.370 秒。清理后追加复测时，后者用时 55.242 秒通过。前者因依赖的 `wine-test.zip` 已移除而未启动，重新传入并校验三份测试文件后用时 42.185 秒通过。已删除平板上的临时诊断文件、探针和运行时测试副本，测试容器 5、14 和安卓下载目录的两份 Office 安装源保留原位。独立包的 `D:\mt207` 仅保留上述三份文档，最终哈希与主机读回副本一致。
+
+## 2.0.6 的 Excel 与 PowerPoint 启动，2026-12-28
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。Office 部署和程序启动均使用独立测试包 `dev.warpterminal.mobile.beta.wineqa`。测试包最终 APK 的主机和安装后 SHA-256 均为 `bda18383d5b500e4031118979fb2788026b900576e6575947ef9b40f3271683c`。未使用模拟器。WSL 中 `scripts/doctor` 未直接发现平板，真机测试使用 Windows ADB。
+
+| 测试 | 结果 |
+| --- | --- |
+| 原始 LTSC 2024 专业增强版 | 在容器 5 的独立副本上验证 `ProPlus2024Volume`，简体中文 x64 `16.0.17932.20884`。包含新版证书组件的包仍显示 Excel、PowerPoint 的“立即修复”，事件编号 702061。App-V 预加载未消除问题。另用新版上游产品识别和 WMI 模块在空容器对照部署，两者均明确提示无法验证许可证，事件编号 701965。未将这些诊断模块加入交付包。 |
+| 通道冲突 | LTSC 2024 安装源选择 Microsoft 365 企业应用版，微软部署工具提示更新通道不支持。引入 `cabarc.exe` 读取安装源所选版本的 `VersionDescriptor.xml` 后，负向用例在 9.096 秒内按预期报出 LTSC 与 Current 不匹配。未留下临时 CAB 解包目录和部署 XML。 |
+| Current 版本安装 | 微软签名有效的 Office 部署工具 `16.0.19929.20090` 以 `/download` 获取 `O365ProPlusRetail`，简体中文 x64 `16.0.20729.20116`。使用 Wine4Office 11.14 原版证书组件时，ClickToRunSvc 在 64 位 wintrust.dll 中写入时异常退出，部署进程长时间等待。保留 Wine4Office 11.14，换用[上游 0.2.2-beta.2](https://github.com/ttv20/wine4office/releases/tag/0.2.2-beta.2) 的原始 64 位 wintrust.dll 与 crypt32.dll，构建产物逐字节核对一致。未关闭签名检查。容器 14 对照部署用时 371.915 秒。最终测试包在空容器 15 上用时 371 秒，未手工恢复进程，退出码为 0，临时配置已删除。识别到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。 |
+| Microsoft 365 首次设置 | XWayland、默认 OpenGL、Wine 默认 Direct3D、Vulkan · Turnip 26.3.2。最终测试包在容器 15 使用 `WineRuntime.launch` 启动 Excel 和 PowerPoint，各用例耗时 55.838 秒和 55.768 秒。均先显示登录页，仅在该页按 Esc，然后进入许可页。PixelCopy 截图核对中文文字、按钮和窗口归属。未接受许可、登录、激活或验证文档编辑、保存和重开。 |
+| 程序坞重启 | 通过 `TerminalService.WINE_APP` 打开容器 14 的两个程序。较早的 Excel 用例有一次在“正在打开”停留到 80 秒超时。重试通过。最终测试包的 Excel 用例耗时 54.037 秒，PowerPoint 用例耗时 54.026 秒。两者在五个窗口并存时均选中许可标签 4，未手动切换会话。尚不能排除偶发启动超时。 |
+| Wine 回归 | 早期测试遇到一次 `cmd /c ver` 等待超时。最终 `WineOfficeTest` 以与应用相同的方式检查引导进程，42.029 秒通过。覆盖取消安装、错误归档、重试、普通容器隔离、三个 64 位内置 DLL 的内容、Direct2D、DirectWrite、WinRT、Mono 和图形窗口。 |
+
+主机执行 `bash scripts/test-host`，另跑 XCB、Electron、Chromium 检查。7 项 Rust 测试、Debug 和 Release 各 111 项 JVM 测试通过。使用 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process` 构建，校验上游清单与模块、16 KiB 对齐、签名一致性和 v3 验签。正式版 2.0.6（versionCode 49，1,461,651,174 字节）在应用空闲时从 2.0.5 覆盖安装。UID、CE 和 DE 目录 inode 未变，未启动正式容器。主机、传输文件和已安装 APK 的 SHA-256 均为 `176fa252c500cf54ee98b465da3b437f8509777aa1320a9428791cc850e1a8e6`。
+
+独立测试包保留 LTSC 容器 5 和 Microsoft 365 容器 14，默认选中 14。其余临时容器、解包目录、设备诊断文件和安装源副本已清理。平板下载目录保留原有的 `Office.zip`。另存的 `Office-M365-zh-cn-16.0.20729.20116.zip` 共 5,066,882,165 字节，主机与平板的 SHA-256 均为 `f5e821d7bcfd457841a27245ad95fda8de71381eef221e59df998d15c5861c64`。独立测试包用 `OfficeZip.import` 在临时目录完整解压该 ZIP64 文件。后台运行时解压量在约 3.3 GiB 处停止增长，切回测试应用后恢复。用例耗时 205.93 秒，核对了版本、简体中文语言、13 个数据文件的数量、主数据流和中文数据流的大小、ARM64X 目录签名文件及安装器的大小。用例结束后已删除临时副本。未在 APK 中包含 Office 安装源、账号或许可。
+
+## 2.0.5 的 Office 窗口选择，2026-12-28
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）上，用独立测试包和 5 号测试容器验证。未使用模拟器。测试包主机和设备 SHA-256 均为 `6a80ce669ef859b21a3e8f575a0cbb0176258d929e16ee2e978d2599a15991f9`。
+
+- 在 2.0.4 手动点击程序坞的 Word，安卓前台出现黑底窄条。从「切换会话」选择「登录以设置 Office」后，中文页面可读。多个标题仅为 winword.exe 的窗口与登录页同时存在。
+- 在 2.0.5 使用真实 Office 测试启动。第一次跟踪图形会话的选择回调，耗时 55.187 秒。登录和许可页均保持在标签 4，截图确认中文可读。第二次通过程序坞的 WINE_APP 指令和 TerminalService 验证实际选择，耗时 43.182 秒。在四个标签并存时，登录页保持前台，按 Esc 后同一标签显示许可页。两次均没有手动选择图形标签。未替用户接受许可、登录或激活，文档编辑、保存与重开仍待验证。
+- 选窗依据是容器、进程、标题和窗口状态。未获取窗口几何尺寸，仅有程序名的窗口仍可从会话列表打开。2.0.5 的 Excel 和 PowerPoint 在第 45 秒均选中了各自的错误对话框，截图仍显示“立即修复”。两项主窗口测试均未通过。
+
+主机执行 `bash scripts/doctor`、`bash scripts/test-host` 并补跑 XCB，107 项 Debug 单元测试与 7 项 Rust 测试通过。按 2.0.4 的命令构建，107 项 Release 单元测试、上游清单校验、16 KiB 对齐、签名一致性和 v3 验签通过。2.0.5（versionCode 48，1,459,992,294 字节）在正式应用空闲时覆盖安装。UID、CE 和 DE 目录 inode 保持不变，未打开正式容器。主机、传输文件和已安装 APK 的 SHA-256 均为 `144894d2e4134957e6f27ade5f90727fc78e2ef1196706b1a3b1e016f08e41ab`。
+
+独立测试包保留 Office 容器 5 供本人查看许可，Wine 目录约 9.2 GiB。已清理本轮其余测试容器、安装源副本和临时诊断文件。安卓下载目录的原始 Office.zip 保留原位。
+
+## 2.0.4 的 Wine4Office 首次设置与安装恢复，2026-12-28
+
+**Word 登录页和许可页均已显示中文。文档读写尚未通过，Excel 和 PowerPoint 仍提示修复。** 使用荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。Office 试验使用独立包 `dev.warpterminal.mobile.beta.wineqa`，主机与平板上的 APK SHA-256 均为 `238304597c07cd10fcef8d64d05e23c90413becbe6ba3e2e00dc9d7dc2281ef9`。未使用模拟器。
+
+| 检查 | 真机结果 |
+| --- | --- |
+| 离线部署 | 使用安卓下载目录 Office.zip 中的 LTSC 2024 专业增强版 16.0.17932.20884 简体中文 x64。两个前期测试容器分别出现被挂起的 MSI 嵌入服务和无窗口控制台进程，人工恢复后完成。新增两种严格匹配后，用空的 5 号容器复测，400.827 秒完成，未手动发信号。部署退出码为 0，临时 XML 已删除，检测到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。未统计本次是否触发自动恢复。 |
+| 前缀和运行时 | 在空闲 Wine4Office 容器中补登记缺失的 WinRT 类。64 位探针通过 RoGetActivationFactory 获取 CoreApplication、DataTransferManager、RetailInfo、ApplicationView 和 PropertySet。未单独验证 32 位。WineOfficeTest 用时 40.167 秒，通过安装中断与重试、Direct2D、DirectWrite 中英文字形绘制、Mono 和基础窗口检查。 |
+| Word | XWayland、默认 OpenGL、Wine 默认 Direct3D、Vulkan · Turnip 26.3.2。诊断时，DirectWrite 为 zh-cn 请求 Noto Sans CJK JP，但字体集合缺该家族，Segoe UI 也没有目标字形。补入思源黑体的回退别名后，恢复原始运行时并用 wine.launch 启动测试 RTF。PixelCopy 截图确认登录页标题、说明、按钮均可读。在登录页按 Esc 后，中文许可页可读。没有接受许可、登录或激活。未看到可编辑的正文，文档窗口断言未通过。 |
+| Excel 和 PowerPoint | 两者在新安装的 5 号容器均出现“立即修复”提示。旧测试容器的 CSV 对照能短暂显示文件标题，随后同样报错。补登记、测试共享模式接口及切换工作目录未消除问题。未将临时接口或诊断 DLL 打入交付包。 |
+
+主机执行 `bash scripts/doctor` 和 `bash scripts/test-host`，106 项 Debug 单元测试和 7 项 Rust 测试通过。Windows Node.js 补跑 Electron 和 Chromium 用例，独立挂载的 Xvfb 环境补跑 XCB，均通过。WSL 的 doctor 未检测到设备，真机用 Windows ADB 连接。
+
+本地执行 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process`。106 项 Release 单元测试、16 KiB 对齐、上游清单、内置组件和 v3 签名校验通过。APK 为 2.0.4（versionCode 47，1,459,992,294 字节）。平板上的正式包空闲时从 2.0.3 覆盖安装，原应用 UID 及 CE、DE 数据目录 inode 保持不变。主机、传输文件和已安装 APK 的 SHA-256 均为 `4cebdf14f2901d28e8d0c9be6ad42329fdcd2cabc1835a05894d93cd4e674383`。未打开正式容器。
+
+## 2.0.3 的 Wine4Office 显示与字体，2026-12-28
+
+**Word 已能显示中文许可协议，Office 文档读写尚未通过。** 在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）使用独立测试包，未使用模拟器。测试包主机与设备 SHA-256 为 `3dd44d7f2d69c3a08a520d9ca4185d5e9dde7aee10428be0ca16b9e5b2513536`。测试使用安卓 Download 中原有的 Office.zip（3,567,920,050 字节）的副本。64 位 LTSC 2024 专业增强版 16.0.17932.20884 简体中文在新建的 Wine4Office 11.14 容器中自动部署完成，ODT 约 444 秒。未操作正式版容器。
+
+| 项目 | 实测结果 |
+| --- | --- |
+| DirectWrite | 补登记前有 123 个字体家族，找不到 Times New Roman。补齐后有 128 个家族。Arial、Times New Roman、Tahoma、Microsoft YaHei、Source Han Sans SC、DengXian、SimSun、Calibri 和 Segoe UI 的取字与绘制检查均通过。 |
+| Word | 选择 XWayland、默认 OpenGL、Wine 默认 Direct3D 并开启 Vulkan · Turnip，使用内置 Turnip 26.3.2。经 `wine.launch` 分别不传文件和传入测试 RTF。首次登录页仍会空白或显示方框。仅在该页按 Esc 后，PixelCopy 取到可读的中文许可协议和按钮。未接受许可、登录或激活，未验证正文编辑与另存重开。软件渲染对照组仍可能提示无法显示所请求的字体。 |
+| Excel 和 PowerPoint | Excel 测试 CSV 读到 100% 后出现修复提示。安全模式和不指定文件也未解决。PowerPoint 启动后出现同类提示。未执行修复操作。 |
+| 运行时对照 | 单独替换前缀 DLL 未生效。只更新 11.14 运行时的 64 位 Direct2D 模块即可显示 Word 许可页。11.17 测试版在独立新前缀部署成功，但 DXVK 对照中 Word 和 Excel 都异常退出，继续使用 11.14。 |
+
+在 WSL 运行 `bash scripts/doctor` 和 `bash scripts/test-host`，通过 102 项 Debug 单元测试、7 项 Rust 测试和会话等检查。用 Windows Node.js 补跑 Electron 和 Chromium 用例，另在独立挂载的 Xvfb 环境补跑 XCB 像素测试。WSL 的设备检查未发现平板，真机通过 Windows ADB 连接。MinGW 编译 `scripts/test-wine-office.c` 后，以独立包执行 `WineOfficeTest`。首次在图形启动阶段超时，补上与应用相同的启动恢复逻辑后，39.615 秒通过。覆盖归档校验失败、取消、重试、容器隔离、Wine 版本、字体笔画、三个 Direct2D 效果属性、Mono 和记事本、winecfg、任务管理器窗口。该用例不包含 Microsoft Office，另做的文档窗口测试仍未通过。
+
+本地执行 `bash scripts/build-release --offline --no-watch-fs --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process`。Release 的 102 项单元测试、16 KiB 对齐、上游清单、内置组件和 v3 签名校验通过。与测试包相比，Direct2D DLL 只有 PE 时间戳和校验字段不同，导出二进制内容的 SHA-256 相同。沿用原 Android Debug 签名证书，未启用应用调试。2.0.3 ARM64 APK（versionCode 46，1,459,988,198 字节）SHA-256 为 `95a0d35e1789bc044f94a567b818f11de4e77f74bafa1f7db29de7e45bbcfdc3`。
+
+已在平板空闲时从 2.0.2 覆盖安装。主机、传输文件和已安装 APK 的 SHA-256 一致。应用 UID、CE 与 DE 目录 inode 均保持不变。已卸载本轮独立测试包并清理临时安装文件，可用空间从约 59 GiB 恢复至 92 GiB。安卓下载目录的 Office.zip 保留原位。
+
+## 2.0.2 离线 Office 与快照，2026-12-28
+
+在荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）使用独立测试包。未使用模拟器。测试只读取安卓 Download 下用户提供的 Office.zip（3,567,920,050 字节），未改动原文件或正式版容器。通过 ADB 将归档复制到测试包后调用实际导入器，未手动操作系统文件选择器。
+
+- 归档包含 Office/setup.exe、Office/Data、简体中文和英语的 64 位数据。测试产品为 LTSC 2024 专业增强版 16.0.17932.20884 简体中文。安装或还原至 11.14 后，Word 登录页虽已打开但呈白屏，Excel 仍显示修复提示。实体文档编辑尚未测试。首次安装中手动恢复过测试前缀的 PowerShell 检查子进程。第二个新容器使用相同安装源，Wine4Office 11.14 自动部署约 393 秒，整个用例 399.776 秒，无人工干预。ODT 返回 0，清理了临时 XML，识别到 Word、Excel、PowerPoint、Outlook、OneNote 和 Access。
+- 运行时切换原先遗漏零字节 App-V 链接的 `user.WINEREPARSE` 属性，导致加载 AppVIsvSubsystems64.dll 失败。现在会复制并校验 Wine 扩展属性。已检查新快照及切换后前缀，且在设备上通过 WineOptionsTest 的扩展属性恢复测试。旧快照已丢失的属性无法凭空恢复。
+- 试验 [Wine4Office 0.2.2 Beta 2](https://github.com/ttv20/wine4office/releases/tag/0.2.2-beta.2) 时，11.17 加载器检查通过，切换后的 Office 未显示正常窗口。交付版保留原 11.14 插件。恢复到 11.14 后确认 Word 登录窗口空白，Excel 出现修复提示。未登录、激活或验证文档编辑。
+
+本地 2.0.2 Release APK（versionCode 45，1,459,644,134 字节）通过 v3 签名、16 KiB 对齐及 98 项 Release 单元测试。保留平板原有应用数据和容器，已覆盖安装。主机、传输文件和已安装 APK 的 SHA-256 均为 `7d772d362fb9a490c04c60f524f8bd0fc615efca3759a930c6fdf955029ff049`。原先的 Office ZIP 保留未动。独立测试 APK 与容器已卸载并清理。
+
+## 2.0.1 定制 Proton 和滚动回归，2026-12-28
+
+本地 Release APK（versionCode 44，1,459,635,942 字节）通过 v3 签名、16 KiB 对齐和 95 项 Release 单元测试。沿用历史 Android Debug 证书，已从 2.0.0 覆盖安装，主机、传输文件和已安装 APK 的 SHA-256 均为 `0a7ccedac96948d804782c7186f9904ccc94254acb6f2d1e3151284b7da7d39b`。应用 UID 和 CE/DE 数据目录 inode 未变，未操作正式版容器。
+
+荣耀 MagicPad3 Pro 13.3（YLP-W00，Android 17 / API 37，ARM64，4 KiB 页，Adreno 840）。独立测试包的主机和设备 SHA-256 均为 `394ce928afb6bb09301bbf26ca2d623c31c91cec3a09969080d1960f02900220`。本轮没有使用模拟器。
+
+- 修复前，GE 的原生 Wayland 重启测试有 5/6 次未显示窗口，CachyOS 曾出现 `plugplay.exe` 停止 40 秒的情况。构建从锁定的 GE 11-20 源码和补丁集取得版本 111 的驱动接口，分别链接 GE 和 CachyOS 原包的 `ntdll.so` 与 `win32u.so`。两个驱动使用 Box64 支持的核心剪贴板协议，避开 `ext_data_control_manager_v1` 回调。仅对同容器、未被调试且连续两次停在已知 Box64 启动状态的指定辅助进程尝试一次 SIGCONT。
+- 在独立包保留的三个容器内经 `WineRuntime.launch` 交替启动记事本。GE-Proton 11-20、Proton-CachyOS 11.0 20261204、Proton 11.0-3 各在原生 Wayland 和 XWayland 启动两次，12/12 通过窗口归属与 PixelCopy 绘制检查。未用用户应用或游戏验证。
+- Winlator Wine 10.10 的窗口测试在原生 Wayland 首次曾超时，随后原生 Wayland 连续两次、XWayland 两次通过。向真机视图注入 Android MotionEvent，Windows 程序收到四次 -0.25 合计 -120、横向 +120、双指分类 -120、直接触控和触控板模式各 +240 的滚轮消息。未手动操作实体键盘触控板。
+- 主机 95 项 JVM、7 项 Rust、PTY、UML、Xvfb、Electron 和 Chromium 检查通过。测试结束后卸载独立测试包及其测试 APK。
+
 ## v2.0.0 正式包
 
 2026-12-28，代码来自 [75f4ff0](https://github.com/northws/Mobile-Terminal/commit/75f4ff0efdd0be34125a92ff8b6142301f662e4f)。合并提交 `8affbc4` 的文件树与该提交一致。发布记录仅更新文档。

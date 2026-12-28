@@ -359,7 +359,7 @@ private fun TerminalHome(service: TerminalService, bars: WindowInsetsControllerC
                 if (dock) {
                     if (service.interrupted) Text("上次会话已结束", Modifier.padding(horizontal = 16.dp))
                     service.sudoInstallError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-                    if (wineBackend) WineDock(service, start, Modifier.weight(1f)) {
+                    if (wineBackend) WineDock(service, start, Modifier.weight(1f), ::activateTab) {
                         openWineAddons = true
                         service.settingsOpen = true
                     } else Dock(apps, scanError, { refresh++ }, graphics, if (tawcBackend) null else service.uml,

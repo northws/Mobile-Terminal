@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common"
 if (( $# > 2 )) || [[ $# -ge 1 && ${1:-} != --uml && ${1:-} != --wine ]] ||
-        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|gpu11|wayland-gpu11|resize|wayland-resize|addons|options|wayland-options|office|runner|library)$ ]] ||
+        [[ ${1:-} == --wine && $# -eq 2 && ! $2 =~ ^--(wayland|mixed|gpu|wayland-gpu|gpu11|wayland-gpu11|resize|wayland-resize|addons|options|wayland-options|office|runner|ge|cachy|library)$ ]] ||
         [[ ${1:-} == --uml && $# -eq 2 && ! $2 =~ ^--(docker-via-adb|docker-hello|gpu|vulkan|turnip|media)$ ]]; then
-    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --gpu11 | --wayland-gpu11 | --resize | --wayland-resize | --addons | --options | --wayland-options | --office | --runner | --library] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
+    echo 'Usage: scripts/test-device [--wine [--wayland | --mixed | --gpu | --wayland-gpu | --gpu11 | --wayland-gpu11 | --resize | --wayland-resize | --addons | --options | --wayland-options | --office | --runner | --ge | --cachy | --library] | --uml [--docker-via-adb | --docker-hello | --gpu | --vulkan | --turnip | --media]]' >&2
     exit 2
 fi
 adb="${WARP_ADB:-${sdk:+$sdk/platform-tools/}adb}"
@@ -55,20 +55,27 @@ if [[ ${1:-} == --wine ]]; then
     }
     push_probe "$archive" wine-test.zip
     args=(-e wine true -e class dev.warpterminal.mobile.WineSessionTest)
-    if [[ ${2:-} == --runner || ${2:-} == *gpu11 ]]; then
-        spec=${WINE_RUNNER_WINE%%,*}
+    if [[ ${2:-} =~ ^--(runner|ge|cachy)$ || ${2:-} == *gpu11 ]]; then
+        case $2 in
+            --ge) variant=ge; spec=${WINE_RUNNER_GE%%,*} ;;
+            --cachy) variant=cachy; spec=${WINE_RUNNER_CACHY%%,*} ;;
+            *) variant=wine; spec=${WINE_RUNNER_WINE%%,*} ;;
+        esac
         file=${WARP_WINE_RUNNER_ARCHIVE:-$artifacts/${spec##*/}}
-        if [[ -z ${WARP_WINE_RUNNER_ARCHIVE:-} ]]; then bash "$root/scripts/pack-wine" --runner wine; fi
+        if [[ -z ${WARP_WINE_RUNNER_ARCHIVE:-} ]]; then bash "$root/scripts/pack-wine" --runner "$variant"; fi
         push_probe "$file" mt-runner.tar.xz
     fi
-    if [[ ${2:-} == --runner ]]; then
-        args=(-e wineRunner true -e class dev.warpterminal.mobile.WineRunnerTest)
+    if [[ ${2:-} =~ ^--(runner|ge|cachy)$ ]]; then
+        args=(-e wineVariant "$variant" -e wineRunner true -e class dev.warpterminal.mobile.WineRunnerTest)
     elif [[ ${2:-} == --library ]]; then
         args=(-e wineLibrary true -e class dev.warpterminal.mobile.WineLibraryDeviceTest)
     elif [[ ${2:-} == --office ]]; then
         office=${WARP_WINE_OFFICE_ARCHIVE:-$artifacts/${WINE4OFFICE_PACKAGE%%,*}}
         if [[ -z ${WARP_WINE_OFFICE_ARCHIVE:-} ]]; then bash "$root/scripts/pack-wine" --office; fi
         push_probe "$office" mt-wo.zst
+        x86_64-w64-mingw32-gcc -Wall -Werror -Os -s "$root/scripts/test-wine-office.c" \
+            -o "$artifacts/mt-test.exe" -ldwrite -ld2d1 -lgdi32 -lruntimeobject -lcrypt32
+        push_probe "$artifacts/mt-test.exe" mt-test.exe
         args=(-e wineOffice true -e class dev.warpterminal.mobile.WineOfficeTest)
     elif [[ ${2:-} == --options || ${2:-} == --wayland-options ]]; then
         args=(-e wineOptions true -e class dev.warpterminal.mobile.WineOptionsTest)

@@ -38,6 +38,13 @@ class WineOfficeTest {
             assertTrue(runCatching { wine.container(1, true) }.isFailure)
             val container = wine.container(2, true)
             assertTrue(wine.office.owns(container))
+            for (name in listOf("crypt32.dll", "wintrust.dll", "d2d1.dll", "wined3d.dll", "user32.dll", "kernelbase.dll")) {
+                val module = File(wine.office.runner, "lib/wine/x86_64-windows/$name")
+                val packaged = File(base, "tools/runners/OFFICE/$name")
+                val prefix = File(container, "home/.wine/drive_c/windows/system32/$name")
+                assertTrue(name, packaged.length() > 0 && packaged.readBytes().contentEquals(module.readBytes()))
+                assertTrue(name, module.readBytes().contentEquals(prefix.readBytes()))
+            }
             assertFalse(wine.office.owns(normal))
             val selection = OfficeSelection("D:\\Downloads\\setup.exe", "D:\\Downloads", "16.0.17932.20884", "zh-cn", OfficeEdition.PRO_2024)
             for (id in listOf(1, 2)) {
@@ -55,9 +62,17 @@ class WineOfficeTest {
                 assertTrue(version.waitFor(30, TimeUnit.SECONDS))
                 assertTrue(report.readText().contains("11.14"))
                 val cmd = wine.run(container, listOf("cmd", "/c", "ver"), diagnostic = report)
-                assertTrue(cmd.waitFor(45, TimeUnit.SECONDS))
+                val startup = scope.launch { wine.recoverWineStartup(2, WineBootstrap.OFFICE) { cmd.isAlive } }
+                try { assertTrue(cmd.waitFor(45, TimeUnit.SECONDS)) } finally { startup.cancel() }
                 assertEquals(0, cmd.exitValue())
                 assertTrue(report.readText().contains("Microsoft Windows"))
+                File(context.filesDir, "mt-test.exe").copyTo(File(drive, "mt-test.exe"))
+                val probe = wine.run(container, listOf("C:\\mt-test.exe"), diagnostic = report)
+                assertTrue("Office graphics and WinRT probe timed out", probe.waitFor(45, TimeUnit.SECONDS))
+                assertEquals("Office graphics and WinRT probe", 0, probe.exitValue())
+                assertTrue(report.readText().contains("Office graphics and WinRT OK"))
+                assertArrayEquals(byteArrayOf(2, 0, 0, 0), File(wine.home, "original.docx").readBytes())
+                assertFalse(File(wine.home, "pending.tmp").exists())
                 val mono = wine.run(container, listOf("Z:\\usr\\share\\wine\\mono\\wine-mono-10.1.0\\lib\\mono\\4.5\\mcs.exe", "--version"), diagnostic = report)
                 assertTrue(mono.waitFor(60, TimeUnit.SECONDS))
                 assertEquals(0, mono.exitValue())
@@ -66,13 +81,19 @@ class WineOfficeTest {
                     android.util.Log.i("WineTest", "Launching $exe")
                     val process = wine.launch(container, listOf("C:\\windows\\system32\\$exe"))
                     withContext(Dispatchers.Main) {
-                        val tab = withTimeout(45000) {
+                        val recovery = launch {
+                            wine.recoverWineStartup(2, WineBootstrap.OFFICE) {
+                                process.isAlive && sessions.tabs.none { it.wineContainer == 2 && it.error == null }
+                            }
+                        }
+                        val tab = withTimeoutOrNull(45000) {
                             while (sessions.tabs.none { it.wineContainer == 2 && !it.pending && it.error == null }) {
                                 if (!process.isAlive) check(process.exitValue() == 0) { "$exe exited ${process.exitValue()}" }
                                 delay(150)
                             }
-                            sessions.tabs.first { it.wineContainer == 2 }
-                        }
+                            sessions.tabs.first { it.wineContainer == 2 && !it.pending && it.error == null }
+                        } ?: error("Timed out waiting for $exe in the Office container")
+                        recovery.cancel()
                         android.util.Log.i("WineTest", "$exe pid=${tab.processId}")
                         val view = GraphicsView(activity, tab.windowId, false)
                         activity.setContentView(view)

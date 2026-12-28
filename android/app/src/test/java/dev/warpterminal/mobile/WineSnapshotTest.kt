@@ -43,6 +43,18 @@ class WineSnapshotTest {
         assertEquals(2, snapshots.list(1).size)
     }
 
+    @Test fun missingReparseMetadataInvalidatesSnapshotBeforeRestore() = runBlocking {
+        createPrefix()
+        val link = File(prefix, "drive_c/component.dll").apply { createNewFile() }
+        val store = WineSnapshots(temp.root) { from, _ ->
+            if (from == link) mapOf("user.WINEREPARSE" to byteArrayOf(12, 0, 0, -96)) else emptyMap()
+        }
+        val saved = store.create(1, "Office", state)
+        File(prefix, "user.reg").writeText("new")
+        assertTrue(runCatching { store.restore(1, saved.key, state) { fail() } }.isFailure)
+        assertEquals("new", File(prefix, "user.reg").readText())
+    }
+
     @Test fun rejectCorruptionAndInvalidIdentifiersWithoutPublishing() = runBlocking {
         createPrefix()
         val saved = snapshots.create(1, "safe", state)

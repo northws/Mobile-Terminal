@@ -102,6 +102,20 @@ internal class WinePad(container: File) {
     }
 }
 
+// Explorer prefixes the desktop title with the name supplied to /desktop.
+internal fun officeDesktopName(title: String): String? = when (title) {
+    "Word - Wine Desktop", "Excel - Wine Desktop", "PowerPoint - Wine Desktop" -> title.substringBefore(" - ")
+    else -> null
+}
+
+internal fun existingOfficeTab(tabs: List<GraphicsTab>, container: Int, shortcut: String?): Int? {
+    if (shortcut == null || !shortcut.startsWith(WineSessions.OFFICE_LINK)) return null
+    val name = shortcut.removePrefix(WineSessions.OFFICE_LINK)
+    return tabs.firstOrNull { tab ->
+        tab.wineContainer == container && !tab.pending && tab.error == null && officeDesktopName(tab.title) == name
+    }?.id
+}
+
 // XWayland has no text-input-v3 channel. Keep candidates in Android's editor,
 // then send only committed UTF-16 units to the focused Windows application.
 internal class WineIme(private val wine: WineRuntime, private val container: File, scope: CoroutineScope) : Closeable {
@@ -110,11 +124,18 @@ internal class WineIme(private val wine: WineRuntime, private val container: Fil
     init {
         scope.launch(Dispatchers.IO) {
             try {
+                var desktop: String? = null
                 for ((owner, text) in commits) {
                     if (!owner.wineFocused) continue
                     try {
-                        val process = helper?.takeIf { it.isAlive } ?: wine.run(container, listOf("C:\\windows\\mt-ime.exe")).also { helper = it }
-                        if (!owner.wineFocused) continue
+                        val target = owner.wineDesktop
+                        if (target != desktop) {
+                            stopHelper()
+                            desktop = target
+                        }
+                        val process = helper?.takeIf { it.isAlive }
+                            ?: wine.run(container, listOfNotNull("C:\\windows\\mt-ime.exe", target)).also { helper = it }
+                        if (!owner.wineFocused || owner.wineDesktop != target) continue
                         process.outputStream.write(text.toByteArray(Charsets.UTF_16LE))
                         process.outputStream.flush()
                     } catch (_: java.io.IOException) { stopHelper() }
@@ -123,7 +144,7 @@ internal class WineIme(private val wine: WineRuntime, private val container: Fil
         }
     }
     fun send(owner: GraphicsView, text: String) = owner.wineFocused && commits.trySend(owner to text).isSuccess
-    fun stopHelper() { helper?.destroy() }
+    fun stopHelper() { helper?.destroy(); helper = null }
     override fun close() { commits.cancel(); stopHelper() }
 }
 

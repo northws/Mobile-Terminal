@@ -1,0 +1,23 @@
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -6901,9 +6901,19 @@
+         SetLastError( ERROR_INVALID_FLAGS );
+         return 0;
+     }
+-    if (flags & (LCMAP_LOWERCASE | LCMAP_UPPERCASE | LCMAP_SORTKEY))
++    /* Plain case conversion uses the invariant table in lcmap_string().
++     * Querying Sorting\Ids here can re-enter LCMapStringW through App-V's
++     * registry path normalization, before the first lookup is cached. */
++    if ((flags & LCMAP_SORTKEY) || ((flags & LCMAP_LINGUISTIC_CASING) &&
++        (flags & (LCMAP_LOWERCASE | LCMAP_UPPERCASE))))
+     {
+         if (!(sortid = get_language_sort( locale ))) return 0;
++    }
++    else if ((flags & (LCMAP_LOWERCASE | LCMAP_UPPERCASE)) && locale != LOCALE_NAME_USER_DEFAULT &&
++             compare_locale_names( locale, LOCALE_NAME_SYSTEM_DEFAULT ) && !find_lcname_entry( locale ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return 0;
+     }
+     if (flags & LCMAP_HASH)
+     {

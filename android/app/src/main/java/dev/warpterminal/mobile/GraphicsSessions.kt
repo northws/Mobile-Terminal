@@ -69,6 +69,32 @@ internal class GraphicsTab(val id: Int, val windowId: String, name: String, wait
     var controlsHeight by mutableStateOf(1f)
 }
 
+// XWayland can map untitled Office helper surfaces after the real dialog.
+// Their fallback title is just the executable name. Keep them accessible via
+// the session picker without letting them steal automatic focus.
+private val officeHelperTitles = setOf("winword.exe", "excel.exe", "powerpnt.exe")
+
+// The IME opens a Wine input surface even without a console on some desktops.
+// Only suppress our own helper, never an unknown or untitled application window.
+private fun wineProcessName(pid: Int): String? = try {
+    File("/proc/$pid/comm").bufferedReader().use { it.readLine() }
+} catch (_: IOException) { null }
+catch (_: SecurityException) { null }
+
+internal fun GraphicsTab.isWineImeSurface(processName: (Int) -> String?): Boolean =
+    wineContainer != null && processId > 0 && (title == "Linux 窗口" || title == "mt-ime.exe") &&
+        processName(processId) == "mt-ime.exe"
+
+internal fun GraphicsTab.deferOfficeFocus(tabs: List<GraphicsTab>): Boolean {
+    val container = wineContainer ?: return false
+    if (container <= 0 || processId <= 0 || title.lowercase() !in officeHelperTitles) return false
+    return tabs.any { other ->
+        other !== this && other.wineContainer == container && other.processId == processId &&
+            !other.pending && other.error == null && other.title.isNotBlank() && other.title != "Linux 窗口" &&
+            other.title.lowercase() !in officeHelperTitles
+    }
+}
+
 internal class GraphicsSessions(
     private val context: Context,
     private val linux: LinuxEnvironment,
@@ -557,6 +583,8 @@ internal class GraphicsSessions(
             processId = info?.processId ?: 0
             wineContainer = wineOwner(processId)
         }
+        // XWayland supplies its local client PID before requesting a tab.
+        if (tab.isWineImeSurface(::wineProcessName)) return
         tabs.add(tab)
         if (BuildConfig.DEBUG && !allowX11) scope.launch(Dispatchers.IO) {
             // The first Ozone commit may be an empty surface. Only log numeric metadata.
@@ -566,7 +594,7 @@ internal class GraphicsSessions(
                 ?.split(' ')?.filter { it.substringBefore('=') in fields } ?: return@launch
             android.util.Log.i("UmlWayland", counters.joinToString(" "))
         }
-        selected(tab.id)
+        if (!tab.deferOfficeFocus(tabs)) selected(tab.id)
         changed()
     }
 
@@ -576,7 +604,10 @@ internal class GraphicsSessions(
         tabs.firstOrNull { it.windowId == id && it.error == null }?.let { remove(it) }
     }
 
-    fun selectWindow(id: String) { tabs.firstOrNull { it.windowId == id }?.let { selected(it.id) } }
+    fun selectWindow(id: String) {
+        val tab = tabs.firstOrNull { it.windowId == id } ?: return
+        if (!tab.deferOfficeFocus(tabs)) selected(tab.id)
+    }
 
     fun metadataChanged(id: String, title: String, desktopId: String?, processId: Int, iconPath: String?) {
         probe?.takeIf { it.id == id }?.let {
@@ -596,6 +627,7 @@ internal class GraphicsSessions(
             if (tab.wineContainer == null || tab.wineContainer == 0) {
                 wineOwner(processId)?.let { tab.wineContainer = it }
             }
+            if (!tab.pending && tab.isWineImeSurface(::wineProcessName)) remove(tab)
         }
     }
 

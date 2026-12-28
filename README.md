@@ -6,6 +6,8 @@ Mobile Terminal 是一款面向 ARM64 Android 设备的原生终端与本地运�
 
 ---
 
+[下载 v2.1.0 正式 APK 和 SHA-256](https://github.com/northws/Mobile-Terminal/releases/tag/v2.1.0) · [本版验证记录](docs/verification.md#v210-正式包)
+
 ## 运行环境概览
 
 首次启动应用时可选择运行环境，后续可随时在「设置 → 运行环境」切换。三种环境的数据与磁盘相互独立。
@@ -159,10 +161,12 @@ uml-wayland uml-gpu --zink vulkan PROGRAM   # 也可将 vulkan 替换为 turnip
 | **Proton 11.0-3** | 约 75 MiB | Kron4ek 的 Wine-Proton WoW64 构建 |
 | **GE-Proton 11-20** | 约 572 MiB | 使用官方 x86_64 归档中的 Wine 运行时 |
 | **Proton-CachyOS 11.0（20261204）** | 约 334 MiB | 使用官方 SLR x86_64 归档中的 Wine 运行时 |
-| **Wine4Office 11.14** | 插件约 388 MiB | 仅限 Office 容器；离线部署需使用此版本 |
+| **Wine4Office 11.14** | 插件约 388 MiB | Office 容器的默认版本，可部署离线源 |
 
 - **兼容性说明**：Proton 系列沿用本应用的前缀管理与图形组件，**不包含** Steam、Proton 启动脚本、游戏专用修复脚本或反作弊服务。
 - **切换保护**：先保存并关闭目标容器再切换（其他容器可继续运行）。对已有容器切换运行时会自动创建快照并在副本中替换 Wine 系统模块，请额外预留约两份容器空间及解压空间；若遇兼容问题，可通过「快照」恢复原前缀与版本。
+
+从 2.0.0 升级后，首次启动 GE-Proton 或 Proton-CachyOS 时会自动更新对应的 Wayland 驱动，已安装的运行时和容器可以继续使用。键盘触控板的细小滚动会按窗口累积到整格，屏幕双指滑动在直接触控和触控板模式下均可滚动。
 
 #### 图形、驱动与输入设置
 
@@ -211,10 +215,38 @@ uml-wayland uml-gpu --zink vulkan PROGRAM   # 也可将 vulkan 替换为 turnip
 
 1. 在「Windows 应用 → 依赖项 → 运行时插件」下载或导入官方 [Wine4Office 0.1.11 RC2](https://github.com/ttv20/wine4office/releases/tag/wine4office-v0.1.11-rc.2) x86_64 归档（约 388 MiB；建议为插件与首个专用容器预留 5 GiB）。
 2. 点「新建 Office 容器」创建独立的 Wine 11.14 前缀（默认使用 XWayland 与内置 Mesa softpipe）。若旧容器已有未完成的 Click-to-Run 服务，可在其 Microsoft Office 卡片上直接新建专用容器。
-3. 准备自己有权使用的 64 位 Office 离线安装源，将部署工具 `setup.exe` 与完整 `Office`（或同级 `Data`）目录放入 `D:\Downloads` 或 `D:\Downloads\Office`（仅含在线引导程序 `OfficeSetup.exe` 时无法离线安装；新建容器后另需至少 8 GiB 可用空间）。
-4. 点「安装离线 Office」，核对路径、版本与语言（当前识别简中与英语 64 位源），选择匹配的产品并开始安装。应用会生成临时 XML 并以 `setup.exe /configure` 在 Box64 默认预设下运行；安装窗口可能暂时消失，请保持容器运行并在「Windows 应用」查看进度。
+3. 在新建的 Office 容器点「从安卓导入 Office ZIP」，通过系统文件选择器选中下载目录的 `Office.zip`。支持压缩包内的 `Office/setup.exe` 和 `Office/Data`，也支持根目录的 `setup.exe` 与 `Office/Data`。导入会在 D 盘 Downloads 下新建独立的 `Office-ZIP-…` 目录，保留原 ZIP 和其他安装源。解压需要额外存储空间，导入上限为 16 GiB。已导入的安装源可供其他容器复用。
 
-> 本插件不含 Microsoft Office 或任何许可，不自动接受条款或写入密钥。真机已完成 LTSC 2024 专业增强版简中离线安装，但 Word 登录窗口可能空白、Excel 可能提示修复，激活与文档编辑尚未验证，详见[验证记录](docs/verification.md)。
+   如果已有解压好的安装源，也可以把 Office 部署工具 `setup.exe` 和整个 `Office` 目录放在 `D:\Downloads` 或 `D:\Downloads\Office` 下。也支持 `setup.exe` 与 `Data` 同级，例如 `D:\Downloads\Office\Office\setup.exe` 和 `D:\Downloads\Office\Office\Data\v64.cab`。保留 `Data` 下的版本子目录、CAB 和语言文件。只有在线引导程序 `OfficeSetup.exe` 时无法进行离线安装。
+4. 新容器创建后还需至少 8 GiB 可用空间。点「安装离线 Office」，核对路径、版本号和语言，选择与安装源和许可匹配的产品，点「开始安装」。目前识别简体中文和英语的 64 位安装源，产品列表不代表兼容性承诺。应用会生成临时 XML，用 `setup.exe /configure` 启动，安装期间使用 Box64 默认预设。直接双击部署工具不会传入这些配置。
+5. 安装窗口可能暂时消失。请在「Windows 应用」里查看阶段和等待时间，保持容器运行。应用会核对 Word、Excel 和 PowerPoint 三个程序文件，再报告安装结果。检测到程序文件仍需要完成 Office 首次设置。安装源缺文件时可补齐后点「重新检测」。若失败后留下 Click-to-Run 服务，请在新容器中重试。
+
+**在支持 Turnip 的 Adreno 设备上试用 Office**。从 2.0.3 起，先关闭 Office 容器，在「容器设置」选择「XWayland」，将「OpenGL」设为「默认」，将「Direct3D 渲染」设为「Wine 默认」，然后打开「Vulkan · Turnip」。这会让 Office 使用 WineD3D 的 Vulkan 渲染器，无需下载 DXVK。关闭开关即可恢复默认软件渲染。新旧 Wine4Office 容器在没有运行进程时会自动补登记已有的常用字体。
+
+从 2.0.4 起，关闭容器后首次启动会补齐 DirectWrite 的中日韩字体回退和五个 WinRT 类的注册，保留用户已有设置，无需重装 Office。离线部署时，如果组件注册所需的 MSI 服务或无窗口控制台进程被挂起，应用会核对进程状态和容器归属，再尝试恢复。
+
+**Office 登录窗口和文档编辑**
+
+- 先保存文档并结束 Office 容器，覆盖安装后重新启动。已有 Microsoft 365 容器无需重新部署。使用 XWayland 时，「容器设置 → 窗口与显示 → Office 兼容桌面」默认开启。Word、Excel 和 PowerPoint 各用一个标签，同一程序的文档、首次设置和登录弹窗共用桌面。再次点击程序坞的同一 Office 入口会返回该容器已有的标签。关闭开关可恢复逐窗口显示。其他程序和原生 Wayland 保持原有显示方式。
+- 想先编辑本地文件时，可在「登录后即可开始使用」页按一次 Esc。若已打开账号框，先点账号框右上角的 ×，等首次设置页重新出现后再按 Esc。如果直接返回文档，便可继续编辑。Office 是否允许编辑取决于当前许可状态。APK 不提供许可，也不会自动接受协议或登录。
+- 登录时建议先单独打开一个 Office 程序。实测从文档右上角点「登录」可打开微软账号框。在首次设置页点「登录或创建帐户」后，文档区域可能短暂变黑。等约 15 秒，若退回首次设置页，可再点一次。关掉登录页后，等待文档刷新再输入。实测多个程序同时运行时，Excel 和 Word 在按 Esc 后曾短暂变黑，约 35 至 40 秒时文档已自动恢复。若切到空窗口，在悬浮菜单的「切换会话」中选择对应的 Word、Excel 或 PowerPoint 兼容桌面。
+- 中文输入助手以无控制台方式运行。2.0.10 还会检查无标题窗口的所属进程，防止输入助手在多个 Office 程序并存时抢走焦点。
+- 2.0.7 修复了保存到共享 D 盘时替换原文件失败的问题。Excel 的共享冲突和 PowerPoint 的保存错误可能还有其他原因，请先用文件副本验证。
+- 使用 Microsoft 365 企业应用版许可时，选择 64 位 Current 通道的安装源。荣耀 MagicPad3 Pro 13.3 上的简体中文 `16.0.20729.20116` 已能部署。Word、Excel 和 PowerPoint 均实测编辑、保存并重新打开本地文档。未验证账号登录、激活和云端同步。
+- LTSC 2024 专业增强版 `16.0.17932.20884` 可以部署，Word 可显示登录页和许可页，但 Excel 和 PowerPoint 仍提示修复。升级 APK 不会转换已安装的产品，也不会赋予 Microsoft 365 使用权。已有相应订阅时，可在原容器的 Office 卡片中点「新建 Office 容器」，单独导入 Current 安装包。原容器和共享 D 盘会保留。
+- 2.0.6 会检查离线包中所选版本的更新通道。已识别的 LTSC 2024 和 Current 通道若与所选产品冲突，应用会在启动部署工具前提示。其他通道和无法识别的清单交由微软部署工具判断。重选安装源后须重新选择产品。
+
+如需制作 Microsoft 365 企业应用版离线包，请从微软获得 [Office 部署工具](https://learn.microsoft.com/zh-cn/microsoft-365-apps/deploy/overview-office-deployment-tool)，将以下内容保存为 `current.xml`。在 Windows 上运行 `setup.exe /download current.xml`。下载成功后，将该 `setup.exe` 和生成的 `Office` 文件夹一起压缩为 ZIP。保留所有目录层级、语言包、目录签名文件和 ARM64X 数据文件。使用常规 ZIP 或 ZIP64 格式，不加密。导入时请保持应用在前台。若切到后台后解压进度暂停，先返回应用查看进度能否继续。此命令下载当时的 Current 版本，可能与实测版本不同。
+
+```xml
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="Current">
+    <Product ID="O365ProPlusRetail"><Language ID="zh-cn" /></Product>
+  </Add>
+</Configuration>
+```
+
+插件和 APK 均不含 Microsoft Office 或许可。如果辅助窗口遮住文档，可通过悬浮按钮的「切换会话」选择对应的 Wine Desktop。详见[验证记录](docs/verification.md)。
 
 ---
 
@@ -304,6 +336,8 @@ bash scripts/pack-wine --drivers
 
 ```sh
 bash scripts/test-device --wine --runner
+bash scripts/test-device --wine --ge
+bash scripts/test-device --wine --cachy
 bash scripts/test-device --wine --library
 bash scripts/test-device --wine
 bash scripts/test-device --wine --wayland

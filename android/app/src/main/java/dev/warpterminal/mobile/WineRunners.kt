@@ -18,9 +18,10 @@ internal enum class WineRunner(val label: String, spec: String? = null, val sign
     OFFICE("Wine4Office 11.14");
 
     val asset = spec?.let(::WineAsset)
-    val proton get() = this == PROTON_1103 || this == GE_1120 || this == CACHY_1204
+    val customProton get() = this == GE_1120 || this == CACHY_1204
+    val proton get() = this == PROTON_1103 || customProton
     val directory get() = checkNotNull(asset).name.substringBeforeLast(".tar.") +
-        if (this == GE_1120 || this == CACHY_1204) "/files" else ""
+        if (customProton) "/files" else ""
 }
 
 internal class WineRunners(private val base: File, private val root: File, private val office: WineOffice) {

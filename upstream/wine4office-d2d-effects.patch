@@ -1,0 +1,209 @@
+--- a/dlls/d2d1/effect.c
++++ b/dlls/d2d1/effect.c
+@@ -1221,6 +1221,50 @@
+     return d2d_effect_create_impl(effect, &properties, sizeof(properties));
+ }
+ 
++static const WCHAR _3d_transform_description[] =
++L"<?xml version='1.0'?>                                                   \
++  <Effect>                                                                \
++    <Property name='DisplayName' type='string' value='3D Transform'/>     \
++    <Property name='Author'      type='string' value='The Wine Project'/> \
++    <Property name='Category'    type='string' value='Stub'/>             \
++    <Property name='Description' type='string' value='3D Transform'/>     \
++    <Inputs>                                                              \
++      <Input name='Source'/>                                              \
++    </Inputs>                                                             \
++    <Property name='InterpolationMode' type='enum' />                     \
++    <Property name='BorderMode' type='enum' />                            \
++    <Property name='TransformMatrix' type='matrix4x4' />                  \
++  </Effect>";
++
++struct _3d_transform_properties
++{
++    UINT32 interpolation_mode;
++    D2D1_BORDER_MODE border_mode;
++    D2D_MATRIX_4X4_F transform_matrix;
++};
++
++EFFECT_PROPERTY_RW(_3d_transform, interpolation_mode, ENUM)
++EFFECT_PROPERTY_RW(_3d_transform, border_mode, ENUM)
++EFFECT_PROPERTY_RW(_3d_transform, transform_matrix, MATRIX_4X4)
++
++static const D2D1_PROPERTY_BINDING _3d_transform_bindings[] =
++{
++    { L"InterpolationMode", BINDING_RW(_3d_transform, interpolation_mode) },
++    { L"BorderMode", BINDING_RW(_3d_transform, border_mode) },
++    { L"TransformMatrix", BINDING_RW(_3d_transform, transform_matrix) },
++};
++
++static HRESULT __stdcall _3d_transform_factory(IUnknown **effect)
++{
++    static const struct _3d_transform_properties properties =
++    {
++        .interpolation_mode = 1,
++        .border_mode = D2D1_BORDER_MODE_SOFT,
++        .transform_matrix = { ._11 = 1.0f, ._22 = 1.0f, ._33 = 1.0f, ._44 = 1.0f },
++    };
++    return d2d_effect_create_impl(effect, &properties, sizeof(properties));
++}
++
+ static const WCHAR composite_description[] =
+ L"<?xml version='1.0'?>                                                   \
+   <Effect>                                                                \
+@@ -1252,6 +1296,79 @@
+     static const struct composite_properties properties =
+     {
+         .mode = D2D1_COMPOSITE_MODE_SOURCE_OVER,
++    };
++    return d2d_effect_create_impl(effect, &properties, sizeof(properties));
++}
++
++static const WCHAR tile_description[] =
++L"<?xml version='1.0'?>                                                   \
++  <Effect>                                                                \
++    <Property name='DisplayName' type='string' value='Tile'/>             \
++    <Property name='Author'      type='string' value='The Wine Project'/> \
++    <Property name='Category'    type='string' value='Stub'/>             \
++    <Property name='Description' type='string' value='Tile'/>             \
++    <Inputs>                                                              \
++      <Input name='Source'/>                                              \
++    </Inputs>                                                             \
++    <Property name='Rect' type='vector4' />                               \
++  </Effect>";
++
++struct tile_properties
++{
++    D2D1_VECTOR_4F rect;
++};
++
++EFFECT_PROPERTY_RW(tile, rect, VECTOR4)
++
++static const D2D1_PROPERTY_BINDING tile_bindings[] =
++{
++    { L"Rect", BINDING_RW(tile, rect) },
++};
++
++static HRESULT __stdcall tile_factory(IUnknown **effect)
++{
++    static const struct tile_properties properties =
++    {
++        .rect = { 0, 0, INFINITY, INFINITY },
++    };
++    return d2d_effect_create_impl(effect, &properties, sizeof(properties));
++}
++
++static const WCHAR atlas_description[] =
++L"<?xml version='1.0'?>                                                   \
++  <Effect>                                                                \
++    <Property name='DisplayName' type='string' value='Atlas'/>            \
++    <Property name='Author'      type='string' value='The Wine Project'/> \
++    <Property name='Category'    type='string' value='Stub'/>             \
++    <Property name='Description' type='string' value='Atlas'/>            \
++    <Inputs>                                                              \
++      <Input name='Source'/>                                              \
++    </Inputs>                                                             \
++    <Property name='InputRect' type='vector4' />                          \
++    <Property name='InputPaddingRect' type='vector4' />                   \
++  </Effect>";
++
++struct atlas_properties
++{
++    D2D1_VECTOR_4F rect;
++    D2D1_VECTOR_4F padding;
++};
++
++EFFECT_PROPERTY_RW(atlas, rect, VECTOR4)
++EFFECT_PROPERTY_RW(atlas, padding, VECTOR4)
++
++static const D2D1_PROPERTY_BINDING atlas_bindings[] =
++{
++    { L"InputRect", BINDING_RW(atlas, rect) },
++    { L"InputPaddingRect", BINDING_RW(atlas, padding) },
++};
++
++static HRESULT __stdcall atlas_factory(IUnknown **effect)
++{
++    static const struct atlas_properties properties =
++    {
++        .rect = { 0, 0, INFINITY, INFINITY },
++        .padding = { 0, 0, 0, 0 },
+     };
+     return d2d_effect_create_impl(effect, &properties, sizeof(properties));
+ }
+@@ -1828,8 +1945,11 @@
+ #define X2(name) name##_description, name##_factory, name##_bindings, ARRAY_SIZE(name##_bindings)
+         { &CLSID_D2D12DAffineTransform, X2(_2d_affine_transform) },
+         { &CLSID_D2D13DPerspectiveTransform, X2(_3d_perspective_transform) },
++        { &CLSID_D2D13DTransform, X2(_3d_transform) },
+         { &CLSID_D2D1Composite, X2(composite) },
+         { &CLSID_D2D1Crop, X2(crop) },
++        { &CLSID_D2D1Tile, X2(tile) },
++        { &CLSID_D2D1Atlas, X2(atlas) },
+         { &CLSID_D2D1Shadow, X2(shadow) },
+         { &CLSID_D2D1Grayscale, X(grayscale) },
+         { &CLSID_D2D1ColorMatrix, X2(color_matrix) },
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -4050,9 +4050,38 @@
+         return FALSE;
+ 
+     input_count = ID2D1Effect_GetInputCount(effect);
+-    if (IsEqualGUID(&clsid, &CLSID_D2D12DAffineTransform) && input_count)
+-    {
+-        if (FAILED(ID2D1Effect_GetValue(effect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
++    /* Office composes flat UI layers using a 4x4 matrix. Reuse the affine
++     * path for that subset and decline perspective transforms. */
++    if ((IsEqualGUID(&clsid, &CLSID_D2D12DAffineTransform)
++            || IsEqualGUID(&clsid, &CLSID_D2D13DTransform)
++            || IsEqualGUID(&clsid, &CLSID_D2D1Atlas)) && input_count)
++    {
++        if (IsEqualGUID(&clsid, &CLSID_D2D13DTransform))
++        {
++            D2D1_MATRIX_4X4_F m;
++            if (FAILED(ID2D1Effect_GetValueByName(effect, L"TransformMatrix",
++                    D2D1_PROPERTY_TYPE_MATRIX_4X4, (BYTE *)&m, sizeof(m)))
++                    || m._14 != 0.0f || m._24 != 0.0f || m._44 != 1.0f)
++                return FALSE;
++            transform._11 = m._11;
++            transform._12 = m._12;
++            transform._21 = m._21;
++            transform._22 = m._22;
++            transform._31 = m._41;
++            transform._32 = m._42;
++        }
++        else if (IsEqualGUID(&clsid, &CLSID_D2D1Atlas))
++        {
++            D2D_VECTOR_4F rect;
++            /* Rebase the atlas for the target-sized replay surface. */
++            if (FAILED(ID2D1Effect_GetValueByName(effect, L"InputRect",
++                    D2D1_PROPERTY_TYPE_VECTOR4, (BYTE *)&rect, sizeof(rect))))
++                return FALSE;
++            transform = identity;
++            transform._31 = -rect.x;
++            transform._32 = -rect.y;
++        }
++        else if (FAILED(ID2D1Effect_GetValue(effect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
+                 D2D1_PROPERTY_TYPE_MATRIX_3X2, (BYTE *)&transform, sizeof(transform))))
+             return FALSE;
+         ID2D1Effect_GetInput(effect, 0, &input_image);
+@@ -4069,7 +4098,8 @@
+     }
+ 
+     if ((IsEqualGUID(&clsid, &CLSID_D2D1GaussianBlur)
+-            || IsEqualGUID(&clsid, &CLSID_D2D1Crop)) && input_count)
++            || IsEqualGUID(&clsid, &CLSID_D2D1Crop)
++            || IsEqualGUID(&clsid, &CLSID_D2D1Tile)) && input_count)
+     {
+         ID2D1Effect_GetInput(effect, 0, &input_image);
+         if (!input_image)
+@@ -4077,7 +4107,8 @@
+         hr = d2d_device_context_realize_effect_input(context, input_image,
+                 interpolation_mode, depth + 1, result) ? S_OK : E_FAIL;
+         ID2D1Image_Release(input_image);
+-        if (FAILED(hr) || IsEqualGUID(&clsid, &CLSID_D2D1Crop))
++        /* Only replay the first tile, like the existing bounded Crop path. */
++        if (FAILED(hr) || !IsEqualGUID(&clsid, &CLSID_D2D1GaussianBlur))
+             return SUCCEEDED(hr);
+         sigma = 0.0f;
+         ID2D1Effect_GetValue(effect, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,

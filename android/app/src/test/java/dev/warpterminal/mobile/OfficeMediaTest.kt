@@ -43,6 +43,27 @@ class OfficeMediaTest {
         assertFalse(xml.contains("PIDKEY"))
     }
 
+    @Test fun channelComesFromTheSelectedCabinetNotBuildNumber() {
+        media("Downloads/Office/Office")
+        val source = OfficeMedia.find(temp.root).single()
+        assertEquals("D:\\Downloads\\Office\\Office\\Data\\v64_$version.cab", source.versionCabinet)
+        fun descriptor(root: String) = """<Version><Available Build="$version" I640Version="$version" />
+            <DeliveryMechanism FFNRoot="$root" /></Version>"""
+        val ltsc = descriptor("7983BAC0-E531-40CF-BE00-FD24FE66619C")
+        val current = descriptor("492350f6-3a01-4f97-b9c0-c7c6ddf67d60")
+        assertEquals(OfficeChannel.LTSC_2024, OfficeChannel.fromDescriptor(ltsc, version))
+        assertEquals(OfficeChannel.CURRENT, OfficeChannel.fromDescriptor(current, version))
+        assertNull(OfficeChannel.fromDescriptor(ltsc, "16.0.20729.20116"))
+        assertNull(OfficeChannel.fromDescriptor(ltsc + current, version))
+        assertNull(OfficeChannel.fromDescriptor(descriptor("unknown"), version))
+        assertNull(OfficeChannel.fromDescriptor("", version))
+        for (edition in OfficeEdition.entries) {
+            assertEquals(edition.ltsc2024, runCatching { OfficeChannel.LTSC_2024.checkProduct(edition) }.isSuccess)
+            assertEquals(edition == OfficeEdition.ENTERPRISE || edition == OfficeEdition.FAMILY,
+                runCatching { OfficeChannel.CURRENT.checkProduct(edition) }.isSuccess)
+        }
+    }
+
     @Test fun flatDirectoryAndAdjacentSetupAreRecognized() {
         val dir = media("Downloads/office")
         assertTrue(File(temp.root, "Downloads/office/Setup.exe").renameTo(File(temp.root, "Downloads/setup.exe")))
